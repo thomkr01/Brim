@@ -237,6 +237,16 @@ const run = async (browser, gid, { shots, only } = {}) => {
     await is('Nothing', 'Website');
     await pick.selectOption('Captcha');
     await is('Kick', 'another way after Website');
+    // The same when the page was opened again in between.
+    await pick.selectOption('Web');
+    await is('Nothing', 'Website');
+    await settle(page);
+    await page.reload();
+    await head(page, /join/, 'the first step after a reload');
+    await page.locator('.setup-adv > summary').click();
+    await until(() => pick.inputValue(), (v) => v === 'Web', 4000);
+    await pick.selectOption('Captcha');
+    await is('Kick', 'another way after Website and a reload');
   });
 
   await part('a wait and a second person', async (person) => {

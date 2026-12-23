@@ -472,6 +472,27 @@ fn not_working(c: &Value, on: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// Website has no Action: what the Action of the draft `c` must become now, or none. `was` is the
+/// Action that Website took away: null before anything is known, and false with another way.
+fn web_action(c: &Value, was: &mut Value) -> Option<Value> {
+    let (action, nothing) = (c["verification"]["on_fail"].clone(), json!("Nothing"));
+    if c["verification"]["mode"] == "Web" {
+        if crate::wizard::website(&mut json!({"verification": c["verification"]})) {
+            *was = action;
+            return Some(nothing);
+        }
+        match was {
+            // Saved with Website before: the Action from then is not known.
+            Value::Null => *was = crate::wizard::profile()["verification.on_fail"].clone(),
+            Value::Bool(_) => *was = nothing,
+            _ => {}
+        }
+        return None;
+    }
+    let old = std::mem::replace(was, json!(false));
+    (old.is_string() && action == nothing && old != nothing).then_some(old)
+}
+
 /// The headline of a result. It says "protected" only when nothing is left, a protection works and
 /// none waits for a person of a higher level (`waits`).
 fn headline(report: &Value, protections: usize, waits: bool, server: &str) -> String {
@@ -681,6 +702,23 @@ pub fn Wizard(guild: String) -> impl IntoView {
         read_weaker(&g, weaker).await;
     });
 
+    // Website has no Action: the draft says so at once, and the Action from before comes back with
+    // another way to verify.
+    let before_web = RwSignal::new(kept["action"].clone());
+    Effect::new(move |_| {
+        if !loaded.get() {
+            return;
+        }
+        let mut was = before_web.get_untracked();
+        let now = val.with(|c| web_action(c, &mut was));
+        if before_web.with_untracked(|b| *b != was) {
+            before_web.set(was);
+        }
+        if let Some(a) = now {
+            val.update(|c| set_path(c, "verification.on_fail", a));
+        }
+    });
+
     // What is shown at the end: the save of this page, else the run.
     let report = Memo::new(move |_| own.with(|o| if o.is_null() { run.get() } else { o.clone() }));
 
@@ -695,7 +733,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             DONE => None,
             at => Some(at),
         };
-        let v = json!({"screen": keep, "set": set, "quick": quick.get(), "discord": set_discord.get(), "admin": admin_chat.get(), "owner": owner_chat.get(), "staff": staff_chat.get(), "picks": picks.get(), "name": member_name.get()});
+        let v = json!({"screen": keep, "set": set, "quick": quick.get(), "discord": set_discord.get(), "admin": admin_chat.get(), "owner": owner_chat.get(), "staff": staff_chat.get(), "picks": picks.get(), "name": member_name.get(), "action": before_web.get()});
         if !loaded.get() {
             return;
         }
@@ -788,25 +826,6 @@ pub fn Wizard(guild: String) -> impl IntoView {
             });
         } else if at == RUN && known {
             screen.set(CHOICE);
-        }
-    });
-
-    // Website has no Action: the draft says so at once, and the Action from before comes back with
-    // another way to verify.
-    let before_web = StoredValue::new(None::<Value>);
-    Effect::new(move |_| {
-        let (web, action) = val.with(|c| {
-            let v = &c["verification"];
-            (v["mode"] == "Web", v["on_fail"].clone())
-        });
-        if web && action != "Nothing" {
-            before_web.set_value(Some(action));
-            val.update(|c| {
-                crate::wizard::website(c);
-            });
-        } else if let (false, Some(was)) = (web, before_web.get_value()) {
-            before_web.set_value(None);
-            val.update(|c| set_path(c, "verification.on_fail", was));
         }
     });
 
@@ -1756,6 +1775,43 @@ mod tests {
         );
         assert_eq!(idle[0]["action"]["kind"], "overview");
         assert!(not_working(&c, &json!(["automod", "verification"])).is_empty());
+    }
+
+    /// The Action that Website took away: what the person had, else what Brim recommends.
+    #[test]
+    fn the_action_comes_back_after_website() {
+        let c = |mode: &str, act: &str| json!({"verification": {"mode": mode, "on_fail": act}});
+        let mut was = Value::Null;
+        // Website picked over Ban, and another way after it.
+        assert_eq!(web_action(&c("Captcha", "Ban"), &mut was), None);
+        assert_eq!(
+            web_action(&c("Web", "Ban"), &mut was),
+            Some(json!("Nothing"))
+        );
+        assert_eq!(web_action(&c("Web", "Nothing"), &mut was), None);
+        // The browser kept it over a reload.
+        let mut kept = was.clone();
+        assert_eq!(
+            web_action(&c("Captcha", "Nothing"), &mut kept),
+            Some(json!("Ban"))
+        );
+        // Nothing that the person picked stays.
+        let mut was = Value::Null;
+        web_action(&c("Captcha", "Nothing"), &mut was);
+        web_action(&c("Web", "Nothing"), &mut was);
+        assert_eq!(web_action(&c("Captcha", "Nothing"), &mut was), None);
+        // Website saved before: nobody knows the Action from then.
+        let mut was = Value::Null;
+        assert_eq!(web_action(&c("Web", "Nothing"), &mut was), None);
+        assert_eq!(
+            web_action(&c("Captcha", "Nothing"), &mut was),
+            Some(json!("Kick"))
+        );
+        assert_eq!(
+            web_action(&c("Captcha", "Nothing"), &mut was),
+            None,
+            "picked after it"
+        );
     }
 
     #[test]
