@@ -664,7 +664,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
 
 /// The job line gave up after its tries (Discord kept failing): the push ends, every change stays.
 pub(crate) async fn gave_up(app: &App, job: &Job, e: &anyhow::Error) {
-    let why = format!("Discord did not answer: {}", crate::http_err::why(e));
+    let why = format!("Brim stopped after errors: {}", crate::http_err::why(e));
     let gid = Id::new(job.guild_id as u64);
     end_job(app, gid, job, &why).await;
 }

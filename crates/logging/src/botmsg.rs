@@ -1324,7 +1324,8 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
         "The Discord AutoMod rule (its name when known, ID in code style)",
         "Bad words (`123456789012345678`)",
     ),
-    ("job", "The scheduled action or check (its name)", "unban"),
+    ("job", "The work Brim did not finish, in words", "the end of a timed ban"),
+    ("todo", "What you can do about it", "Take the ban away in Discord: Server Settings > Bans."),
     ("lock_type", "The lock type", "Channels"),
     ("took", "How long it took, in ms", "390"),
     (
@@ -1468,7 +1469,7 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
     (
         "not_saved",
         "A warning when the case or nuke record was not saved (empty otherwise)",
-        "the case or the nuke record could not be saved; see the bot's logs",
+        "the case or the nuke record could not be saved because of an error inside Brim",
     ),
     ("taken", "Who lost which roles", "@alex: @Moderators"),
     ("listed", "Who was listed in which permit", "@alex: Moderators"),
@@ -2531,8 +2532,8 @@ fn d5_entries(out: &mut Vec<Def>) {
         vec!["Brim could not lock {targets}. The rest is locked. Move Brim's role above every role it must lock and check its permissions there, then unlock and lock again.".into()],
         &["targets"], &["targets"], "the roles and channels Brim could not lock");
     plain(out, "server.startup_check_failed", "Scheduled Action Failed: a startup check gave up", srv, "Scheduled Action Failed", RED,
-        vec![l("Action", "`{job}`"), "Gave up after {tries} failed tries. It runs again when Brim reconnects; check the bot log.".into()],
-        &["job", "tries"], &["job", "tries"], "the check and how many tries failed");
+        vec!["Brim could not finish {job}.".into(), l("Why", "{error}"), "Brim does it again when it starts next time. To do it sooner, open Overview on the dashboard and press Run again at “Brim gave up on some work”.".into()],
+        &["job", "error", "tries"], &["job", "error"], "the check and why it failed");
     plain(
         out,
         "server.scheduled_action_failed",
@@ -2541,13 +2542,13 @@ fn d5_entries(out: &mut Vec<Def>) {
         "Scheduled Action Failed",
         RED,
         vec![
-            l("Action", "`{job}`"),
-            l("Error", "{error}"),
-            "Gave up after {tries} tries, do it by hand.".into(),
+            "Brim could not finish {job}.".into(),
+            l("Why", "{error}"),
+            "{todo}".into(),
         ],
-        &["job", "error", "tries"],
-        &["job", "error", "tries"],
-        "the action, what went wrong and how many tries failed",
+        &["job", "error", "todo", "tries"],
+        &["job", "error"],
+        "the work and why it failed",
     );
     plain(
         out,
@@ -2557,7 +2558,7 @@ fn d5_entries(out: &mut Vec<Def>) {
         "Scheduled Action Dropped",
         RED,
         vec![
-            l("Action", "`{job}`"),
+            l("Action", "{job}"),
             l("Asked by", "{by}"),
             "{reason}".into(),
         ],
@@ -6206,8 +6207,8 @@ fn tickets_and_verify(out: &mut Vec<Def>) {
     let closed: &[(&str, &str, &[&'static str], &str)] = &[
         ("done", "all tickets closed", &["total"], "All {total} open tickets are closed."),
         ("done_anon", "all tickets closed anonymously", &["total"], "All {total} open tickets are closed anonymously."),
-        ("partly", "some tickets not closed", &["closed", "total", "left"], "Closed {closed} of {total} open tickets. The other {left} could not be closed; see the bot log, then try again."),
-        ("partly_anon", "some tickets not closed (anonymous)", &["closed", "total", "left"], "Closed {closed} of {total} open tickets anonymously. The other {left} could not be closed; see the bot log, then try again."),
+        ("partly", "some tickets not closed", &["closed", "total", "left"], "Closed {closed} of {total} open tickets. The other {left} could not be closed. Check that Brim may see and delete them, then try again."),
+        ("partly_anon", "some tickets not closed (anonymous)", &["closed", "total", "left"], "Closed {closed} of {total} open tickets anonymously. The other {left} could not be closed. Check that Brim may see and delete them, then try again."),
         ("kept_open", "this ticket stays open", &[], "This ticket stays open, since this answer is in it; close it with `close`."),
     ];
     for (k, name, vars, text) in closed {
@@ -9207,7 +9208,7 @@ mod tests {
             .ends_with("configurations with `t!help`."));
         assert_eq!(
             say("reply.closeall.partly_anon", &[("closed", "1"), ("total", "3"), ("left", "2")]),
-            "Closed 1 of 3 open tickets anonymously. The other 2 could not be closed; see the bot log, then try again."
+            "Closed 1 of 3 open tickets anonymously. The other 2 could not be closed. Check that Brim may see and delete them, then try again."
         );
         let n = [("closed", "1"), ("total", "3"), ("left", "2")];
         assert_eq!(

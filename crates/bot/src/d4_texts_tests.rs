@@ -463,7 +463,7 @@ fn the_nuke_report_reads_as_before() {
             old = old.line("Older backup", &format!("`{stripped}` recreated roles or channels came from an older backup and got no dangerous permissions (role permissions or channel overwrite allows). Give them back by hand if they should have them."));
         }
         check(old.clone(), new.clone());
-        let w = "the case or the nuke record could not be saved; see the bot's logs";
+        let w = "the case or the nuke record could not be saved because of an error inside Brim";
         check(
             old.line("Not saved", w),
             new.fact("Not saved", "not_saved", w),

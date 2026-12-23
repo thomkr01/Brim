@@ -2,6 +2,7 @@
 use anyhow::{Context, Result};
 use brim_automod::lockdown::{kind_from, missing, LockKind};
 use brim_core::{
+    job_words as words,
     jobs::{self, Job},
     permits::Level,
 };
@@ -603,14 +604,15 @@ pub(crate) fn loaded_log(id: i64, text: &str) -> Log {
 }
 
 pub(crate) fn dropped(kind: &str, by: Option<u64>, why: &str) -> Log {
-    let mut log = Log::new("Scheduled Action Dropped", RED).line("Action", &format!("`{kind}`"));
+    let name = words::name(kind);
+    let mut log = Log::new("Scheduled Action Dropped", RED).line("Action", name);
     let mut asked = String::new();
     if let Some(by) = by {
         asked = brim_core::people::person(by);
         log = log.line("Asked by", &asked);
     }
     log.text(why)
-        .var("job", kind)
+        .var("job", name)
         .var("by", &asked)
         .var("reason", why)
 }
@@ -905,6 +907,16 @@ async fn ended(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job, ran: Result<()>
     let done = match ran {
         Ok(()) => {
             metrics::JOBS_DONE.fetch_add(1, Relaxed);
+            let ends = match job.kind.as_str() {
+                // Without an error too while its role stands still.
+                verify::GRANT => !verify::stands(app, job.guild_id).await,
+                // They say it themselves: without an error too when they only wait.
+                crate::verify::given::CATCH_UP | crate::joingate::MISSED_REJOINS => false,
+                _ => true,
+            };
+            if ends {
+                solved(app, job.guild_id, &[job.kind.as_str()], &job.payload).await;
+            }
             true
         }
         // One-target jobs whose member left, ban was lifted by hand or message is gone:
@@ -931,11 +943,18 @@ async fn ended(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job, ran: Result<()>
             // Urgent work is not dropped for an outage, and a walk that saved a new place is not
             // dropped while it moves on: neither counts as a try, within a time budget (P11).
             let over = lane == jobs::Lane::Light && e.is::<Overran>();
+            // Staff have to change something first: a new try only fails again. Protection still tries,
+            // as they may be changing it right now.
+            let stands = lane != jobs::Lane::Urgent
+                && !jobs::PROTECT.contains(&job.kind.as_str())
+                && http_err::needs_staff(&e);
             let secs = match over {
                 true => OVERRAN_WAIT,
                 false => jobs::retry_in(lane, job.attempts),
             };
-            let free = if over {
+            let free = if stands {
+                None
+            } else if over {
                 Some((jobs::WALK_SECS, None))
             } else if lane == jobs::Lane::Urgent && http_err::outage(&e) {
                 Some((jobs::URGENT_OUTAGE_SECS, None))
@@ -956,7 +975,7 @@ async fn ended(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job, ran: Result<()>
                     }
                 }
             };
-            let last = !waits && job.attempts >= jobs::MAX_ATTEMPTS;
+            let last = !waits && (stands || job.attempts >= jobs::MAX_ATTEMPTS);
             if waits {
                 wake_after(lane, secs);
             } else if last {
@@ -1014,33 +1033,82 @@ const SPAWNED: [&str; 7] = [
 /// A dropped job (a temp ban that never ends, a lock that stays) must be visible on Discord, not
 /// only in the container log.
 async fn give_up_log(app: &App, job: &Job, e: &anyhow::Error) {
-    // Kept 7 days for the Overview row "Brim gave up on some work", also with Logging off (B34).
-    let kept = sqlx::query(
-        "INSERT INTO jobs_given_up (guild_id, kind, payload, error) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(job.guild_id)
-    .bind(&job.kind)
-    .bind(&job.payload)
-    .bind(crate::http_err::why(e))
-    .execute(&app.pool)
-    .await;
-    if let Err(e) = kept {
-        tracing::warn!(?e, id = job.id, "could not keep the given-up job");
-    }
-    let log = give_up(&job.kind, e, job.attempts);
-    if let Err(e) = send_log(app, job.guild_id as u64, LogKind::Server, log).await {
-        tracing::warn!(?e, id = job.id, "could not log the failed job");
+    let g = job.guild_id;
+    if gave_up(app, g, &job.kind, &job.payload, e).await {
+        let log = give_up(&job.kind, &job.payload, e, job.attempts);
+        if let Err(e) = send_log(app, g as u64, LogKind::Server, log).await {
+            tracing::warn!(?e, id = job.id, "could not log the failed job");
+        }
     }
 }
 
-pub(crate) fn give_up(kind: &str, e: &anyhow::Error, tries: impl std::fmt::Display) -> Log {
-    let error = crate::http_err::why(e);
+/// Keeps work Brim gave up on for the Overview row "Brim gave up on some work", also with Logging
+/// off (B34). True when staff do not know of it yet ([`words::gave_up`]).
+pub(crate) async fn gave_up(
+    app: &App,
+    guild: i64,
+    kind: &str,
+    payload: &Value,
+    e: &anyhow::Error,
+) -> bool {
+    match words::gave_up(&app.pool, guild, kind, payload, &cause(e)).await {
+        Ok(new) => new,
+        Err(e) => {
+            tracing::warn!(?e, guild, kind, "could not keep the given-up job");
+            true
+        }
+    }
+}
+
+/// [`words::solved`], its error only logged: the work itself is done.
+pub(crate) async fn solved(app: &App, guild: i64, kinds: &[&str], payload: &Value) {
+    if let Err(e) = words::solved(&app.pool, guild, kinds, payload).await {
+        tracing::warn!(?e, guild, "taking solved work off the Overview failed");
+    }
+}
+
+/// Why a job failed, in plain words and not in Discord's.
+pub(crate) fn cause(e: &anyhow::Error) -> String {
+    match http_err::code(e) {
+        Some(50013) => {
+            "Brim's role lacks a permission for it, or stands below the role or member it works on"
+        }
+        Some(50001) => "Brim cannot open a channel it needs",
+        Some(10003) => "a channel it needs was deleted",
+        Some(10008) => "the message it needs was deleted",
+        Some(10011) => "a role it needs was deleted",
+        Some(10007 | 10013) => "the member is not in the server",
+        Some(10001..=10999) => "something it needs was deleted in Discord",
+        Some(30005 | 30013) => "the server has as many roles or channels as Discord allows",
+        Some(_) => "Discord refused it",
+        None if e.is::<Overran>() => "it took too long",
+        None => return http_err::why(e),
+    }
+    .into()
+}
+
+pub(crate) fn give_up(
+    kind: &str,
+    payload: &Value,
+    e: &anyhow::Error,
+    tries: impl std::fmt::Display,
+) -> Log {
+    let user = id_of(payload, "user").map(|u| format!(" for {}", brim_core::people::person(u)));
+    let channel = id_of(payload, "channel").map(|c| format!(" in <#{c}>"));
+    let job = [
+        words::name(kind).into(),
+        user.unwrap_or_default(),
+        channel.unwrap_or_default(),
+    ]
+    .concat();
+    let (error, todo) = (cause(e), words::then(kind));
     Log::new("Scheduled Action Failed", RED)
-        .line("Action", &format!("`{kind}`"))
-        .line("Error", &error)
-        .text(&format!("Gave up after {tries} tries, do it by hand."))
-        .var("job", kind)
+        .text(&format!("Brim could not finish {job}."))
+        .line("Why", &error)
+        .text(todo)
+        .var("job", &job)
         .var("error", &error)
+        .var("todo", todo)
         .var("tries", &tries.to_string())
 }
 

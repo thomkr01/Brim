@@ -432,15 +432,22 @@ pub async fn requarantine_missed(
     let _one = lock.lock().await;
     let defer = lockdown::Deferred::new(app, gid, MISSED_REJOINS, job).await;
     if defer.waits(app, gid).await {
-        return defer.later(app, gid, false).await;
+        return defer.later(app, gid, None).await;
     }
     if let Err(e) = missed(app, gid, known, complete).await {
         tracing::warn!(
             ?e,
             "checking members who rejoined while the bot was down failed, retrying in a job"
         );
-        return defer.later(app, gid, true).await;
+        return defer.later(app, gid, Some(&e)).await;
     }
+    crate::scheduler::solved(
+        app,
+        gid.get() as i64,
+        &[MISSED_REJOINS],
+        &serde_json::Value::Null,
+    )
+    .await;
     Ok(())
 }
 

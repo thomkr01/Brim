@@ -3985,7 +3985,7 @@ pub(crate) async fn revert_and_report(
                     } else if crate::http_err::forbidden_any(&e) {
                         "missing permissions: check that the bot's role is on top"
                     } else {
-                        "see the bot's logs"
+                        brim_core::job_words::INSIDE
                     };
                     Contained {
                         applied: Applied::Failed(why),
@@ -4184,7 +4184,7 @@ async fn report(
         log = log.fact(
             "Not saved",
             "not_saved",
-            "the case or the nuke record could not be saved; see the bot's logs",
+            "the case or the nuke record could not be saved because of an error inside Brim",
         );
     }
     // A nuker who hid the log channel from the bot must not keep the owner from hearing of it.

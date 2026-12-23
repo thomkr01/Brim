@@ -269,7 +269,11 @@ impl Drop for Looking {
 /// short time in which they could not is no part of a time limit. Many changes in a row share looks.
 pub(crate) async fn changed(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let cfg = app.cfg(gid.get()).await?;
-    if !cfg.verification.enabled || cfg.verification.channel.is_none() {
+    if !cfg.verification.enabled {
+        return Ok(());
+    }
+    super::grant_again(app, gid).await?;
+    if cfg.verification.channel.is_none() {
         return Ok(());
     }
     unseen(gid);

@@ -17,10 +17,11 @@ fn every_d5_log_default_reads_as_the_code_builds_it() {
     );
     check(
         "server",
-        lockdown::startup_failed_log("verify_catch_up", 5),
+        lockdown::startup_failed_log("verify_catch_up", &err, 5),
         true,
     );
-    check("server", scheduler::give_up("unban", &err, 8), true);
+    let user = serde_json::json!({"user": 6});
+    check("server", scheduler::give_up("unban", &user, &err, 8), true);
     check(
         "server",
         scheduler::dropped("unban", Some(6), "Nobody with a permit asked for it."),

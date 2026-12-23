@@ -694,3 +694,87 @@ async fn a_longer_limit_keeps_the_ones_that_run() {
     assert_eq!(t.calls(&format!("DELETE /guilds/{g}/members/")), 0);
     end(&t).await;
 }
+
+/// Verification is on with one role that holds Mention @everyone, there is no verification channel,
+/// and an older Brim gave the grant up again and again: staff are told once why, nothing is given up
+/// any more, and the work goes on when the role is changed in Discord.
+#[tokio::test]
+async fn a_dangerous_role_is_told_once_and_tried_again_when_it_changes() {
+    let Some(t) = T::new(271).await else { return };
+    let g = server(&t, 0, 1, &[851]).await;
+    run(
+        &t,
+        g,
+        "UPDATE guild_config SET config = config #- '{verification,channel}' WHERE guild_id = $1",
+    )
+    .await;
+    t.app.forget_cfg(g);
+    let everyone = 1 << 17;
+    t.set(|m| m.roles.get_mut(&g).unwrap()[1].2 = everyone);
+    t.app.invalidate_guild(t.g(0));
+    run(
+        &t,
+        g,
+        "INSERT INTO jobs_given_up (guild_id, kind, error)
+         SELECT $1, 'verify_grant_all', 'see logs' FROM generate_series(1, 3)",
+    )
+    .await;
+    let given_up =
+        || t.count("SELECT count(*) FROM jobs_given_up WHERE guild_id BETWEEN $1 AND $1 + 9");
+    let said = || t.calls("POST /channels/88/messages");
+    // A worker runs what is due, as in the hours after the update.
+    let work = |kind: &'static str| {
+        let t = &t;
+        async move {
+            let pool = &t.app.pool;
+            let id = brim_core::jobs::enqueue(pool, g as i64, kind, json!({}), now_secs())
+                .await
+                .unwrap();
+            // Leased, as a worker's claim does.
+            sqlx::query(
+                "UPDATE scheduled_jobs SET locked_until = now() + interval '1 minute' WHERE id = $1",
+            )
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+            let kind = kind.into();
+            let job = Job {
+                id,
+                kind,
+                attempts: 1,
+                ..grant(g)
+            };
+            crate::scheduler::run_claimed(&t.app, vec![job]).await;
+        }
+    };
+    work(super::SWEEP).await;
+    for hour in 0..24 {
+        for kind in [super::GRANT, super::SWEEP] {
+            let next = t.take(kind).await;
+            assert_eq!(next.len(), 1, "{kind} in hour {hour}: {next:?}");
+            assert!(
+                hour == 0 || next[0].2 > 3500,
+                "{kind} in hour {hour}: {next:?}"
+            );
+            work(kind).await;
+        }
+    }
+    assert_eq!(said(), 1, "the same cause is told once");
+    assert_eq!(given_up().await, 3, "nothing new is given up");
+    assert!(t.mock.lock().unwrap().members[&(g, 851)].is_empty());
+    // Staff take the permission off the role in Discord.
+    t.set(|m| m.roles.get_mut(&g).unwrap()[1].2 = 0);
+    t.app.invalidate_guild(t.g(0));
+    super::panel::role_changed(&t.app, t.g(0), Id::new(503), false)
+        .await
+        .unwrap();
+    let next = t.take(super::GRANT).await;
+    assert!(next.len() == 1 && next[0].2 <= 1, "it waits: {next:?}");
+    work(super::GRANT).await;
+    assert_eq!(t.mock.lock().unwrap().members[&(g, 851)], [503]);
+    assert_eq!(said(), 1);
+    assert_eq!(given_up().await, 0, "the Overview still names solved work");
+    assert!(t.take(super::GRANT).await.is_empty());
+    end(&t).await;
+}

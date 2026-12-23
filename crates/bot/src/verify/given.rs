@@ -675,7 +675,7 @@ pub async fn catch_up(
     let _one = lock.lock().await;
     let defer = crate::lockdown::Deferred::new(app, gid, CATCH_UP, job).await;
     if defer.waits(app, gid).await {
-        return defer.later(app, gid, false).await;
+        return defer.later(app, gid, None).await;
     }
     let read = async {
         let gate = gate(app, gid, &v.roles, &[]).await?;
@@ -689,7 +689,7 @@ pub async fn catch_up(
                 ?e,
                 "reading the audit log for missed verification roles failed, retrying in a job"
             );
-            return defer.later(app, gid, true).await;
+            return defer.later(app, gid, Some(&e)).await;
         }
     };
     if let Some(oldest) = capped {
@@ -698,7 +698,7 @@ pub async fn catch_up(
     // Whose grants are taken back, looked up once per actor for this run: another bot, or a
     // human without a verify or quarantine permit who is not Owner, EO or TA (as live).
     let mut takers = Takers::new();
-    let mut skipped = false;
+    let mut skipped = None;
     let actors: HashSet<_> = by
         .values()
         .filter(|(a, add)| *add && *a != app.me)
@@ -724,7 +724,7 @@ pub async fn catch_up(
                     actor = actor.get(),
                     "actor lookup failed, retrying their grants in a job"
                 );
-                skipped = true;
+                skipped = Some(e);
             }
         }
     }
@@ -740,13 +740,14 @@ pub async fn catch_up(
                 user = target.get(),
                 "checking one member's verification roles failed"
             );
-            skipped = true;
+            skipped = Some(e);
         }
     }
     // A skipped actor or member is checked again by the next run.
-    if skipped {
-        defer.later(app, gid, true).await?;
+    if let Some(e) = skipped {
+        return defer.later(app, gid, Some(&e)).await;
     }
+    crate::scheduler::solved(app, gid.get() as i64, &[CATCH_UP], &serde_json::Value::Null).await;
     Ok(())
 }
 

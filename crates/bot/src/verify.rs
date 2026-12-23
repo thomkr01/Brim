@@ -780,7 +780,7 @@ fn grant_failed(e: &anyhow::Error) -> String {
             "Verification failed: Discord refused to give the roles ({}). Tell the staff.",
             crate::http_err::why(e)
         ),
-        None => "Verification failed because of an error in Brim. Try again in a minute; staff can see it in the bot's logs.".into(),
+        None => "Verification failed because of an error in Brim. Try again in a minute, and tell the staff if it happens again.".into(),
     }
 }
 
@@ -1158,7 +1158,15 @@ async fn stuck(app: &App, gid: Id<GuildMarker>, why: &str) -> Result<()> {
     .await?
     .unwrap_or(false);
     jobs::enqueue_once(&app.pool, g, GRANT, now_secs() + 3600).await?;
-    if new {
+    // Told already, that new members cannot verify for the same reason ([`no_way_in`]).
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM config_handled WHERE guild_id = $1 AND verify_closed = $2)",
+    )
+    .bind(g)
+    .bind(why)
+    .fetch_one(&app.pool)
+    .await?;
+    if new && !known {
         let text = format!("Members who were here before verification did not get the verification role. {why} Brim looks again every hour.");
         let log = Log::new("Verification Refused", ALERT)
             .line("Reason", &text)
@@ -1168,6 +1176,30 @@ async fn stuck(app: &App, gid: Id<GuildMarker>, why: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether the grant stands still until staff change something ([`stuck`]).
+pub(crate) async fn stands(app: &App, guild: i64) -> bool {
+    let stands = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM verify_started WHERE guild_id = $1 AND refused IS NOT NULL)",
+    );
+    stands
+        .bind(guild)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(?e, guild, "reading if the grant stands still failed");
+            false
+        })
+}
+
+/// A role or Brim's own place changed: a grant that stands still looks again now and not in an hour.
+pub(crate) async fn grant_again(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    let g = gid.get() as i64;
+    match stands(app, g).await {
+        true => jobs::enqueue_once(&app.pool, g, GRANT, now_secs()).await,
+        false => Ok(()),
+    }
 }
 
 pub(crate) async fn quarantined(app: &App, gid: Id<GuildMarker>) -> Result<Vec<i64>> {
@@ -1361,6 +1393,8 @@ pub(crate) async fn no_way_in(app: &App, gid: Id<GuildMarker>) -> Result<Way> {
     if !v.enabled {
         // Else the Overview says it again when verification is turned on.
         open_again(app, g).await?;
+        let kinds = [GRANT, SWEEP, LOOK, given::CATCH_UP];
+        crate::scheduler::solved(app, g, &kinds, &serde_json::Value::Null).await;
         limit::drop_all(&app.pool, g).await?;
         return Ok(Way::Open);
     }

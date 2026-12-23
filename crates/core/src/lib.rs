@@ -21,6 +21,7 @@ pub mod give_role;
 pub mod giveaway_plans;
 pub mod giveaways;
 pub mod invites;
+pub mod job_words;
 pub mod jobs;
 pub mod keyed;
 pub mod layout_file;

@@ -1,0 +1,579 @@
+//! The jobs of `scheduled_jobs` in everyday words: one list for the post Brim makes when it gives a
+//! job up and for the Overview. A new job kind gets its line here (the bot's scheduler tests check
+//! that every kind it runs has one).
+use sqlx::PgPool;
+
+/// What people read about one kind of job.
+pub struct Words {
+    pub kind: &'static str,
+    /// What did not happen, after "Brim could not finish".
+    pub name: &'static str,
+    pub then: Then,
+    /// One run does the work for the whole server, so the next one that works ends what an earlier
+    /// one could not do, and the same cause twice is one piece of news.
+    pub whole: bool,
+}
+
+/// What to do about a job Brim gave up on.
+#[derive(Clone, Copy)]
+pub enum Then {
+    /// The Overview has Run again for it: a Trusted Admin may run it days later, as it reads the
+    /// server as it is then.
+    Again,
+    /// What to do, in one or two sentences.
+    Do(&'static str),
+}
+
+/// The step of [`Then::Again`].
+const RUN_AGAIN: &str =
+    "When that is solved, open Overview on the dashboard and press Run again at “Brim gave up on some work”.";
+/// Work that was only a message or a record.
+const NOTHING: &str = "There is nothing you have to do.";
+/// Why, when the error is Brim's own and its text says nothing to a server's staff.
+pub const INSIDE: &str = "an error inside Brim";
+
+impl Then {
+    pub fn text(self) -> &'static str {
+        match self {
+            Then::Again => RUN_AGAIN,
+            Then::Do(t) => t,
+        }
+    }
+}
+
+const fn one(kind: &'static str, name: &'static str, then: Then) -> Words {
+    Words {
+        kind,
+        name,
+        then,
+        whole: false,
+    }
+}
+
+const fn whole(kind: &'static str, name: &'static str, then: Then) -> Words {
+    Words {
+        kind,
+        name,
+        then,
+        whole: true,
+    }
+}
+
+use Then::{Again, Do};
+
+pub const WORDS: &[Words] = &[
+    // Moderation.
+    one(
+        "unban",
+        "the end of a timed ban",
+        Do("Take the ban away in Discord: Server Settings > Bans."),
+    ),
+    one(
+        "timeout_renew",
+        "making a long timeout go on",
+        Do("Time the member out again if the timeout must go on."),
+    ),
+    one(
+        "timeout_end",
+        "the log of a timeout that ended",
+        Do(NOTHING),
+    ),
+    one(
+        "restore_main_roles",
+        "giving a member's roles back after a timeout",
+        Do("Give the member their roles back in Discord."),
+    ),
+    one(
+        "staff_lift",
+        "an unban or a release from quarantine",
+        Do("Press Unban or Release on the dashboard again."),
+    ),
+    one(
+        "appeal_accept",
+        "lifting a punishment after an accepted appeal",
+        Do("Unban the member, or end their timeout or quarantine, in Discord."),
+    ),
+    one("appeal_log", "the log of an appeal", Do(NOTHING)),
+    one("note_log", "the log of a note", Do(NOTHING)),
+    one("case_log", "the log of a case", Do(NOTHING)),
+    one("case_delete_log", "the log of a deleted case", Do(NOTHING)),
+    one(
+        "old_cases_log",
+        "the log of the old cases that were deleted",
+        Do(NOTHING),
+    ),
+    one(
+        "report_post",
+        "posting a report",
+        Do("Open the report on the dashboard's Reports page."),
+    ),
+    one(
+        "delete_message",
+        "deleting a message of Brim",
+        Do("Delete the message in Discord."),
+    ),
+    one(
+        "confirm_expire",
+        "closing a question that nobody answered",
+        Do(NOTHING),
+    ),
+    one(
+        "slowmode_off",
+        "the end of auto slowmode in a channel",
+        Do("Set the channel's slowmode in Discord."),
+    ),
+    one(
+        "sticky_restore",
+        "giving a member who came back their roles",
+        Do("Give the member their roles back in Discord."),
+    ),
+    one(
+        "quarantine_dm",
+        "the message to a member in quarantine",
+        Do(NOTHING),
+    ),
+    one(
+        "quarantine_dm_cooldown",
+        "the pause between two quarantine messages",
+        Do(NOTHING),
+    ),
+    whole(
+        "catch_notice",
+        "the warning in the golden channel",
+        Do("Save the Golden Channel page on the dashboard again."),
+    ),
+    whole(
+        "keyword_rule_sync",
+        "bringing the blocked words to Discord AutoMod",
+        Do("Save the blocked words on the dashboard again."),
+    ),
+    whole(
+        "enforce_permits_sweep",
+        "taking dangerous roles away",
+        Again,
+    ),
+    // Protection.
+    one(
+        "lock",
+        "a lock",
+        Do("Look at the channels in Discord, then lock again on the dashboard's Lockdown page."),
+    ),
+    one(
+        "unlock",
+        "an unlock",
+        Do("Press Unlock on the dashboard's Lockdown page."),
+    ),
+    one(
+        "lock_update",
+        "posting a lockdown update",
+        Do("Send the update again on the dashboard's Lockdown page."),
+    ),
+    one(
+        "panic_start",
+        "the start of panic mode",
+        Do("Start panic mode again."),
+    ),
+    one(
+        "panic_resume",
+        "the start of panic mode",
+        Do("Start panic mode again."),
+    ),
+    one(
+        "panic_end",
+        "the end of panic mode",
+        Do("Press Unlock on the dashboard's Lockdown page, then look at the roles in Discord."),
+    ),
+    one(
+        "nuke_revert",
+        "undoing an attack on the server",
+        Do("Open the Revert Center on the dashboard and undo what is left there."),
+    ),
+    one(
+        "revert_rows",
+        "undoing changes from the Revert Center",
+        Do("Open the Revert Center and undo what is left there."),
+    ),
+    one(
+        "raid_punish",
+        "removing a raider",
+        Do("Kick or ban the member in Discord."),
+    ),
+    one(
+        "raid_lock",
+        "locking the server in a raid",
+        Do("Lock the server on the dashboard's Lockdown page while the raid goes on."),
+    ),
+    one("raid_end", "the report of a raid", Do(NOTHING)),
+    one("voice_raid_end", "the report of a voice raid", Do(NOTHING)),
+    one(
+        "owner_notice",
+        "the message to the owner about a protection that was turned off",
+        Do("Look at History on the dashboard."),
+    ),
+    whole(
+        "requarantine_missed",
+        "quarantining members who left and came back while Brim was offline",
+        Again,
+    ),
+    one(
+        "missed_joins",
+        "checking who joined while Brim was offline",
+        Again,
+    ),
+    one(
+        "raider_check",
+        "checking a member who is on the Raider List",
+        Do("Look for the member in Discord, and ban them if they should go."),
+    ),
+    whole(
+        "raider_scan",
+        "looking for members who are on the Raider List",
+        Do("Start the scan again on the dashboard's Raider List page."),
+    ),
+    one(
+        "raider_lift",
+        "undoing what the Raider List did to a member",
+        Do("Unban the member in Discord, or release them from quarantine."),
+    ),
+    one(
+        "raider_notify",
+        "a message about the Raider List",
+        Do(NOTHING),
+    ),
+    one(
+        "raider_autolist",
+        "adding an account to the Raider List",
+        Do("Add the account on the Raider List page."),
+    ),
+    // Verification.
+    whole(
+        "verify_grant_all",
+        "giving the verification role to the members who are here",
+        Again,
+    ),
+    whole(
+        "verify_sweep",
+        "asking the members without the verification role to verify",
+        Again,
+    ),
+    whole(
+        "verify_catch_up",
+        "checking the verification roles given while Brim was offline",
+        Again,
+    ),
+    whole(
+        "verify_look",
+        "checking that new members can verify",
+        Do("Open Overview on the dashboard and look at the verification rows."),
+    ),
+    one(
+        "verify_give",
+        "giving a member the verification role",
+        Do("Give the member the role in Discord."),
+    ),
+    one(
+        "verify_grant",
+        "giving a member who verified the role",
+        Do("Verify the member with the verify command."),
+    ),
+    one(
+        "verify_blocked",
+        "the log of a member who could not verify",
+        Do(NOTHING),
+    ),
+    one(
+        "verify_deadline",
+        "removing a member who did not verify in time",
+        Do("Kick the member in Discord if they still have not verified."),
+    ),
+    one("verify_remind", "reminding a member to verify", Do(NOTHING)),
+    // Settings, roles and channels.
+    whole("config_follow", "the work after saved settings", Again),
+    whole(
+        "config_ranges",
+        "moving old settings into their range",
+        Do("Open the page on the dashboard and save it again."),
+    ),
+    whole("permit_sync", "giving the permit roles", Again),
+    whole("exempt_roles_move", "moving exempt roles to members", Again),
+    one(
+        "staff_role_off",
+        "taking the Staff role off",
+        Do("Take the Staff role off the members in Discord, or delete the role."),
+    ),
+    one(
+        "role_give_all",
+        "giving a role to everyone",
+        Do("Start it again on the dashboard."),
+    ),
+    one(
+        "channel_push",
+        "a Channel Setup push",
+        Do("Open Channel Setup on the dashboard and press Push again."),
+    ),
+    one(
+        "discord_edit_end",
+        "the end of Edit in Discord",
+        Do("Take the Edit in Discord role off the member in Discord."),
+    ),
+    one(
+        "backup_create",
+        "making a backup",
+        Do("Make the backup again on the dashboard's Backups page."),
+    ),
+    one(
+        "backup_load",
+        "loading a backup",
+        Do("Look at the server, then load the backup again on the dashboard's Backups page."),
+    ),
+    whole(
+        "auto_backup",
+        "an automatic backup",
+        Do("Brim tries again by itself every 10 minutes and tells you no more about this cause."),
+    ),
+    whole(
+        "owner_check",
+        "checking who owns the server",
+        Do("Brim looks again when it starts."),
+    ),
+    whole(
+        "rescue_expired",
+        "asking the owner to make a new rescue key",
+        Do("The owner makes a new rescue key on the dashboard."),
+    ),
+    whole(
+        "setup_message",
+        "the setup message to the server owner",
+        Do("Open the dashboard to set Brim up."),
+    ),
+    one(
+        "data_request",
+        "a request about personal data",
+        Do("The bot owner answers it again on the dashboard."),
+    ),
+    // Giveaways.
+    one("giveaway_end", "the end of a giveaway", Again),
+    whole(
+        "giveaway_refresh",
+        "the number of entries on a giveaway",
+        Do(NOTHING),
+    ),
+    one(
+        "giveaway_repost",
+        "posting a giveaway again",
+        Do("Open the giveaway on the dashboard and post it again."),
+    ),
+    one(
+        "giveaway_announce",
+        "posting the winners of a giveaway",
+        Do("The winners are on the dashboard's Giveaways page. Post them yourself."),
+    ),
+    one(
+        "giveaway_action",
+        "a change to a giveaway",
+        Do("Open the giveaway on the dashboard and do it again."),
+    ),
+    one(
+        "giveaway_dm",
+        "the message to a giveaway winner",
+        Do("Tell the winner yourself, and give them the winner role if the giveaway has one."),
+    ),
+    one(
+        "giveaway_role_off",
+        "taking a giveaway's winner role off",
+        Do("Take the winner role off the member in Discord."),
+    ),
+    one(
+        "giveaway_thread",
+        "the thread for giveaway winners",
+        Do("Make a thread for the winners in Discord."),
+    ),
+    one(
+        "giveaway_thread_close",
+        "closing the thread of giveaway winners",
+        Do("Close the thread in Discord."),
+    ),
+    one(
+        "giveaway_claim",
+        "drawing a new winner after a prize was not claimed",
+        Do("Redraw the place on the dashboard's Giveaways page."),
+    ),
+    // Forms.
+    one("form_response", "the review post of a form answer", Again),
+    one("form_roles", "the roles of a form answer", Again),
+    one("form_ticket", "the ticket of a form answer", Again),
+    one("form_channel", "the channel of a form", Again),
+    one(
+        "form_decided",
+        "telling a member about the decision on their form answer",
+        Do("Tell the member yourself."),
+    ),
+    one(
+        "form_posts_gone",
+        "taking the buttons off the posts of a deleted form",
+        Do("Delete the old review posts in Discord."),
+    ),
+    one(
+        "form_open",
+        "opening a form at its time",
+        Do("Open the form on the dashboard."),
+    ),
+    one(
+        "form_close",
+        "closing a form at its time",
+        Do("Close the form on the dashboard."),
+    ),
+    // Tickets, reaction roles, temporary voice channels.
+    one(
+        "ticket_close_check",
+        "closing a ticket",
+        Do("Close the ticket again."),
+    ),
+    whole(
+        "ticket_type_rename",
+        "giving the posted ticket panels the new type names",
+        Do("Post the ticket panels again from the dashboard."),
+    ),
+    one(
+        "rr_react",
+        "putting the reactions on a reaction role message",
+        Do("Save the reaction role message on the dashboard again."),
+    ),
+    one(
+        "rr_strip",
+        "taking a reaction role from members",
+        Do("Take the role off the members in Discord."),
+    ),
+    whole("rr_catchup", "catching up reaction roles", Again),
+    one(
+        "temp_voice_end",
+        "removing an empty temporary voice channel",
+        Do("Delete the channel in Discord."),
+    ),
+    one(
+        "temp_voice_claim",
+        "giving a temporary voice channel to a new owner",
+        Do("A member in the channel can claim it."),
+    ),
+    one(
+        "temp_voice_disconnect",
+        "taking everyone out of the temporary voice channels",
+        Do("Take the members out of the voice channels in Discord."),
+    ),
+];
+
+fn words(kind: &str) -> Option<&'static Words> {
+    WORDS.iter().find(|w| w.kind == kind)
+}
+
+/// The job in everyday words. A kind of a newer Brim has none yet.
+pub fn name(kind: &str) -> &'static str {
+    words(kind).map_or("some work", |w| w.name)
+}
+
+/// What to do about a job of this kind that Brim gave up on.
+pub fn then(kind: &str) -> &'static str {
+    words(kind).map_or("Look at Overview on the dashboard.", |w| w.then.text())
+}
+
+/// The kinds the Overview's Run again queues.
+pub fn runs_again() -> Vec<&'static str> {
+    let again = WORDS.iter().filter(|w| matches!(w.then, Then::Again));
+    again.map(|w| w.kind).collect()
+}
+
+fn is_whole(kind: &str) -> bool {
+    words(kind).is_some_and(|w| w.whole)
+}
+
+/// Keeps a job Brim gave up on for the Overview (7 days). False when staff were told of it: the same
+/// work failed for the same cause, and has not been done since. Work a person asked for (`by`) is
+/// told each time.
+pub async fn gave_up(
+    db: &PgPool,
+    guild: i64,
+    kind: &str,
+    payload: &serde_json::Value,
+    why: &str,
+) -> sqlx::Result<bool> {
+    if payload["by"].is_null() {
+        let known = sqlx::query(
+            "UPDATE jobs_given_up SET at = now()
+             WHERE guild_id = $1 AND kind = $2 AND error = $4 AND ($5 OR payload = $3)",
+        )
+        .bind(guild)
+        .bind(kind)
+        .bind(payload)
+        .bind(why)
+        .bind(is_whole(kind))
+        .execute(db)
+        .await?;
+        if known.rows_affected() > 0 {
+            return Ok(false);
+        }
+    }
+    sqlx::query(
+        "INSERT INTO jobs_given_up (guild_id, kind, payload, error) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(guild)
+    .bind(kind)
+    .bind(payload)
+    .bind(why)
+    .execute(db)
+    .await?;
+    Ok(true)
+}
+
+/// This work was done, or nothing asks for it any more: what Brim gave up on before leaves the
+/// Overview, and the same cause is told again when it comes back. Work that is not for the whole
+/// server ends only its own row, by its `payload`.
+pub async fn solved(
+    db: &PgPool,
+    guild: i64,
+    kinds: &[&str],
+    payload: &serde_json::Value,
+) -> sqlx::Result<()> {
+    let whole: Vec<&str> = kinds.iter().copied().filter(|k| is_whole(k)).collect();
+    sqlx::query(
+        "DELETE FROM jobs_given_up
+         WHERE guild_id = $1 AND kind = ANY($2) AND (kind = ANY($3) OR payload = $4)",
+    )
+    .bind(guild)
+    .bind(kinds)
+    .bind(whole)
+    .bind(payload)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every line reads for someone who knows no job names, and stands once.
+    #[test]
+    fn the_words_are_everyday_words() {
+        for (i, w) in WORDS.iter().enumerate() {
+            assert!(
+                WORDS[..i].iter().all(|o| o.kind != w.kind),
+                "{} twice",
+                w.kind
+            );
+            for text in [w.name, w.then.text()] {
+                assert!(!text.contains('_') && !text.contains('`'), "{text}");
+                for bad in ["see logs", "bot log", "by hand", "job", "—"] {
+                    assert!(!text.contains(bad), "{}: {text}", w.kind);
+                }
+            }
+            assert!(w.then.text().ends_with('.'), "{}", w.kind);
+        }
+        for k in crate::jobs::HEAVY.iter().chain(&crate::jobs::URGENT) {
+            assert!(words(k).is_some(), "{k} has no words");
+        }
+        assert!(runs_again().contains(&"giveaway_end"));
+        assert!(["unlock", "backup_load"]
+            .iter()
+            .all(|k| !runs_again().contains(k)));
+    }
+}

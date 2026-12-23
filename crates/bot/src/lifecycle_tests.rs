@@ -2411,3 +2411,212 @@ async fn a_job_held_back_by_discord_is_not_given_up() {
         .await;
     t.cleanup().await;
 }
+
+/// Every job kind that Brim runs has everyday words for the post and the Overview: read from the
+/// arms of the scheduler and the Raider List's own jobs, so a new kind cannot go without.
+#[test]
+fn every_job_kind_has_everyday_words() {
+    use std::{fs, path::Path};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    fn all(dir: &Path, out: &mut Vec<(String, String)>) {
+        for f in fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()) {
+            if f.is_dir() {
+                all(&f, out);
+            } else if f.extension().is_some_and(|e| e == "rs") {
+                let name = f.with_extension("").to_string_lossy().replace('\\', "/");
+                out.push((name, fs::read_to_string(&f).unwrap()));
+            }
+        }
+    }
+    let mut files = vec![];
+    all(&root.join("bot/src"), &mut files);
+    all(&root.join("core/src"), &mut files);
+    // The text of `a::b::NAME`: from the file of its module, or of any constant it stands for.
+    fn text(files: &[(String, String)], path: &str) -> String {
+        let mut parts = path.split("::").collect::<Vec<_>>();
+        let find = format!("const {}: &str = ", parts.pop().unwrap());
+        let home = parts.pop().unwrap_or("scheduler");
+        let krate = if path.starts_with("brim_core") {
+            "/core/"
+        } else {
+            ""
+        };
+        let at = files.iter().filter(|(f, _)| {
+            let f = f.trim_end_matches("/mod");
+            f.contains(krate) && f.ends_with(&format!("/{home}"))
+        });
+        // Constants a module hands on from the core.
+        let again = files
+            .iter()
+            .filter(|(f, _)| f.contains("/core/src/forms/") || f.ends_with("/core/src/push/run"));
+        let value = at
+            .chain(again)
+            .find_map(|(_, s)| Some(s.split_once(&find)?.1.split_once(';')?.0))
+            .unwrap_or_else(|| panic!("{path} not found"));
+        match value.strip_prefix('"') {
+            Some(v) => v.trim_end_matches('"').into(),
+            None => text(files, value),
+        }
+    }
+    let code = &files
+        .iter()
+        .find(|f| f.0.ends_with("bot/src/scheduler"))
+        .unwrap()
+        .1;
+    let arms = code.split_once("async fn dispatch_a").unwrap().1;
+    let arms = arms.split_once("const RECHECKED").unwrap().0;
+    let mut kinds: Vec<String> = brim_core::jobs::HEAVY
+        .iter()
+        .chain(&brim_core::jobs::URGENT)
+        .chain(&brim_core::jobs::PROTECT)
+        .chain(&["raider_notify", "raider_autolist", crate::datareq::KIND])
+        .map(|k| k.to_string())
+        .collect();
+    for line in arms.lines().map(str::trim) {
+        let Some((arm, _)) = line.split_once(" =>") else {
+            continue;
+        };
+        let arm = arm.split(" if ").next().unwrap();
+        let arm = arm.trim_start_matches("k @ (").trim_end_matches(')');
+        for one in arm.split(" | ") {
+            if let Some(k) = one.strip_prefix('"') {
+                kinds.push(k.trim_end_matches('"').into());
+            } else if one
+                .rsplit("::")
+                .next()
+                .unwrap()
+                .chars()
+                .all(|c| c.is_uppercase() || c == '_')
+                && one.len() > 2
+            {
+                kinds.push(text(&files, one));
+            }
+        }
+    }
+    kinds.sort();
+    kinds.dedup();
+    assert!(kinds.len() > 85, "read only {}: {kinds:?}", kinds.len());
+    let none: Vec<&String> = kinds
+        .iter()
+        .filter(|k| brim_core::job_words::name(k) == "some work")
+        .collect();
+    assert!(none.is_empty(), "no words for {none:?}");
+    let old: Vec<&str> = brim_core::job_words::WORDS
+        .iter()
+        .map(|w| w.kind)
+        .filter(|k| !kinds.iter().any(|x| x == k))
+        .collect();
+    assert!(old.is_empty(), "words for no job: {old:?}");
+    for k in &kinds {
+        let e = anyhow::anyhow!("job payload has no user");
+        let post = super::give_up(k, &json!({"user": 6}), &e, 5).lines_text();
+        for bad in ["see logs", "by hand", "job payload"] {
+            assert!(!post.contains(bad), "{k}: {post}");
+        }
+        assert!(
+            !k.contains('_') || !post.contains(k.as_str()),
+            "{k}: {post}"
+        );
+        assert!(post.contains("an error inside Brim"), "{post}");
+    }
+}
+
+/// A cause that only staff can end makes no new tries, and the same cause of work for the whole
+/// server is one post until the work is done once. Protection still tries again.
+#[tokio::test]
+async fn a_cause_for_staff_is_told_once_and_not_tried_again() {
+    let Some(t) = T::new(272).await else { return };
+    let g = t.g(0).get() as i64;
+    t.server_config(0, t.owner(), json!({"logging": {"fallback": "88"}}))
+        .await;
+    t.app
+        .log_public
+        .lock()
+        .unwrap()
+        .insert((t.g(0), Id::new(88)), (false, std::time::Instant::now()));
+    t.exec("DELETE FROM jobs_given_up WHERE guild_id = $1")
+        .await;
+    t.set(|m| {
+        m.fail_put = true;
+        m.members.insert((g as u64, 861), vec![]);
+    });
+    let missing = || async {
+        let ban = t.app.http.create_ban(t.g(0), Id::new(861)).await;
+        anyhow::Error::from(ban.unwrap_err())
+    };
+    let end = |kind: &'static str, n: i32, payload: Value, r: anyhow::Result<()>| {
+        let t = &t;
+        async move {
+            enqueue(t, 0, kind, payload.clone(), -1).await;
+            let id = sqlx::query_scalar(
+                "UPDATE scheduled_jobs SET attempts = $2 WHERE guild_id = $1 RETURNING id",
+            )
+            .bind(g)
+            .bind(n)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+            let kind = kind.to_string();
+            let job = jobs::Job {
+                id,
+                guild_id: g,
+                kind,
+                payload,
+                attempts: n,
+            };
+            let lane = jobs::Lane::of(&job.kind);
+            super::ended(&t.app, lane, job, r).await;
+            let left = t
+                .count("SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1")
+                .await;
+            t.exec("DELETE FROM scheduled_jobs WHERE guild_id = $1")
+                .await;
+            left
+        }
+    };
+    let said = || t.calls("POST /channels/88/messages");
+    let kept = || t.count("SELECT count(*) FROM jobs_given_up WHERE guild_id = $1");
+    assert!(crate::http_err::forbidden_any(&missing().await), "the mock");
+    for _ in 0..3 {
+        assert_eq!(
+            end("permit_sync", 1, json!({}), Err(missing().await)).await,
+            0
+        );
+    }
+    assert_eq!((said(), kept().await), (1, 1));
+    // Another cause is news.
+    let last = jobs::MAX_ATTEMPTS;
+    assert_eq!(
+        end("permit_sync", 1, json!({}), Err(anyhow::anyhow!("no"))).await,
+        1
+    );
+    end("permit_sync", last, json!({}), Err(anyhow::anyhow!("no"))).await;
+    assert_eq!((said(), kept().await), (2, 2));
+    // It works again: gone from the Overview, and the cause is news when it comes back.
+    end("permit_sync", 1, json!({}), Ok(())).await;
+    assert_eq!(kept().await, 0);
+    end("permit_sync", 1, json!({}), Err(missing().await)).await;
+    assert_eq!((said(), kept().await), (3, 1));
+    // Two members are two pieces of work, and one that works says nothing of the other.
+    for u in [861, 862] {
+        end(
+            "sticky_restore",
+            1,
+            json!({"user": u}),
+            Err(missing().await),
+        )
+        .await;
+    }
+    end("sticky_restore", 1, json!({"user": 863}), Ok(())).await;
+    assert_eq!((said(), kept().await), (5, 3));
+    // The same member again is no news; done at last, their row goes.
+    let again = json!({"user": 862});
+    end("sticky_restore", 1, again.clone(), Err(missing().await)).await;
+    assert_eq!((said(), kept().await), (5, 3));
+    end("sticky_restore", 1, again, Ok(())).await;
+    assert_eq!((said(), kept().await), (5, 2));
+    assert_eq!(end("unlock", 1, json!({}), Err(missing().await)).await, 1);
+    t.exec("DELETE FROM jobs_given_up WHERE guild_id = $1")
+        .await;
+    t.cleanup().await;
+}

@@ -69,6 +69,12 @@ pub fn forbidden_any(e: &anyhow::Error) -> bool {
     matches!(code(e), Some(50001 | 50013))
 }
 
+/// A permission or place Brim lacks, or a channel, role or message that is gone (Discord's codes
+/// 10001 to 10999): the same call fails until staff change something.
+pub fn needs_staff(e: &anyhow::Error) -> bool {
+    matches!(code(e), Some(50001 | 50013 | 10001..=10999))
+}
+
 /// Discord answered with a 4xx: it refused the request, and the same request would be refused
 /// again. A 5xx or no answer at all is an outage, not a refusal, and so is a 429 ("too many
 /// requests"): the same request goes through later.
@@ -119,7 +125,12 @@ pub fn why(e: &anyhow::Error) -> String {
             }
             _ => g.message.clone(),
         },
-        _ => "see logs".into(),
+        _ if outage(e) => match e.is::<sqlx::Error>() {
+            true => "Brim's database did not answer".into(),
+            false => "Discord did not answer".into(),
+        },
+        Some(_) => "Discord refused it".into(),
+        None => brim_core::job_words::INSIDE.into(),
     }
 }
 
@@ -168,7 +179,16 @@ pub async fn ban(http: &Client, gid: Id<GuildMarker>, uid: Id<UserMarker>) -> Re
 
 #[cfg(test)]
 mod tests {
-    use super::outage;
+    use super::{outage, why};
+
+    /// What people read never points at a log they cannot open.
+    #[test]
+    fn an_error_without_discords_words_reads_in_plain_words() {
+        let inside = why(&anyhow::anyhow!("job payload has no user"));
+        assert_eq!(inside, "an error inside Brim");
+        let db = why(&sqlx::Error::PoolTimedOut.into());
+        assert_eq!(db, "Brim's database did not answer");
+    }
 
     #[test]
     fn only_a_lost_connection_is_an_outage() {

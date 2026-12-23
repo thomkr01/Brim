@@ -1897,7 +1897,9 @@ async fn bot_access_that_skips_verification_is_taken_back_by_base_overwrite_and_
     .await
     .unwrap();
     assert_eq!(n, 0, "gave up");
-    assert_eq!(t.calls("Gave up after 5 failed tries"), 1);
+    let told =
+        "Brim could not finish checking the verification roles given while Brim was offline.";
+    assert_eq!(t.calls(told), 1);
     assert_eq!(
         roles(&t, 2, a),
         Some(vec![]),

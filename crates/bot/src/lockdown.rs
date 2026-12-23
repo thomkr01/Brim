@@ -947,20 +947,30 @@ impl Deferred {
         }
     }
 
-    /// Runs the check again in 5 minutes, keeping `first`. `failed`: a failed run, counted; past
-    /// [`MAX_TRIES`] staff hear of it and nothing is queued (the next GuildCreate runs it again).
-    pub async fn later(&self, app: &App, gid: Id<GuildMarker>, failed: bool) -> Result<()> {
-        let tries = self.tries + i64::from(failed);
-        if tries >= MAX_TRIES {
+    /// Runs the check again in 5 minutes, keeping `first`. `failed`: the error of a failed run,
+    /// counted; past [`MAX_TRIES`], or when only staff can end it, they hear of it once and nothing is
+    /// queued (the next GuildCreate runs it again).
+    pub async fn later(
+        &self,
+        app: &App,
+        gid: Id<GuildMarker>,
+        failed: Option<&anyhow::Error>,
+    ) -> Result<()> {
+        let tries = self.tries + i64::from(failed.is_some());
+        let last = |e: &&anyhow::Error| tries >= MAX_TRIES || crate::http_err::needs_staff(e);
+        if let Some(e) = failed.filter(last) {
             tracing::warn!(
                 guild = gid.get(),
                 kind = self.kind,
                 tries,
                 "startup check gave up"
             );
-            let log = startup_failed_log(self.kind, tries);
-            if let Err(e) = send_log(app, gid.get(), LogKind::Server, log).await {
-                tracing::warn!(?e, "startup check give-up log failed");
+            let (g, none) = (gid.get() as i64, serde_json::json!({}));
+            if crate::scheduler::gave_up(app, g, self.kind, &none, e).await {
+                let log = startup_failed_log(self.kind, e, tries);
+                if let Err(e) = send_log(app, gid.get(), LogKind::Server, log).await {
+                    tracing::warn!(?e, "startup check give-up log failed");
+                }
             }
             // The claimed row goes too, so the scheduler does not retry it either.
             sqlx::query("DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2")
@@ -1022,14 +1032,15 @@ pub(crate) fn refused_log(refused: &[String]) -> Log {
         .var("targets", &names)
 }
 
-pub(crate) fn startup_failed_log(kind: &str, tries: i64) -> Log {
+pub(crate) fn startup_failed_log(kind: &str, e: &anyhow::Error, tries: i64) -> Log {
+    let (job, error) = (brim_core::job_words::name(kind), crate::scheduler::cause(e));
     Log::new("Scheduled Action Failed", RED)
         .entry("log.server.startup_check_failed")
-        .line("Action", &format!("`{kind}`"))
-        .text(&format!(
-            "Gave up after {tries} failed tries. It runs again when Brim reconnects; check the bot log."
-        ))
-        .var("job", kind)
+        .text(&format!("Brim could not finish {job}."))
+        .line("Why", &error)
+        .text("Brim does it again when it starts next time. To do it sooner, open Overview on the dashboard and press Run again at “Brim gave up on some work”.")
+        .var("job", job)
+        .var("error", &error)
         .var("tries", &tries.to_string())
 }
 
