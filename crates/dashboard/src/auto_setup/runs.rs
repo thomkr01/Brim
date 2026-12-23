@@ -399,6 +399,8 @@ async fn a_new_server_is_set_up_with_few_calls() {
     let again = w.writes().await;
     assert!(again.is_empty(), "{again:#?}");
     assert_eq!(w.version().await, 1);
+    // Nor does it read the members: the saved roles are Brim's own.
+    assert_eq!(kinds(&w.d.calls().await).get("GET /guilds/*/members"), None);
 }
 
 /// The Overview rows that may be left after 1-click setup on a new server: only the owner can ask

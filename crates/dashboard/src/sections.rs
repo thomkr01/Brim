@@ -896,11 +896,14 @@ pub(crate) async fn bot_colour(st: &AppState, guild: i64) -> Result<String, ApiE
         .filter(|r| r["managed"] != true && r["name"] == name.as_str() && r["permissions"] == "0")
         .filter_map(|r| r["id"].as_str().map(String::from))
         .collect();
+    // The one a setup made for this and saved is Brim's own: no look at the members is needed.
+    let ours = crate::auto_setup::made(&st.db, guild).await?.roles;
+    let ours = candidates.iter().find(|id| ours.contains(*id)).cloned();
     // Never one a member holds too: it is lifted above staff, who could then not moderate them.
     // Members not all read, or the read failed: none is reused.
     // shortcut: above 20,000 members every run makes a new role, fine until such servers use it.
     let mut others = std::collections::HashSet::new();
-    let more = match candidates.is_empty() {
+    let more = match candidates.is_empty() || ours.is_some() {
         true => false,
         false => crate::ops::member_pages(st, guild, |m| {
             if m["user"]["id"].as_str() != Some(me) {
@@ -911,10 +914,9 @@ pub(crate) async fn bot_colour(st: &AppState, guild: i64) -> Result<String, ApiE
         .await
         .unwrap_or(true),
     };
-    let reuse = candidates
-        .into_iter()
-        .find(|id| !more && !others.contains(id));
-    let id = match reuse {
+    let mut free = candidates.into_iter();
+    let free = free.find(|id| !more && !others.contains(id));
+    let id = match ours.or(free) {
         Some(id) => {
             let at = format!("/guilds/{guild}/roles/{id}");
             let body = json!({"color": BOT_COLOUR, "hoist": true});
@@ -2002,9 +2004,11 @@ pub(crate) async fn quarantine_role(
 ) -> Result<String, ApiError> {
     let (roles, bot_pos) = crate::ops::roles_and_bot_pos(st, guild).await?;
     let fit = |r: &crate::ops::Role| r.unfit(guild, bot_pos).is_none();
-    // A picked role missing from the list is handled below as deleted in Discord.
-    let picked = own(&config["antinuke"]["quarantine_role"])
-        .filter(|id| roles.iter().find(|r| r.id == *id).is_none_or(fit));
+    let made = crate::auto_setup::made(&st.db, guild).await?.roles;
+    let ours = |id: &str| made.contains(id);
+    // One that is deleted in Discord is not in the list.
+    let picked = own(&config["antinuke"]["quarantine_role"]);
+    let picked = picked.filter(|id| roles.iter().any(|r| r.id == *id && fit(r)));
     let named: Vec<&str> = roles
         .iter()
         .filter(|r| r.name == "Quarantine" && fit(r))
@@ -2012,12 +2016,15 @@ pub(crate) async fn quarantine_role(
         .collect();
     // Only a role nobody holds: a held one would lock its members out of every channel with no
     // quarantine row, case or release. Not every member read: none is taken over.
-    let held = match named.is_empty() {
+    // The picked role and one a setup made are Brim's own, so the members are not read for those.
+    let saved = picked.is_some() || named.iter().any(|id| ours(id));
+    let held = match named.is_empty() || saved {
         true => Some(vec![]),
         false => crate::ops::held_roles(st, guild).await?,
     };
     let free = named
         .into_iter()
+        .filter(|id| !saved || ours(id))
         .filter(|id| held.as_ref().is_some_and(|h| !h.iter().any(|x| x == id)));
     let reuse = oldest_unused(free, config).map(String::from);
     for id in picked.into_iter().chain(reuse) {
@@ -2762,6 +2769,10 @@ mod tests {
                 );
             let mut st = mock_state(app).await;
             st.discord.client_id = "77".into();
+            // Which roles a setup made comes from the database.
+            st.db = brim_core::db::connect(&brim_core::db::test_url().unwrap())
+                .await
+                .unwrap();
             let config = json!({"antinuke": {"quarantine_role": "8"}});
             show_bot(&st, 1, &config).await.unwrap();
             let mut v: Vec<(String, Value)> = seen.lock().unwrap().clone().into_iter().collect();
@@ -3066,7 +3077,11 @@ mod tests {
                     Json(json!({}))
                 }),
             );
-        let st = mock_state(app).await;
+        let mut st = mock_state(app).await;
+        // Which roles a setup made comes from the database.
+        st.db = brim_core::db::connect(&brim_core::db::test_url().unwrap())
+            .await
+            .unwrap();
         // 20 is above the bot, 30 is managed and a member holds 40: 50 is the oldest that can be one.
         let role = quarantine_role(&st, 1, &json!({})).await.unwrap();
         assert_eq!(role, "50");
