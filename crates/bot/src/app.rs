@@ -450,6 +450,7 @@ impl App {
         api: Api,
         me: Id<UserMarker>,
     ) -> Self {
+        crate::discord_health::count_all();
         Self {
             http,
             restore_http,
