@@ -2871,6 +2871,41 @@ async fn a_server_with_a_dangerous_member_role_gets_a_way_out() {
     all_ok(&w.run(one_click()).await);
 }
 
+/// Verification has its switch on and only its module off: the Fix leaves it off until the button is
+/// there, as for one with its switch off.
+#[tokio::test]
+async fn a_verification_with_only_its_module_off_waits_for_its_button() {
+    let Some(w) = World::new(240, json!({"world": "new"})).await else {
+        return;
+    };
+    all_ok(&w.run(one_click()).await);
+    let mut c = w.config().await;
+    c["modules"]["server_joins"] = json!(false);
+    save(&w, c).await;
+    w.sql("update verify_started set on_at = now() - interval '9 days' where guild_id = $1")
+        .await;
+    w.bot(BOT_AWAY);
+    let r = w.press("enable_verification").await;
+    assert!(
+        matches!(&r, Err(ApiError::BadRequest(y)) if y.contains("still off")),
+        "{r:?}"
+    );
+    let on = |c: Value| crate::overview::on(&c, "verification");
+    assert!(!on(w.config().await));
+    w.bot(BOT_WORKS);
+    let r = w.press("enable_verification").await;
+    assert!(r.is_ok(), "{r:?}");
+    assert!(on(w.config().await));
+    let begun: bool = sqlx::query_scalar(
+        "select on_at > now() - interval '1 day' from verify_started where guild_id = $1",
+    )
+    .bind(w.g)
+    .fetch_one(&w.st.db)
+    .await
+    .unwrap();
+    assert!(begun, "who is here now was here before it");
+}
+
 /// The Fix that turns verification on goes the way of a setup: the channel, the button, and only then
 /// verification. When a part fails it stays off, and the next press makes nothing twice.
 #[tokio::test]

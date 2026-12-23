@@ -464,8 +464,12 @@ pub(crate) async fn fix(
     // The bar of every config write, before the first change.
     let (min, step_up) = crate::access::config_bar(c, &config);
     require(st, s, guild, min, step_up).await?;
-    let was = c["verification"]["enabled"].clone();
     let begins = !crate::overview::on(c, "verification");
+    // Its switch can be on while its module is off: the module goes on in the first part.
+    let was = match begins {
+        true => json!(false),
+        false => c["verification"]["enabled"].clone(),
+    };
     let held = sections::run_locks(st, guild, Some(cur)).await?;
     let first = first_part(st, s, guild, cur, c, &mut config, &was).await;
     held.done().await;
