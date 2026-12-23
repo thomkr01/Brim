@@ -291,6 +291,7 @@ pub(crate) async fn hide_log(
             Some(c.id.to_string().as_str()) == channel && l.setup.log_channels.contains(&c.id)
         })
         .ok_or(ApiError::NotFound)?;
+    crate::channel_access::not_locked(st, c.id).await?;
     let (staff, ok) = readers_ok(st, guild, &l).await?;
     let ows = reach::log_readers(c, guild as u64, &l.setup.main_roles, &staff, &ok);
     // Only with a backup, so Backups can put the old access back.

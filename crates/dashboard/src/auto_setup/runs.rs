@@ -3477,6 +3477,48 @@ async fn an_order_refused_without_manage_roles_names_it() {
     assert!(left.contains(&say) && !left.contains(".."), "{v:#}");
 }
 
+/// A lock on one channel, made while the setup waits for the members: the setup leaves that channel
+/// alone and names it, so the unlock opens it to nobody. The next run after the unlock does the rest.
+#[tokio::test]
+async fn a_channel_locked_during_the_wait_is_left_alone() {
+    let Some(w) = World::new(310, with_member()).await else {
+        return;
+    };
+    w.bot(BOT_BUSY);
+    w.start_to_giving().await;
+    let c = id_of(&w, "channels", "general").await;
+    let had = w.channel(&w.d.state().await, "general")["permission_overwrites"].clone();
+    let deny = json!([{"id": w.g.to_string(), "type": 0, "allow": "0", "deny": SEND.to_string()}]);
+    owner_edits(&w, "general", json!({"permission_overwrites": deny})).await;
+    sqlx::query("insert into lock_snapshots (guild_id, kind, snapshot, state) values ($1, 'c1', $2, 'locked')")
+        .bind(w.g)
+        .bind(json!({"kind": {"Channel": c.parse::<u64>().unwrap()}}))
+        .execute(&w.st.db)
+        .await
+        .unwrap();
+    w.bot(BOT_WORKS);
+    let v = w.ended().await;
+    assert_eq!(v["state"], "done", "{v:#}");
+    let left = v["left"].to_string();
+    assert!(
+        left.contains("general") && left.contains("locked"),
+        "{left}"
+    );
+    let s = w.d.state().await;
+    let now = &w.channel(&s, "general")["permission_overwrites"];
+    assert_eq!(now, &deny, "the lock is as it was");
+    // The unlock puts back what was there.
+    owner_edits(&w, "general", json!({"permission_overwrites": had})).await;
+    w.sql("delete from lock_snapshots where guild_id = $1")
+        .await;
+    let s = w.d.state().await;
+    let member = main_role(&w.config().await);
+    assert_eq!(may(&s, w.g, "general", &[]) & VIEW, 0);
+    assert_ne!(may(&s, w.g, "general", &[member]) & VIEW, 0);
+    all_ok(&w.run(one_click()).await);
+    assert!(!w.still_open().await);
+}
+
 /// The unlock of the server still writes the old access back: the setup waits until it has ended.
 #[tokio::test]
 async fn a_setup_waits_until_an_unlock_has_ended() {
@@ -3500,4 +3542,46 @@ async fn a_setup_waits_until_an_unlock_has_ended() {
         .await;
     all_ok(&w.ended().await);
     assert!(!w.still_open().await);
+}
+
+/// A Fix of one channel is refused while that channel is locked, and goes through after the unlock.
+#[tokio::test]
+async fn no_fix_writes_to_a_locked_channel() {
+    let Some(w) = World::new(312, json!({"world": "new"})).await else {
+        return;
+    };
+    let mut b = one_click();
+    b["logs"] = json!(["automod-logs"]);
+    all_ok(&w.run(b).await);
+    let c = id_of(&w, "channels", "automod-logs").await;
+    let open = json!([{"id": w.g.to_string(), "type": 0, "allow": (VIEW | (1 << 13)).to_string(), "deny": "0"}]);
+    let fixes = [
+        json!({"setting": crate::overview::LOG_READERS, "channel_id": c}),
+        json!({"setting": brim_antinuke::security::PRIVATE, "channel_id": c}),
+        json!({"role_id": w.g.to_string(), "channel_id": c}),
+    ];
+    for b in fixes {
+        owner_edits(&w, "automod-logs", json!({"permission_overwrites": open})).await;
+        sqlx::query("insert into lock_snapshots (guild_id, kind, snapshot, state) values ($1, 'c1', $2, 'locked')")
+            .bind(w.g)
+            .bind(json!({"kind": {"Channel": c.parse::<u64>().unwrap()}}))
+            .execute(&w.st.db)
+            .await
+            .unwrap();
+        let press = async || crate::ops::press(&w.st, &w.s, w.g, b.clone()).await;
+        let Err(e) = press().await else {
+            panic!("{b} went through");
+        };
+        let e = e.said();
+        assert!(e.contains("locked"), "{b}: {e}");
+        let s = w.d.state().await;
+        assert_eq!(
+            w.channel(&s, "automod-logs")["permission_overwrites"],
+            open,
+            "{b}"
+        );
+        w.sql("delete from lock_snapshots where guild_id = $1")
+            .await;
+        assert!(press().await.is_ok(), "{b}");
+    }
 }

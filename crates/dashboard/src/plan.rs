@@ -92,6 +92,8 @@ pub(crate) struct Picture {
     pub roles: Vec<Value>,
     pub channels: Vec<Value>,
     member: Value,
+    /// Channels that were locked when they were read: their overwrites are those of the lock.
+    locked: Vec<u64>,
 }
 
 impl Picture {
@@ -99,6 +101,7 @@ impl Picture {
     pub async fn read(st: &AppState, guild: i64) -> Result<Picture, ApiError> {
         let get = |path: String| async move { st.discord.call(Method::GET, &path, None).await };
         let me = st.discord.bot_id().await?;
+        let locked = brim_core::protect::locked_channels(&st.db, guild).await?;
         let (info, roles, channels, member) = tokio::try_join!(
             get(format!("/guilds/{guild}?with_counts=true")),
             get(format!("/guilds/{guild}/roles")),
@@ -113,6 +116,7 @@ impl Picture {
             roles: list(&roles).to_vec(),
             channels: list(&channels).to_vec(),
             member,
+            locked,
         })
     }
 
@@ -414,6 +418,11 @@ pub(crate) fn so_far() -> Picture {
 pub(crate) fn holds(path: &str) -> bool {
     PLAN.try_with(|p| p.lock().unwrap().now.get(path).is_some())
         .unwrap_or(false)
+}
+
+/// Whether a setup is planned now, so that no write goes to Discord.
+pub(crate) fn planned() -> bool {
+    PLAN.try_with(|_| ()).is_ok()
 }
 
 /// Keeps the role order for the end of the plan: false when nothing is planned now.
@@ -939,6 +948,7 @@ enum Bad {
     Shown,
 }
 
+const LOCKED: &str = "Brim locked it during the setup, and the unlock puts its old permissions back. Unlock it, then run setup again";
 const SHOWN: &str = "Discord Onboarding shows it to new members, so it stays open to everyone. To close it, open Server Settings, then Onboarding, then Default Channels in Discord and take it out. Then run setup again";
 
 /// Discord's refusal in plain words, by its status and its error code. Its raw answer goes to the log.
@@ -1171,6 +1181,9 @@ impl Maker<'_> {
                 if body.is_empty() {
                     return Ok(false);
                 }
+                if body.contains_key("permission_overwrites") && self.locked(*c).await {
+                    return Err(Bad::No(LOCKED.into()));
+                }
                 let path = format!("/channels/{c}");
                 let sent = self.send(Method::PATCH, &path, Some(json!(body))).await;
                 if let Err(Bad::Shown) = sent {
@@ -1235,6 +1248,11 @@ impl Maker<'_> {
             }
         }
         Ok(true)
+    }
+
+    /// Whether a lock holds the overwrites of this channel, now or when they were read.
+    async fn locked(&self, c: u64) -> bool {
+        self.at.locked.contains(&c) || crate::channel_access::locked(self.st, c).await
     }
 
     /// Overwrites with real ids. One for a role that was not made is left out, but a channel that

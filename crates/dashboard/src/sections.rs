@@ -2534,6 +2534,7 @@ pub(crate) async fn category(
         .find_map(|c| (c["type"] == 4 && c["name"] == name).then(|| own(&c["id"]))?);
     if let Some(id) = &existing {
         for (ch, target, body) in privatize(guild, channels, id, &st.discord.client_id, main) {
+            channel_access::not_locked(st, ch).await?;
             st.discord
                 .call(
                     Method::PUT,

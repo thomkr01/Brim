@@ -142,8 +142,30 @@ pub(crate) async fn blocked(
     Ok(None)
 }
 
-/// Writes one overwrite. A refusal says what Discord refused and why, in plain words.
+/// Whether a lock holds the overwrites of this channel: the unlock would undo what is written there.
+/// A failed read counts as one. A setup that is only planned sends nothing.
+pub(crate) async fn locked(st: &AppState, channel: u64) -> bool {
+    !crate::plan::planned()
+        && brim_core::protect::channel_locked(&st.db, channel)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(?e, channel, "reading the lock of a channel failed");
+                true
+            })
+}
+
+/// [`locked`] as an error.
+pub(crate) async fn not_locked(st: &AppState, channel: u64) -> Result<(), ApiError> {
+    match locked(st, channel).await {
+        true => Err(ApiError::BadRequest(format!("Brim locked <#{channel}>, and the unlock puts its old permissions back. Unlock it, then try again."))),
+        false => Ok(()),
+    }
+}
+
+/// Writes one overwrite, but not to a [`locked`] channel. A refusal says what Discord refused and
+/// why, in plain words.
 async fn put(st: &AppState, channel: u64, o: &OverwriteImg) -> Result<(), ApiError> {
+    not_locked(st, channel).await?;
     let path = format!("/channels/{channel}/permissions/{}", o.target);
     let body = Some(crate::ops::overwrite_body(o));
     let Err(e) = st.discord.call(Method::PUT, &path, body).await else {
@@ -1580,7 +1602,7 @@ pub(crate) async fn standard_access(
     // The old automatic allow of a booster or integration role goes (not what Channel Setup gave).
     for (c, role) in stray_managed(&img.channels, &s, &rules.other) {
         let at = format!("/channels/{c}/permissions/{role}");
-        if st.discord.call(Method::DELETE, &at, None).await.is_err() {
+        if locked(st, c).await || st.discord.call(Method::DELETE, &at, None).await.is_err() {
             failed += 1;
         }
     }
@@ -1734,6 +1756,30 @@ mod tests {
         assert!(writes.contains(&"PUT /channels/10/permissions/30".to_string()));
         assert!(writes.contains(&"PUT /channels/900/permissions/2".to_string()));
         assert!(!writes.iter().any(|p| p.ends_with("/77")), "{writes:?}");
+    }
+
+    /// A Fix writes nothing to a channel that Brim locked: its unlock would put the old access back.
+    #[tokio::test]
+    async fn a_locked_channel_gets_no_write() {
+        let open = |id: &str| json!({"id": id, "type": 0, "name": id, "position": 0, "permission_overwrites": []});
+        let (st, seen) = mock(json!([open("7311020"), open("7311021")])).await;
+        let run = |q: &'static str| sqlx::query(q).execute(&st.db);
+        run("delete from lock_snapshots where guild_id = 7311")
+            .await
+            .unwrap();
+        run("insert into lock_snapshots (guild_id, kind, snapshot, state) values (7311, 'c', '{\"kind\": {\"Channel\": 7311020}}', 'locked')").await.unwrap();
+        let config = json!({"lockdown": {"main_roles": ["2"]}});
+        let failed = standard_access(&st, 1, &config).await.unwrap().0;
+        run("delete from lock_snapshots where guild_id = 7311")
+            .await
+            .unwrap();
+        assert!(failed > 0);
+        let writes = seen.lock().unwrap();
+        assert!(!writes.is_empty());
+        assert!(
+            writes.iter().all(|(p, _)| p.contains("/7311021/")),
+            "{writes:?}"
+        );
     }
 
     /// A refused main role write keeps @everyone's View on that channel: else the members lose

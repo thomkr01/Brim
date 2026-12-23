@@ -1642,6 +1642,12 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
             _ => format!("<@{}>", o.target),
         };
         for id in std::iter::once(ch.id).chain(synced_children(channels, ch).iter().map(|x| x.id)) {
+            if crate::channel_access::locked(&st, id).await {
+                failed.push(format!(
+                    "<#{id}> for {who} (Brim locked it: unlock it first)"
+                ));
+                continue;
+            }
             let res = st
                 .discord
                 .call(
@@ -2288,6 +2294,7 @@ async fn make_private(
             Some(x.id.to_string().as_str()) == channel && l.setup.log_channels.contains(&x.id)
         })
         .ok_or(ApiError::NotFound)?;
+    crate::channel_access::not_locked(st, ch.id).await?;
     // A backup first, so Backups can put the old overwrites back.
     let backup = backup(st, guild, &l).await?;
     let bot = st.discord.client_id.parse().unwrap_or_default();

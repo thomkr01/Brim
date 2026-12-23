@@ -682,7 +682,14 @@ async fn run_fixes(st: &AppState, s: &Sess, guild: i64, b: &FixPick) -> Res {
     let (_, config) = crate::store::current(&st.db, guild).await?;
     let l = crate::ops::live(st, guild, &config).await?;
     let backup = crate::ops::backup(st, guild, &l).await?;
-    for (done, f) in fixes.iter().enumerate() {
+    let mut done = 0;
+    for f in &fixes {
+        // It stays on the list of the next check.
+        if let Fix::SetOverwrite(o) = f {
+            if crate::channel_access::locked(st, o.channel).await {
+                continue;
+            }
+        }
         let (path, body) = match *f {
             Fix::SetRolePerms { role, perms } => (
                 format!("/guilds/{guild}/roles/{role}"),
@@ -708,21 +715,19 @@ async fn run_fixes(st: &AppState, s: &Sess, guild: i64, b: &FixPick) -> Res {
             audit(st, s, guild, text).await?;
             return Err(e.into());
         }
+        done += 1;
     }
     audit(
         st,
         s,
         guild,
         format!(
-            "applied {} lockdown compatibility fix(es); {}",
-            fixes.len(),
+            "applied {done} lockdown compatibility fix(es); {}",
             crate::recovery::backup_named(backup)
         ),
     )
     .await?;
-    Ok(Json(
-        json!({"ok": true, "fixed": fixes.len(), "backup": backup}),
-    ))
+    Ok(Json(json!({"ok": true, "fixed": done, "backup": backup})))
 }
 
 /// An Overview row's Fix: the line the row was drawn with (`shown`). The route already asked for a

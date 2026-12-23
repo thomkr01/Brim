@@ -96,6 +96,29 @@ pub async fn why(db: &PgPool, guild: i64) -> sqlx::Result<Option<Why>> {
     .find_map(|(on, w)| on.then_some(w)))
 }
 
+/// Whether Brim locked this one channel, or is ending that lock. [`why`] does not count it, but an
+/// overwrite written there now is lost: the unlock puts back what was there before the lock.
+pub async fn channel_locked(db: &PgPool, channel: u64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM lock_snapshots WHERE snapshot->'kind'->>'Channel' = $1)",
+    )
+    .bind(channel.to_string())
+    .fetch_one(db)
+    .await
+}
+
+/// The channels of `guild` that [`channel_locked`] counts.
+pub async fn locked_channels(db: &PgPool, guild: i64) -> sqlx::Result<Vec<u64>> {
+    let l: Vec<String> = sqlx::query_scalar(
+        "SELECT snapshot->'kind'->>'Channel' FROM lock_snapshots
+         WHERE guild_id = $1 AND snapshot->'kind'->>'Channel' IS NOT NULL",
+    )
+    .bind(guild)
+    .fetch_all(db)
+    .await?;
+    Ok(l.iter().filter_map(|c| c.parse().ok()).collect())
+}
+
 /// Job kind of a notice to the owner: a DM and an anti-nuke log line (owner decision 2026-12-09,
 /// "Do all these"). Payload `{by, alert, action}`.
 pub const OWNER_NOTICE_JOB: &str = "owner_notice";
