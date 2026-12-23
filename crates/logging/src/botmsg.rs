@@ -698,6 +698,7 @@ pub const FACTS: &[&str] = &[
     "log.mod_command.server_unlocked",
     "log.server.lock_incomplete",
     "log.server.lock_refused",
+    "log.server.lock_staff_above",
     "log.server.unlock_incomplete",
     "log.server.startup_check_failed",
     "log.server.scheduled_action_failed",
@@ -2531,6 +2532,9 @@ fn d5_entries(out: &mut Vec<Def>) {
     plain(out, "server.lock_refused", "Lock Incomplete: roles or channels Brim could not lock", srv, "Lock Incomplete", ALERT,
         vec!["Brim could not lock {targets}. The rest is locked. Move Brim's role above every role it must lock and check its permissions there, then unlock and lock again.".into()],
         &["targets"], &["targets"], "the roles and channels Brim could not lock");
+    plain(out, "server.lock_staff_above", "Lock Incomplete: staff roles above Brim", srv, "Lock Incomplete", ALERT,
+        vec!["Staff with {roles} cannot write during this lock. They write through the members' role, and Brim cannot change a role above its own. Move Brim's role above them in Discord, then unlock and lock again.".into()],
+        &["roles"], &["roles"], "the staff roles that cannot write");
     plain(out, "server.startup_check_failed", "Scheduled Action Failed: a startup check gave up", srv, "Scheduled Action Failed", RED,
         vec!["Brim could not finish {job}.".into(), l("Why", "{error}"), "Brim does it again when it starts next time. To do it sooner, open Overview on the dashboard and press Run again at “Brim gave up on some work”.".into()],
         &["job", "error", "tries"], &["job", "error"], "the check and why it failed");

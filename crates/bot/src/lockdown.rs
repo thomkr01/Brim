@@ -204,6 +204,7 @@ pub async fn lock_marked(
             .await?;
     }
     let done = apply(app, gid, plan.snapshot, ops).await;
+    tell_above(app, gid, &plan.above).await;
     if done.is_err() {
         tell_kept(app, gid, plan.kept, &[]).await;
         // Not every caller tries again (panic mode, Auto Mod, a command).
@@ -292,6 +293,16 @@ async fn tell_kept(app: &App, gid: Id<GuildMarker>, kept: u64, refused: &[String
         if let Err(e) = send_log(app, gid.get(), LogKind::Server, log).await {
             tracing::warn!(?e, "could not log what a lock left");
         }
+    }
+}
+
+/// Logs the staff roles that cannot write during the lock (`Plan::above`).
+async fn tell_above(app: &App, gid: Id<GuildMarker>, above: &[u64]) {
+    if above.is_empty() {
+        return;
+    }
+    if let Err(e) = send_log(app, gid.get(), LogKind::Server, above_log(above)).await {
+        tracing::warn!(?e, "could not log the staff roles above Brim");
     }
 }
 
@@ -1056,6 +1067,16 @@ pub(crate) fn kept_log(kept: u64) -> Log {
     Log::new("Lock Incomplete", ALERT)
         .text(&format!("The lock left {kept}. Brim's own role does not have it, so Brim could not give it back later. Give it to Brim's role in Discord, then unlock and lock again."))
         .var("permissions", &kept)
+}
+
+/// The staff roles that a lock leaves without writing (`Plan::above`).
+pub(crate) fn above_log(roles: &[u64]) -> Log {
+    let names: Vec<String> = roles.iter().map(|r| format!("<@&{r}>")).collect();
+    let names = names.join(", ");
+    Log::new("Lock Incomplete", ALERT)
+        .entry("log.server.lock_staff_above")
+        .text(&format!("Staff with {names} cannot write during this lock. They write through the members' role, and Brim cannot change a role above its own. Move Brim's role above them in Discord, then unlock and lock again."))
+        .var("roles", &names)
 }
 
 /// The roles and channels Discord did not let a lock change.

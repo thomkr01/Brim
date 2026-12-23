@@ -349,7 +349,7 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
             <div class="row"><h2>"Compatibility check"</h2>
                 <Show when=move || problems.get().is_some_and(|p| !p.is_empty())><span class="chip">{move || match problems.get().map_or(0, |p| p.len()) { 1 => "1 ISSUE".to_string(), n => format!("{n} ISSUES") }}</span></Show>
                 <Show when=move || problems.get().is_some_and(|p| p.iter().any(has_fix))><button on:click=move |_| fix() disabled=move || busy.get()>{busy_label(move || busy.get(), "Fix issues")}</button></Show></div>
-            <p class="muted">"Checks that a lockdown stops every member. Staff roles keep writing during a lock, so they are not listed. Fix issues takes the permissions away from @everyone and the main roles, and from other roles that have them in every channel. Another role or a member allowed in one channel has its own Fix on Overview."</p>
+            <p class="muted">"Checks that a lockdown stops every member. Staff roles below Brim's role keep writing during a lock, so they are not listed. Fix issues takes the permissions away from @everyone and the main roles, and from other roles that have them in every channel. Another role or a member allowed in one channel has its own Fix on Overview."</p>
             <Show when=move || problems.get().is_some_and(|p| p.is_empty())><p class="ok">"No issues found."</p></Show>
             <crate::common::Grow when=move || problems.get().is_some_and(|p| !p.is_empty())>
             <ul class="checks warn vlist">{move || problems.get().unwrap_or_default().into_iter().map(|p| {

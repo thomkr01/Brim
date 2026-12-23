@@ -420,6 +420,9 @@ pub struct Plan {
     pub own: u64,
     /// The staff roles whose server-wide permissions the lock may change.
     pub staff: Vec<u64>,
+    /// The staff roles above Brim's role that write only through the members' roles: the lock
+    /// takes that, and Brim cannot give them writing of their own.
+    pub above: Vec<u64>,
 }
 
 /// The roles a lock takes writing from: the main roles and @everyone, whose role id is the guild
@@ -512,12 +515,16 @@ pub fn plan(kind: &LockKind, guild_id: u64, who: Who, roles: &[RoleInfo], voice:
             taken |= r.perms & silence & p.own & (WRITE | view);
         }
     }
-    for r in roles.iter().filter(|r| {
-        who.staff.contains(&r.id)
-            && !main.contains(&r.id)
-            && r.position < top
-            && r.perms & ADMIN == 0
-    }) {
+    for r in roles
+        .iter()
+        .filter(|r| who.staff.contains(&r.id) && !main.contains(&r.id) && r.perms & ADMIN == 0)
+    {
+        if r.position >= top {
+            if taken & SEND_MESSAGES & !r.perms != 0 {
+                p.above.push(r.id);
+            }
+            continue;
+        }
         p.staff.push(r.id);
         if taken & !r.perms != 0 {
             p.snapshot.given.push((r.id, taken & !r.perms));
@@ -923,6 +930,34 @@ pub fn tshoot(
                 ),
             });
         }
+    }
+    // Staff who write through the members' roles: a lock gives their role writing of its own, but
+    // not to a role above Brim's.
+    let members = roles.iter().filter(|r| main.contains(&r.id));
+    let members = members.fold(0, |a, r| a | r.perms) & SEND_MESSAGES;
+    let above: Vec<&RoleInfo> = roles
+        .iter()
+        .filter(|r| staff(r.id) && r.position >= bot_position && r.perms & (1 << 3) == 0)
+        .filter(|r| members & !r.perms != 0)
+        .collect();
+    if !above.is_empty() {
+        let ids: Vec<String> = above.iter().map(|r| r.id.to_string()).collect();
+        let names: Vec<String> = ids.iter().map(|id| format!("<@&{id}>")).collect();
+        let one = above.len() == 1;
+        out.push(Problem {
+            id: format!("staff_above_bot_{}", ids.join("-")),
+            title: format!("{} cannot write during a lock", and_list(&names)),
+            text: format!(
+                "Staff with {} write through the members' role, and a lock takes that. {} above Brim's role, so Brim cannot let them write. Move Brim's role above {} in Discord.",
+                if one { "this role" } else { "these roles" },
+                if one { "It is" } else { "They are" },
+                if one { "it" } else { "them" },
+            ),
+            fixes: vec![],
+            own: false,
+            does: String::new(),
+            done: String::new(),
+        });
     }
     // An explicit allow beats the stripped role perm, so the lock would not hold there. Bots keep
     // their managed roles' allows. One line per channel and kind: the main roles (fixed by Fix
@@ -1559,6 +1594,29 @@ mod tests {
         assert_eq!(ops(&p, &[]), [Op::PauseInvites]);
         let p = plan(&LockKind::Channel(77), G, &[10, 11], &[], 5, false);
         assert_eq!(ops(&p, &[]).len(), 2);
+    }
+
+    #[test]
+    fn staff_above_brim_without_writing_are_one_row() {
+        let rs = [
+            role(G, VIEW_CHANNEL, 0),
+            role(10, VIEW_CHANNEL | SEND_MESSAGES, 1),
+            role(20, 0, 2),
+            // Above Brim: two without writing, one with it, one Administrator.
+            role(21, 0, 6),
+            role(22, 0, 7),
+            role(23, SEND_MESSAGES, 8),
+            role(24, ADMIN, 9),
+        ];
+        let name = |c: u64| format!("#c{c}");
+        let found = |staff: &[u64]| tshoot(G, &[10], staff, &rs, &[], name, 5, 0, &[]);
+        let p = found(&[20, 21, 22, 23, 24]);
+        let ours: Vec<_> = p.iter().filter(|p| p.id.starts_with("staff_")).collect();
+        assert_eq!(ours.len(), 1);
+        assert_eq!(ours[0].id, "staff_above_bot_21-22");
+        assert!(ours[0].title.starts_with("<@&21> and <@&22> cannot write"));
+        assert!(ours[0].fixes.is_empty());
+        assert!(!found(&[20, 23]).iter().any(|p| p.id.starts_with("staff_")));
     }
 
     #[test]

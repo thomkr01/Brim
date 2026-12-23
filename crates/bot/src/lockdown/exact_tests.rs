@@ -655,3 +655,34 @@ async fn a_new_lock_after_a_refused_unlock_is_whole() {
     }
     end(&t).await;
 }
+
+/// A staff role above Brim's role cannot be given writing for the lock: the log names it.
+#[tokio::test]
+async fn staff_above_brim_are_named_when_they_cannot_write() {
+    let Some(t) = T::new(338).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let place = |role: u64, at: u64| {
+        t.set(|m| {
+            let l = m.live.get_mut(&gid.get()).unwrap();
+            let r = l.roles.iter_mut().find(|r| bits(&r["id"]) == role).unwrap();
+            r["position"] = json!(at);
+        })
+    };
+    // The one with writing of its own needs nothing from Brim.
+    place(STAFF, 8);
+    place(OWN, 9);
+    for (kind, logs) in [
+        (LockKind::Server, 1),
+        (LockKind::Blind, 1),
+        (LockKind::Role, 0),
+        (LockKind::Channel(PLAIN), 0),
+    ] {
+        t.set(|m| m.log.clear());
+        lock(&t.app, gid, kind.clone()).await.unwrap();
+        assert_eq!(t.calls("cannot write during this lock"), logs, "{kind:?}");
+        assert_eq!(t.calls("<@&30>"), logs, "{kind:?}");
+        assert_eq!(t.calls("<@&32>"), 0, "{kind:?}");
+        unlock(&t.app, gid, None).await.unwrap();
+    }
+    end(&t).await;
+}
