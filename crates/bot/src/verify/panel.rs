@@ -7,6 +7,7 @@ use anyhow::Result;
 use std::{collections::BTreeMap, sync::Mutex, time::Instant};
 use twilight_model::{
     channel::{message::component::Component, Channel},
+    guild::Permissions,
     id::{
         marker::{ChannelMarker, GuildMarker, MessageMarker},
         Id,
@@ -49,13 +50,50 @@ pub(super) fn unseen(gid: Id<GuildMarker>) {
     SEEN.lock().unwrap().remove(&gid.get());
 }
 
-/// [`ensure`], and the message is really there: one read of it, at most once a minute.
+/// Brim made the deleted button or its channel again a few minutes ago.
+pub(super) fn made_lately(gid: Id<GuildMarker>) -> bool {
+    let posted = REPOSTED.lock().unwrap();
+    let posted = posted.get(&gid.get()).and_then(|l| l.last().copied());
+    let last = posted.max(super::deleted::last_made(gid));
+    last.is_some_and(|at| crate::app::now_secs() - at < super::CLOSED_WAIT / 2)
+}
+
+/// Whether new members see the verification channel and the button in it, as Discord counts it:
+/// what @everyone may do in the server, then what the channel says of it. Members who join into
+/// quarantine see it through that role.
+async fn in_sight(app: &App, gid: Id<GuildMarker>) -> Result<bool> {
+    let cfg = app.cfg(gid.get()).await?;
+    let v = &cfg.verification;
+    let Some(ch) = v.channel.filter(|_| v.enabled) else {
+        return Ok(true);
+    };
+    let live = app.http.channel(ch).await?.model().await?;
+    let ows = live.permission_overwrites.unwrap_or_default();
+    let of = |id: u64| {
+        let o = ows.iter().find(|o| o.id.get() == id);
+        o.map_or((0, 0), |o| (o.allow.bits(), o.deny.bits()))
+    };
+    let base = app.guild_info(gid).await?;
+    let base = base.role_perms.get(&gid.cast()).copied().unwrap_or(0);
+    let (allow, deny) = of(gid.get());
+    let mut can = (base & !deny) | allow;
+    if v.verify.quarantine_on_join {
+        can |= cfg.antinuke.quarantine_role.map_or(0, |q| of(q.get()).0);
+    }
+    let need = (Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY).bits();
+    Ok(base & Permissions::ADMINISTRATOR.bits() != 0 || can & need == need)
+}
+
+/// [`ensure`], and the message is really there and seen: read at most once a minute.
 pub(crate) async fn look(app: &App, gid: Id<GuildMarker>) -> Result<Look> {
     let seen = SEEN.lock().unwrap().get(&gid.get()).copied();
     if seen.is_some_and(|at| at.elapsed() < SEEN_FOR) {
         return Ok(Look::There);
     }
     let found = check(app, gid, true).await?;
+    if found == Look::There && !in_sight(app, gid).await? {
+        return Ok(Look::Not("New members do not see the verification channel. Give @everyone View Channel and Read Message History there."));
+    }
     if found == Look::There {
         SEEN.lock().unwrap().insert(gid.get(), Instant::now());
     }
@@ -204,8 +242,21 @@ pub(super) async fn post(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>)
         .components(&[buttons])
         .await?;
     note(app, gid, ch, sent.model().await?.id).await?;
+    // Deleted again and again: the limits begin again when a later look finds it ([`super::no_way_in`]).
+    if super::is_closed(app, gid.get() as i64).await? {
+        return Ok(());
+    }
     super::more_time(app, gid, &app.cfg(gid.get()).await?.verification).await;
     Ok(())
+}
+
+/// For tests: ten minutes later.
+#[cfg(test)]
+pub(super) fn age(gid: Id<GuildMarker>) {
+    unseen(gid);
+    let mut all = REPOSTED.lock().unwrap();
+    let times = all.get_mut(&gid.get()).into_iter().flatten();
+    times.for_each(|t| *t -= 601);
 }
 
 async fn note(

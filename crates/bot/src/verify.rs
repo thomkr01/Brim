@@ -1414,28 +1414,34 @@ const CLOSED_WAIT: i64 = 600;
 pub(crate) const LOOK: &str = "verify_look";
 
 /// Whether a member can verify now: a role that Brim may give, and the Verify button in the
-/// verification channel. A button or channel that is gone is made again first. None when members
-/// can; else the time limits begin again, staff are told why once, and the Overview shows it until
-/// it is right again. The answer is the new time limit in seconds. Runs at a time limit, at each
-/// start, when the button was deleted, and every 10 minutes and at a save while members cannot.
+/// verification channel, which new members see. A button or channel that is gone is made again
+/// first. None when members can; else no time limit runs out, staff are told why once, and the
+/// Overview shows it until it is right again. The answer is the new time limit in seconds. Runs at a
+/// time limit, at each start, when the button was deleted, and every 10 minutes and at a save while
+/// members cannot.
 pub(crate) async fn no_way_in(app: &App, gid: Id<GuildMarker>) -> Result<Option<i64>> {
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
+    let g = gid.get() as i64;
     if !v.enabled {
+        // Else the Overview says it again when verification is turned on.
+        open_again(app, g).await?;
         return Ok(None);
     }
-    let g = gid.get() as i64;
     let limit = v.verify.time_limit_ms / 1000;
     let (roles, no, _) = crate::give_role::allowed(app, gid, &v.roles, For::Verification).await?;
     let why = match roles.is_empty() {
         true => Some(not_given(&no, &[])),
         false => match panel::look(app, gid).await {
+            // Made again a moment ago after nobody could verify: it may be deleted again, so only a
+            // later look that still finds it ends that.
+            Ok(found) if is_closed(app, g).await? && (found == panel::Look::New || panel::made_lately(gid)) => {
+                look_again(app, g).await?;
+                return Ok(Some(CLOSED_WAIT));
+            }
             Ok(panel::Look::There) => None,
             // Posting it moved the time limits.
-            Ok(panel::Look::New) => {
-                open_again(app, g).await?;
-                return Ok(Some(limit));
-            }
+            Ok(panel::Look::New) => return Ok(Some(limit)),
             Ok(panel::Look::Not(why)) => Some(why.into()),
             Err(e) if crate::http_err::refused(&e) => Some(format!(
                 "Discord refused the Verify button or its channel: {}. Give Brim's role Manage Channels, and View Channel, Send Messages, Embed Links and Read Message History in the verification channel.",
@@ -1451,10 +1457,7 @@ pub(crate) async fn no_way_in(app: &App, gid: Id<GuildMarker>) -> Result<Option<
         more_time(app, gid, v).await;
         return Ok(Some(limit));
     };
-    // Looked at again though no time limit runs, so the Overview is right soon after the fix.
-    jobs::enqueue_once(&app.pool, g, LOOK, now_secs() + CLOSED_WAIT).await?;
-    let wait = limit.max(CLOSED_WAIT);
-    jobs::not_before(&app.pool, g, DEADLINE, now_secs() + wait).await?;
+    look_again(app, g).await?;
     // Told once; not when the grant to the old members told the same ([`stuck`]).
     let new: Option<bool> = sqlx::query_scalar(
         "INSERT INTO config_handled AS c (guild_id, verify_closed) VALUES ($1, $2)
@@ -1475,7 +1478,23 @@ pub(crate) async fn no_way_in(app: &App, gid: Id<GuildMarker>) -> Result<Option<
             tracing::warn!(?e, "verification refused log failed");
         }
     }
-    Ok(Some(wait))
+    Ok(Some(CLOSED_WAIT))
+}
+
+/// Nobody can verify: Brim looks again soon, though no time limit may run, and until then no time
+/// limit runs out. They begin again only when members can verify ([`more_time`]).
+async fn look_again(app: &App, g: i64) -> Result<()> {
+    let at = now_secs() + CLOSED_WAIT;
+    jobs::enqueue_once(&app.pool, g, LOOK, at).await?;
+    jobs::not_before(&app.pool, g, DEADLINE, at).await
+}
+
+/// Whether Brim noted that nobody can verify.
+async fn is_closed(app: &App, g: i64) -> Result<bool> {
+    let closed = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM config_handled WHERE guild_id = $1 AND verify_closed IS NOT NULL)",
+    );
+    Ok(closed.bind(g).fetch_one(&app.pool).await?)
 }
 
 /// True when nobody could verify until now.

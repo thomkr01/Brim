@@ -1313,7 +1313,7 @@ async fn a_verification_timeout_kicks_twice_then_bans_for_7_days() {
     t.set(|m| {
         m.channels.insert(g, json!([{"id": "700", "type": 0, "guild_id": g.to_string(), "name": "verify", "position": 0}]));
         m.text_channels.insert(700, (g, true));
-        m.roles.insert(g, vec![(g, false, 0, 0), (503, false, 0, 1), (520, true, 8, 10)]);
+        m.roles.insert(g, vec![(g, false, 66560, 0), (503, false, 0, 1), (520, true, 8, 10)]);
         m.members.insert((g, crate::test_support::ME), vec![520]);
     });
     t.app.invalidate_guild(t.g(0));
@@ -1397,7 +1397,7 @@ async fn a_failed_verification_ban_is_not_counted_twice() {
     t.set(|m| {
         m.roles.insert(
             g,
-            vec![(g, false, 0, 0), (503, false, 0, 1), (520, true, 8, 10)],
+            vec![(g, false, 66560, 0), (503, false, 0, 1), (520, true, 8, 10)],
         );
         m.members.insert((g, crate::test_support::ME), vec![520]);
         m.text_channels.insert(700, (g, true));
@@ -1460,7 +1460,7 @@ async fn verification_turned_on_lets_existing_members_in_once_then_sweeps() {
         // The verification role is this server's (checked at use).
         m.roles.insert(
             g,
-            vec![(g, false, 0, 0), (503, false, 0, 1), (520, true, 8, 10)],
+            vec![(g, false, 66560, 0), (503, false, 0, 1), (520, true, 8, 10)],
         );
         m.members.insert((g, crate::test_support::ME), vec![520]);
         m.members.insert((g, 851), vec![]);

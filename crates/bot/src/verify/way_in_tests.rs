@@ -23,7 +23,11 @@ async fn server(t: &T, i: u64, rank: i64, members: &[u64]) -> u64 {
     t.set(|m| {
         m.roles.insert(
             g,
-            vec![(g, false, 0, 0), (503, false, 0, rank), (520, true, 8, 10)],
+            vec![
+                (g, false, 66560, 0),
+                (503, false, 0, rank),
+                (520, true, 8, 10),
+            ],
         );
         m.members.insert((g, ME), vec![520]);
         m.bots.push(ME);
@@ -179,7 +183,105 @@ async fn a_deleted_button_removes_nobody_and_comes_back() {
     assert_eq!(posts(), 3, "posted again and again");
     let why = closed(&t, g).await.unwrap();
     assert!(why.contains("deleted several times"), "{why}");
-    assert_eq!(t.calls("POST /channels/88/messages"), 1);
+    let said = || t.calls("POST /channels/88/messages");
+    assert_eq!(said(), 1);
+    // The other bot goes on. Ten minutes later the button is posted again, as often as before, and
+    // deleted again: staff know it already, and the time limits do not begin again each time.
+    let limit = 86_400;
+    let set = "UPDATE scheduled_jobs SET run_at = now() + interval '1 hour'
+               WHERE guild_id = $1 AND kind = 'verify_deadline'";
+    super::deadline(&t.app, t.g(0), Id::new(851)).await.unwrap();
+    run(&t, g, set).await;
+    let left = || async {
+        let sql = "SELECT extract(epoch FROM run_at - now())::bigint FROM scheduled_jobs
+                   WHERE guild_id = $1 AND kind = 'verify_deadline' ORDER BY 1 LIMIT 1";
+        let at: i64 = sqlx::query_scalar(sql)
+            .bind(g as i64)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+        at
+    };
+    run(
+        &t,
+        g,
+        r#"INSERT INTO guild_config (guild_id, version, config)
+           SELECT guild_id, 2, jsonb_set(config, '{verification,time_limit_ms}', '86400000')
+           FROM guild_config WHERE guild_id = $1"#,
+    )
+    .await;
+    t.app.forget_cfg(g);
+    for round in 1..=2 {
+        super::panel::age(t.g(0));
+        super::no_way_in(&t.app, t.g(0)).await.unwrap();
+        // The mock gives each message the same id: this one is there.
+        t.set(|m| m.gone_messages.clear());
+        // Seen a moment later, before it is deleted again.
+        super::no_way_in(&t.app, t.g(0)).await.unwrap();
+        assert!(closed(&t, g).await.is_some(), "round {round}");
+        for _ in 0..3 {
+            delete(noted().await).await.unwrap();
+        }
+        assert_eq!((said(), kicks()), (1, 0), "round {round}");
+        assert!(closed(&t, g).await.is_some(), "round {round}");
+        assert!((500..=3600).contains(&left().await), "round {round}");
+    }
+    // It stops, and the button stays: members can verify, with their whole time.
+    super::panel::age(t.g(0));
+    super::no_way_in(&t.app, t.g(0)).await.unwrap();
+    t.set(|m| m.gone_messages.clear());
+    super::panel::age(t.g(0));
+    super::no_way_in(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(closed(&t, g).await, None);
+    assert!(left().await > limit - 60);
+    end(&t).await;
+}
+
+/// @everyone does not see the verification channel: new members are not removed for it, and the
+/// note goes when it is right again or verification is turned off.
+#[tokio::test]
+async fn a_channel_new_members_do_not_see_removes_nobody() {
+    let Some(t) = T::new(144).await else { return };
+    let g = server(&t, 0, 1, &[851]).await;
+    let kicks = || t.calls(&format!("DELETE /guilds/{g}/members/"));
+    let everyone = |perms: u64| {
+        t.set(|m| m.roles.get_mut(&g).unwrap()[0].2 = perms);
+        t.app.invalidate_guild(t.g(0));
+        super::panel::age(t.g(0));
+    };
+    everyone(0);
+    super::deadline(&t.app, t.g(0), Id::new(851)).await.unwrap();
+    assert_eq!(kicks(), 0);
+    let why = closed(&t, g).await.unwrap();
+    assert!(why.contains("@everyone View Channel"), "{why}");
+    // What the channel itself says of @everyone counts first.
+    let own = |allow: &str, deny: &str| {
+        let o = json!({"id": g.to_string(), "type": 0, "allow": allow, "deny": deny});
+        t.set(|m| {
+            m.text_channels.remove(&700);
+            m.channel_guild.insert(700, g);
+            m.overwrites.insert(700, vec![o]);
+        });
+        super::panel::age(t.g(0));
+    };
+    own("66560", "0");
+    super::no_way_in(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(closed(&t, g).await, None);
+    everyone(66560);
+    own("0", "1024");
+    super::no_way_in(&t.app, t.g(0)).await.unwrap();
+    assert!(closed(&t, g).await.is_some());
+    run(
+        &t,
+        g,
+        r#"INSERT INTO guild_config (guild_id, version, config)
+           SELECT guild_id, 2, jsonb_set(config, '{verification,enabled}', 'false')
+           FROM guild_config WHERE guild_id = $1"#,
+    )
+    .await;
+    t.app.forget_cfg(g);
+    super::no_way_in(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(closed(&t, g).await, None, "it stays after verification");
     end(&t).await;
 }
 

@@ -68,6 +68,11 @@ pub(super) fn may_remake(gid: Id<GuildMarker>) -> bool {
     remake_allowed(all.entry(gid.get()).or_default(), now_secs())
 }
 
+/// When Brim made the last new verification channel in this server.
+pub(super) fn last_made(gid: Id<GuildMarker>) -> Option<i64> {
+    REMADE.lock().unwrap().get(&gid.get())?.last().copied()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Deleter {
     Ignore,
