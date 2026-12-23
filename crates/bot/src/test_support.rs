@@ -37,6 +37,8 @@ pub(crate) struct Mock {
     pub(crate) fail_put: bool,
     /// Every role add answers 403 (Missing Permissions).
     pub(crate) fail_role_add: bool,
+    /// Giving this one role is refused, as for a role above the bot's.
+    pub(crate) refuse_role: Option<u64>,
     pub(crate) fail_put_5xx: bool,
     pub(crate) fail_member: bool,
     /// Member counts by guild; 500 when not set.
@@ -759,6 +761,9 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             (200, member(g, u, &have).to_string())
         }
         ("PUT", ["guilds", _, "members", _, "roles", _]) if m.fail_role_add => err(403, 50013),
+        ("PUT", ["guilds", _, "members", _, "roles", r]) if m.refuse_role == Some(n(r)) => {
+            err(403, 50013)
+        }
         ("PUT", ["guilds", g, "members", u, "roles", r]) => {
             match m.members.get_mut(&(n(g), n(u))) {
                 Some(have) => {

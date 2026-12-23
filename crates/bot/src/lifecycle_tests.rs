@@ -2139,3 +2139,73 @@ async fn the_golden_channel_notice_is_edited_to_show_the_caught_count() {
         .await;
     t.cleanup().await;
 }
+
+/// A verification role Brim cannot give: staff read it once, no matter how often the grant looks
+/// again, the other roles are given, and the missing one follows when Discord lets Brim give it.
+#[tokio::test]
+async fn a_verification_role_brim_cannot_give_is_said_once() {
+    let Some(t) = T::new(918).await else { return };
+    let g = t.g(0).get();
+    let cfg = json!({"logging": {"fallback": "88"}, "verification": {"enabled": true,
+        "mode": "Captcha", "target": "Everyone", "roles": ["503", "504"], "channel": "700"}});
+    t.server_config(0, t.owner(), cfg).await;
+    t.set(|m| {
+        let roles = vec![
+            (g, false, 0, 0),
+            (503, false, 0, 1),
+            (504, false, 0, 2),
+            (520, true, 8, 10),
+        ];
+        m.roles.insert(g, roles);
+        m.members.insert((g, crate::test_support::ME), vec![520]);
+        m.members.insert((g, 851), vec![]);
+        m.members.insert((g, 852), vec![]);
+    });
+    t.app.invalidate_guild(t.g(0));
+    // The log channel is known to be private.
+    t.app.log_public.lock().unwrap().insert(
+        (t.g(0), twilight_model::id::Id::new(88)),
+        (false, std::time::Instant::now()),
+    );
+    t.exec("DELETE FROM verify_started WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+    let look = || async {
+        let n = t.take(crate::verify::GRANT).await.len();
+        let job = jobs::Job {
+            id: 0,
+            guild_id: g as i64,
+            kind: crate::verify::GRANT.into(),
+            payload: json!({}),
+            attempts: 1,
+        };
+        crate::verify::grant_all(&t.app, t.g(0), &job)
+            .await
+            .unwrap();
+        n
+    };
+    let said = || t.calls("POST /channels/88/messages");
+    let roles = |u: u64| t.mock.lock().unwrap().members[&(g, u)].clone();
+    t.set(|m| m.fail_role_add = true);
+    crate::verify::on_saved(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(look().await, 1);
+    // One call for each role: every other member would be refused too.
+    assert_eq!(t.calls("PUT /guilds/"), 2);
+    assert_eq!(said(), 1);
+    assert_eq!(look().await, 1, "it looks again");
+    assert_eq!(said(), 1, "said twice");
+    // Only one of the two roles stands above Brim's: the other one is given.
+    t.set(|m| {
+        m.fail_role_add = false;
+        m.refuse_role = Some(504);
+    });
+    look().await;
+    assert_eq!((roles(851), roles(852)), (vec![503], vec![503]));
+    assert_eq!(said(), 2, "another reason is told");
+    t.set(|m| m.refuse_role = None);
+    look().await;
+    assert_eq!((roles(851), roles(852)), (vec![503, 504], vec![503, 504]));
+    assert_eq!(said(), 2);
+    assert_eq!(t.take(crate::verify::GRANT).await.len(), 0, "done");
+    t.exec("DELETE FROM verify_started WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+}

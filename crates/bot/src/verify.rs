@@ -927,6 +927,8 @@ pub(crate) async fn grant_all(
     let mut after = walk.after();
     // Kept in the job over its tries: a refused grant on an earlier page counts too.
     let mut failed = job.payload["failed"].as_bool().unwrap_or(false);
+    // The roles Discord refused in this run because they stand above Brim's.
+    let mut above: Vec<Id<RoleMarker>> = vec![];
     loop {
         // Read again for each page: turned off meanwhile ends it; a protection pauses it.
         let cfg = app.cfg(gid.get()).await?;
@@ -939,7 +941,7 @@ pub(crate) async fn grant_all(
         }
         let (roles, _) = safe_roles(app, gid, v).await?;
         if roles.is_empty() {
-            anyhow::bail!("{NO_ROLE_WHY}");
+            return stuck(app, gid, NO_ROLE_WHY).await;
         }
         let page = crate::permit_sync::members_page(app, gid, after).await?;
         for m in &page {
@@ -956,21 +958,37 @@ pub(crate) async fn grant_all(
                 continue;
             }
             given::note_verified(gid, m.user.id);
-            for role in roles.iter().filter(|r| !has(r)) {
+            for role in &roles {
+                if has(role) || above.contains(role) {
+                    continue;
+                }
                 let add = app.http.add_guild_member_role(gid, m.user.id, *role);
                 if let Err(e) = add.reason(STARTED_REASON).await {
                     let e = anyhow::Error::from(e);
                     if !crate::http_err::refused(&e) {
                         return Err(e.context("giving a member the verified role"));
                     }
+                    // Left meanwhile: nothing is missing.
+                    if crate::http_err::gone_any(&e) {
+                        continue;
+                    }
                     tracing::warn!(?e, %gid, user = %m.user.id, "giving a member the verified role was refused");
-                    if !failed {
-                        failed = true;
+                    let known = failed || !above.is_empty();
+                    // Brim's role is too low for this role, so every other member would be refused
+                    // too: the rest of the run gives the other roles.
+                    match crate::http_err::forbidden_any(&e) {
+                        true => above.push(*role),
+                        false => failed = true,
+                    }
+                    if !known {
                         let mark = serde_json::json!({ "failed": true });
                         jobs::save_place(&app.pool, job.id, mark).await?;
                     }
                 }
             }
+        }
+        if roles.iter().all(|r| above.contains(r)) {
+            return stuck(app, gid, &above_why(&above)).await;
         }
         match page.last() {
             Some(m) if page.len() == crate::permit_sync::MEMBER_PAGE => {
@@ -982,17 +1000,69 @@ pub(crate) async fn grant_all(
     }
     // Granted only when every member got the roles: else the sweep would start the time limit of
     // members who should have been let in. A new run starts in an hour, from the first page.
+    if !above.is_empty() {
+        // The other roles are given: the ones left count as added later, so the next look gives
+        // them to the members who hold those.
+        if !failed {
+            let cfg = app.cfg(gid.get()).await?;
+            let mut given = cfg.verification.roles.clone();
+            given.retain(|r| !above.contains(r));
+            sqlx::query("UPDATE verify_started SET granted = true, roles = $2 WHERE guild_id = $1")
+                .bind(g)
+                .bind(ids(&given))
+                .execute(&app.pool)
+                .await?;
+        }
+        return stuck(app, gid, &above_why(&above)).await;
+    }
     if failed {
         tracing::warn!(%gid, "some members did not get the verified role: Discord refused; trying again in an hour");
         jobs::enqueue_once(&app.pool, g, GRANT, now_secs() + 3600).await?;
         return Ok(());
     }
     let cfg = app.cfg(gid.get()).await?;
-    sqlx::query("UPDATE verify_started SET granted = true, roles = $2 WHERE guild_id = $1")
-        .bind(g)
-        .bind(ids(&cfg.verification.roles))
-        .execute(&app.pool)
-        .await?;
+    sqlx::query(
+        "UPDATE verify_started SET granted = true, roles = $2, refused = NULL WHERE guild_id = $1",
+    )
+    .bind(g)
+    .bind(ids(&cfg.verification.roles))
+    .execute(&app.pool)
+    .await?;
+    Ok(())
+}
+
+fn above_why(roles: &[Id<RoleMarker>]) -> String {
+    let named: Vec<String> = roles.iter().map(|r| format!("<@&{r}>")).collect();
+    format!(
+        "Discord does not let Brim give {}. In Discord, open Server Settings > Roles and drag Brim's role above it.",
+        named.join(" and ")
+    )
+}
+
+/// The grant cannot go on until staff change something, so a retry would only fail again: `why`
+/// goes to the verification log once, and the grant looks again in an hour, in silence. A save of
+/// the settings looks at once ([`on_saved`]).
+async fn stuck(app: &App, gid: Id<GuildMarker>, why: &str) -> Result<()> {
+    let g = gid.get() as i64;
+    let new = sqlx::query(
+        "UPDATE verify_started SET refused = $2 WHERE guild_id = $1 AND refused IS DISTINCT FROM $2",
+    )
+    .bind(g)
+    .bind(why)
+    .execute(&app.pool)
+    .await?
+    .rows_affected()
+        == 1;
+    jobs::enqueue_once(&app.pool, g, GRANT, now_secs() + 3600).await?;
+    if new {
+        let text = format!("Members who were here before verification did not get the verification role. {why} Brim looks again every hour.");
+        let log = Log::new("Verification Refused", ALERT)
+            .line("Reason", &text)
+            .var("reason", &text);
+        if let Err(e) = send_log(app, gid.get(), LogKind::Verification, log).await {
+            tracing::warn!(?e, "verification refused log failed");
+        }
+    }
     Ok(())
 }
 
@@ -1021,6 +1091,17 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Wal
         || v.verify.on_fail == FailAction::Nothing
         || !must_verify(&v.verify, false, false)
     {
+        return Ok(());
+    }
+    // The grant stands still until staff change something ([`stuck`]): no new look at it from here.
+    let stands: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM verify_started WHERE guild_id = $1 AND refused IS NOT NULL)",
+    )
+    .bind(gid.get() as i64)
+    .fetch_one(&app.pool)
+    .await?;
+    if stands {
+        jobs::enqueue_once(&app.pool, gid.get() as i64, SWEEP, now_secs() + 3600).await?;
         return Ok(());
     }
     on_saved(app, gid).await?;
