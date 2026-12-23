@@ -636,7 +636,10 @@ pub fn checks(
             "everyone_perms",
             Severity::Bad,
             "@everyone holds dangerous permissions",
-            "Every member, raid accounts too, can ban, manage, mention @everyone or delete messages.".into(),
+            format!(
+                "Every member, raid accounts too, has: {}.",
+                crate::dangerous_names(everyone).join("; ")
+            ),
             strip(g.id),
         );
     } else if everyone != 0 {
@@ -1681,6 +1684,9 @@ mod tests {
         let roles = [role(1, 0, false, (1 << 17) | 0x400)];
         let rows = checks(&SAFE, &roles, &[], 4, &setup(None, true));
         let row = sev(&rows, "everyone_perms").unwrap();
+        let has = crate::dangerous_names(roles[0].permissions);
+        assert!(!has.is_empty() && has.iter().all(|n| row.detail.contains(n)));
+        assert!(!row.detail.contains("Ban Members") || has.contains(&"Ban Members"));
         assert_eq!(row.severity, Severity::Bad);
         assert_eq!(row.fix, strip(1));
         assert_eq!(stripped(1, 1, (&[], &[]), (1 << 17) | 0x400), 0x400);
