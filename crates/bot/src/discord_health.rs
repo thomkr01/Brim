@@ -49,33 +49,31 @@ fn window() -> MutexGuard<'static, Option<Window>> {
     w
 }
 
+/// Counts every invalid answer from now on, also those the client tries again by itself.
+pub fn count_all() {
+    let _ = twilight_http_ratelimiting::pace::ON_INVALID.set(|_| {
+        INVALID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(w) = window().as_mut() {
+            w.invalid += 1;
+        }
+    });
+}
+
 /// Notes a failed punishment in a server. True when this answer made the server reach its limit
 /// for that punishment (the caller writes the Overview row once).
 pub fn note(gid: u64, action: Action, e: &anyhow::Error) -> bool {
-    let at = needs(action).map(|(bit, _)| (gid, bit));
-    e.downcast_ref::<twilight_http::Error>()
-        .is_some_and(|e| note_http(at, e))
-}
-
-/// Notes a failed Discord call: `at` is the server and the permission bit of a punishment, None
-/// for a call that only counts (a DM).
-pub fn note_http(at: Option<(u64, u64)>, e: &twilight_http::Error) -> bool {
-    let Some(status) = crate::http_err::status(e).filter(|s| matches!(s, 401 | 403 | 429)) else {
+    let status = e
+        .downcast_ref::<twilight_http::Error>()
+        .and_then(crate::http_err::status);
+    // A 429 is Discord's pace, not a refusal by the server.
+    let (Some((bit, _)), Some(401 | 403)) = (needs(action), status) else {
         return false;
     };
-    INVALID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut w = window();
     let w = w.as_mut().expect("window is set");
-    w.invalid += 1;
-    // A 429 is Discord's pace, not a refusal by the server.
-    match at.filter(|_| status != 429) {
-        Some(k) => {
-            let n = w.servers.entry(k).or_default();
-            *n += 1;
-            *n == SERVER_LIMIT
-        }
-        None => false,
-    }
+    let n = w.servers.entry((gid, bit)).or_default();
+    *n += 1;
+    *n == SERVER_LIMIT
 }
 
 /// Past the soft limit: skip what can wait, such as DMs.
@@ -175,6 +173,24 @@ pub fn in_window() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Discord counts 401, 403 and 429, but not the 429 of a limit all bots share.
+    #[test]
+    fn every_invalid_answer_counts_once() {
+        use std::sync::atomic::Ordering::Relaxed;
+        use twilight_http_ratelimiting::pace::Answer;
+        count_all();
+        count_all();
+        let shared = |name: &str| (name == "x-ratelimit-scope").then_some("shared");
+        let before = INVALID.load(Relaxed);
+        for status in [200, 401, 403, 404, 429] {
+            Answer::read(status, |_| None);
+        }
+        Answer::read(429, shared);
+        // Other tests of this binary can count at the same time.
+        assert!(INVALID.load(Relaxed) >= before + 3);
+        assert!(in_window() >= 3);
+    }
 
     #[test]
     fn a_server_that_keeps_refusing_is_skipped() {

@@ -901,12 +901,7 @@ pub(crate) async fn send_dm(
 ) -> bool {
     let send = async {
         let ch = app.http.create_private_channel(user).await;
-        let ch = best_effort(
-            ch.inspect_err(|e| {
-                crate::discord_health::note_http(None, e);
-            }),
-            "open DM",
-        )?;
+        let ch = best_effort(ch, "open DM")?;
         let ch = ch.model().await.ok()?;
         let sent = app
             .http
@@ -915,13 +910,7 @@ pub(crate) async fn send_dm(
             .embeds(embeds)
             .components(rows)
             .await;
-        // A closed DM answers 403: it counts towards Discord's limit of refused calls.
-        best_effort(
-            sent.inspect_err(|e| {
-                crate::discord_health::note_http(None, e);
-            }),
-            "send DM",
-        )
+        best_effort(sent, "send DM")
     };
     match tokio::time::timeout(DM_WAIT, send).await {
         Ok(sent) => sent.is_some(),
