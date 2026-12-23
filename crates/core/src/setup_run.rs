@@ -16,6 +16,19 @@ pub async fn going(db: &PgPool, guild: i64) -> sqlx::Result<bool> {
     .await
 }
 
+/// Until when (unix seconds) the last setup run worked on the server: now, while one goes on
+/// ([`going`]); None when there was none.
+pub async fn busy_until(db: &PgPool, guild: i64) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(
+        "SELECT ceil(extract(epoch FROM CASE WHEN state IN ('running', 'waiting')
+             THEN least(now(), updated_at + interval '15 minutes') ELSE updated_at END))::bigint
+         FROM auto_setup_runs WHERE guild_id = $1",
+    )
+    .bind(guild)
+    .fetch_optional(db)
+    .await
+}
+
 /// The roles and channels setup made in this server, over every run, and those of a run that goes
 /// on or was cut off.
 pub async fn made(db: &PgPool, guild: i64) -> sqlx::Result<Vec<u64>> {

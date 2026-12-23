@@ -1,14 +1,18 @@
 //! The panel (the Verify button) in the verification channel: posted once for each channel,
 //! whoever made the channel and however often the settings are saved.
 
-use super::{verify_panel, CHANNEL_LOCK, START};
+use super::{
+    limit::{self, Who},
+    verify_panel, CHANNEL_LOCK, START,
+};
 use crate::{app::App, hierarchy::GuildInfo};
 use anyhow::Result;
 use std::{collections::BTreeMap, sync::Mutex, time::Instant};
 use twilight_model::{
     channel::{
-        message::component::Component, permission_overwrite::PermissionOverwrite, Channel,
-        ChannelType,
+        message::component::Component,
+        permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
+        Channel, ChannelType,
     },
     guild::{Member, Permissions},
     id::{
@@ -23,12 +27,12 @@ use twilight_util::permission_calculator::PermissionCalculator;
 /// down at the save.
 pub(crate) async fn ensure(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     check(app, gid, false).await?;
-    // The save may be the fix.
-    sqlx::query("UPDATE scheduled_jobs SET run_at = now() WHERE guild_id = $1 AND kind = $2")
-        .bind(gid.get() as i64)
-        .bind(super::LOOK)
-        .execute(&app.pool)
-        .await?;
+    let v = &app.cfg(gid.get()).await?.verification;
+    // The first join makes a channel, not a save.
+    if v.channel.is_some() || !v.enabled {
+        // The save may be the fix, or have broken it.
+        super::no_way_in(app, gid).await?;
+    }
     Ok(())
 }
 
@@ -38,13 +42,28 @@ pub(crate) enum Look {
     There,
     /// It was gone: posted now, in a new channel when the channel was gone too.
     New,
+    /// It is there, and new members do not see it.
+    Hidden,
     /// There is none now, and why, for staff.
     Not(&'static str),
 }
 
-/// Servers whose button was seen there a moment ago, with what the channel says of who sees it.
-static SEEN: Mutex<BTreeMap<u64, (Instant, Vec<PermissionOverwrite>)>> =
-    Mutex::new(BTreeMap::new());
+/// Who sees the button of a server.
+#[derive(Clone)]
+struct Sight {
+    /// When this was read; None: something changed since.
+    at: Option<Instant>,
+    channel: Option<Id<ChannelMarker>>,
+    /// New members see it.
+    open: bool,
+    /// The roles through which they do.
+    ways: Vec<Id<RoleMarker>>,
+    /// What the channel says of who sees it.
+    ows: Vec<PermissionOverwrite>,
+}
+
+/// The last look at each server's button. An old one stays, to see what a new one changed.
+static SEEN: Mutex<BTreeMap<u64, Sight>> = Mutex::new(BTreeMap::new());
 const SEEN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 /// When Brim posted a deleted button again, per server: one that is deleted again and again (by
 /// another bot) is not posted more often than a channel is made.
@@ -52,7 +71,9 @@ static REPOSTED: Mutex<BTreeMap<u64, Vec<i64>>> = Mutex::new(BTreeMap::new());
 
 /// The channel or the message was deleted: the next [`look`] reads again.
 pub(super) fn unseen(gid: Id<GuildMarker>) {
-    SEEN.lock().unwrap().remove(&gid.get());
+    if let Some(s) = SEEN.lock().unwrap().get_mut(&gid.get()) {
+        s.at = None;
+    }
 }
 
 /// Brim made the deleted button or its channel again a few minutes ago.
@@ -80,69 +101,223 @@ fn sees(
         .contains(Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY)
 }
 
-/// Whether new members see the verification channel and the button in it (then with the channel's
-/// entries): @everyone, or a role that another bot may give at the join. Members who join into
-/// quarantine see it through that role. A role of members who verified, of staff or of a bot is no
-/// way in, nor one with dangerous permissions, which nobody gives at a join.
-async fn in_sight(app: &App, gid: Id<GuildMarker>) -> Result<Option<Vec<PermissionOverwrite>>> {
+/// Whether new members see the verification channel and the button in it, and how: @everyone, a role
+/// that another bot may give at the join, or an entry of their own that another bot gave them.
+/// Members who join into quarantine see it through that role. A role of members who verified, of
+/// staff or of a bot is no way in, nor one with dangerous permissions, which nobody gives at a join.
+async fn sight(app: &App, gid: Id<GuildMarker>) -> Result<Sight> {
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
+    let mut s = Sight {
+        at: Some(Instant::now()),
+        channel: v.channel,
+        open: true,
+        ways: vec![],
+        ows: vec![],
+    };
     let Some(ch) = v.channel.filter(|_| v.enabled) else {
-        return Ok(Some(vec![]));
+        return Ok(s);
     };
     let live = app.http.channel(ch).await?.model().await?;
-    let ows = live.permission_overwrites.unwrap_or_default();
+    s.ows = live.permission_overwrites.unwrap_or_default();
     let info = app.guild_info(gid).await?;
     let quarantine = cfg.antinuke.quarantine_role;
     let at_join: Vec<_> = quarantine
         .filter(|_| v.verify.quarantine_on_join)
         .into_iter()
         .collect();
-    // No member has this id.
-    let nobody = Id::new(1);
-    if sees(&info, gid, nobody, &at_join, &ows) {
-        return Ok(Some(ows));
+    if sees(&info, gid, NOBODY, &at_join, &s.ows) {
+        s.ways = vec![gid.cast()];
+        return Ok(s);
     }
     let staff = brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64).await?;
-    let given = info.role_perms.iter().any(|(r, perms)| {
+    let given = info.role_perms.iter().filter(|(r, perms)| {
         let known = r.get() == gid.get()
-            || Some(*r) == quarantine
+            || Some(**r) == quarantine
             || v.roles.contains(r)
             || cfg.lockdown.main_roles.contains(r)
             || info.managed.contains(r)
             || staff.contains(&(r.get() as i64))
-            || brim_antinuke::has_dangerous(*perms);
-        !known && sees(&info, gid, nobody, &[*r], &ows)
+            || brim_antinuke::has_dangerous(**perms);
+        !known && sees(&info, gid, NOBODY, &[**r], &s.ows)
     });
-    Ok(given.then_some(ows))
+    s.ways = given.map(|(r, _)| *r).collect();
+    s.ways.sort_unstable();
+    s.open = !s.ways.is_empty() || entry_of_member(app, gid, &info, &s.ows).await?;
+    Ok(s)
+}
+
+/// No member has this id.
+const NOBODY: Id<UserMarker> = Id::new(1);
+/// How many entries of single persons are looked at to find a member among them.
+const ENTRIES: usize = 5;
+
+/// The persons whose own entry shows them the channel.
+fn entries(info: &GuildInfo, gid: Id<GuildMarker>, ows: &[PermissionOverwrite]) -> Vec<u64> {
+    ows.iter()
+        .filter(|o| o.kind == PermissionOverwriteType::Member)
+        .filter(|o| sees(info, gid, o.id.cast(), &[], ows))
+        .map(|o| o.id.get())
+        .collect()
+}
+
+/// A member who is no bot and no staff sees the channel through an entry of their own: another bot
+/// opens it for each new member that way.
+async fn entry_of_member(
+    app: &App,
+    gid: Id<GuildMarker>,
+    info: &GuildInfo,
+    ows: &[PermissionOverwrite],
+) -> Result<bool> {
+    let mut all = entries(info, gid, ows);
+    all.retain(|u| *u != app.me.get());
+    for u in all.into_iter().rev().take(ENTRIES).map(Id::new) {
+        let member = crate::http_err::member(&app.http, gid, u).await?;
+        if member.is_some_and(|m| !m.user.bot)
+            && app.level(gid, info.owner, u).await? == brim_core::permits::Level::None
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether this member sees the button, with their own roles and their own entry in the channel.
-/// Right after a [`look`] that found it.
+/// Right after a [`look`].
 pub(super) async fn seen_by(app: &App, gid: Id<GuildMarker>, m: &Member) -> Result<bool> {
-    let seen = SEEN.lock().unwrap().get(&gid.get()).cloned();
-    let Some((_, ows)) = seen else {
-        return Ok(true);
+    roles_see(app, gid, m.user.id, &m.roles).await
+}
+
+/// [`seen_by`] for a member with these roles.
+pub(super) async fn roles_see(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    roles: &[Id<RoleMarker>],
+) -> Result<bool> {
+    let known = || SEEN.lock().unwrap().get(&gid.get()).cloned();
+    let seen = match known() {
+        Some(s) => Some(s),
+        None => {
+            look(app, gid).await?;
+            known()
+        }
+    };
+    let Some(s) = seen else {
+        return Ok(false);
     };
     let info = app.guild_info(gid).await?;
-    Ok(sees(&info, gid, m.user.id, &m.roles, &ows))
+    Ok(sees(&info, gid, user, roles, &s.ows))
 }
 
 /// [`ensure`], and the message is really there and seen: read at most once a minute.
 pub(crate) async fn look(app: &App, gid: Id<GuildMarker>) -> Result<Look> {
-    let seen = SEEN.lock().unwrap().get(&gid.get()).map(|s| s.0);
-    if seen.is_some_and(|at| at.elapsed() < SEEN_FOR) {
-        return Ok(Look::There);
+    let seen = SEEN.lock().unwrap().get(&gid.get()).cloned();
+    let channel = app.cfg(gid.get()).await?.verification.channel;
+    let found = |open: bool| if open { Look::There } else { Look::Hidden };
+    if let Some(s) = &seen {
+        if s.channel == channel && s.at.is_some_and(|at| at.elapsed() < SEEN_FOR) {
+            return Ok(found(s.open));
+        }
     }
-    let found = check(app, gid, true).await?;
-    if found == Look::There {
-        let Some(ows) = in_sight(app, gid).await? else {
-            return Ok(Look::Not("New members do not see the verification channel. Give @everyone View Channel and Read Message History there."));
-        };
-        let seen = (Instant::now(), ows);
-        SEEN.lock().unwrap().insert(gid.get(), seen);
+    let there = check(app, gid, true).await?;
+    if there != Look::There {
+        return Ok(there);
     }
-    Ok(found)
+    let new = sight(app, gid).await?;
+    if let Some(old) = &seen {
+        compare(app, gid, old, &new).await?;
+    }
+    let open = new.open;
+    SEEN.lock().unwrap().insert(gid.get(), new);
+    Ok(found(open))
+}
+
+/// Who sees the channel only now starts their time now.
+async fn compare(app: &App, gid: Id<GuildMarker>, old: &Sight, new: &Sight) -> Result<()> {
+    let g = gid.get() as i64;
+    if old.ways != new.ways {
+        limit::sight_changed(&app.pool, g).await?;
+    }
+    if new.ways.iter().any(|r| !old.ways.contains(r)) {
+        limit::again(&app.pool, Who::Server(g), None).await?;
+        return Ok(());
+    }
+    let info = app.guild_info(gid).await?;
+    let before = entries(&info, gid, &old.ows);
+    for u in entries(&info, gid, &new.ows) {
+        if !before.contains(&u) {
+            limit::again(&app.pool, Who::Member(g, u), None).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Servers where [`changed`] looks now; true: something changed since that look began.
+static LOOKING: Mutex<BTreeMap<u64, bool>> = Mutex::new(BTreeMap::new());
+
+/// [`LOOKING`] ends however the look ends.
+struct Looking(u64);
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        LOOKING.lock().unwrap().remove(&self.0);
+    }
+}
+
+/// A role, the channel or Brim's own place changed: looks at once if members can still verify, so a
+/// short time in which they could not is no part of a time limit. Many changes in a row share looks.
+pub(crate) async fn changed(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    let cfg = app.cfg(gid.get()).await?;
+    if !cfg.verification.enabled || cfg.verification.channel.is_none() {
+        return Ok(());
+    }
+    unseen(gid);
+    if let Some(more) = LOOKING.lock().unwrap().get_mut(&gid.get()) {
+        *more = true;
+        return Ok(());
+    }
+    LOOKING.lock().unwrap().insert(gid.get(), false);
+    let _looking = Looking(gid.get());
+    loop {
+        if let Err(e) = super::no_way_in(app, gid).await {
+            tracing::warn!(?e, %gid, "looking if members can verify failed");
+            let at = crate::app::now_secs() + 60;
+            brim_core::jobs::enqueue_once(&app.pool, gid.get() as i64, super::LOOK, at).await?;
+        }
+        let more = LOOKING.lock().unwrap().insert(gid.get(), false);
+        if more != Some(true) {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        unseen(gid);
+    }
+}
+
+/// [`changed`] for a role: a new name or color changes nothing here. `same`: its permissions are
+/// as before.
+pub(crate) async fn role_changed(
+    app: &App,
+    gid: Id<GuildMarker>,
+    role: Id<RoleMarker>,
+    same: bool,
+) -> Result<()> {
+    // A verification role may have moved above Brim's.
+    if same && !app.cfg(gid.get()).await?.verification.roles.contains(&role) {
+        return Ok(());
+    }
+    changed(app, gid).await
+}
+
+/// [`changed`] for the verification channel.
+pub(crate) async fn channel_changed(app: &App, c: &Channel) -> Result<()> {
+    let Some(gid) = c.guild_id else {
+        return Ok(());
+    };
+    match app.cfg(gid.get()).await?.verification.channel == Some(c.id) {
+        true => changed(app, gid).await,
+        false => Ok(()),
+    }
 }
 
 /// Messages were deleted: when one of them was the panel, another one that is there is noted, or it
@@ -168,6 +343,7 @@ pub(crate) async fn on_delete(
 /// The bot starts: the button or its channel may have been deleted while it was down.
 pub(crate) async fn at_start(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     if app.cfg(gid.get()).await?.verification.channel.is_some() {
+        unseen(gid);
         super::no_way_in(app, gid).await?;
     }
     Ok(())
@@ -300,17 +476,30 @@ pub(super) async fn post(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>)
     if super::is_closed(app, gid.get() as i64).await? {
         return Ok(());
     }
-    super::more_time(app, gid, &app.cfg(gid.get()).await?.verification).await;
-    Ok(())
+    let time = app.cfg(gid.get()).await?.verification.verify.time_limit_ms / 1000;
+    let who = Who::Server(gid.get() as i64);
+    Ok(limit::again(&app.pool, who, Some(time)).await?)
+}
+
+/// For tests: as after a new start of the bot.
+#[cfg(test)]
+pub(super) fn forget(gid: Id<GuildMarker>) {
+    SEEN.lock().unwrap().remove(&gid.get());
+    REPOSTED.lock().unwrap().remove(&gid.get());
 }
 
 /// For tests: ten minutes later.
 #[cfg(test)]
 pub(super) fn age(gid: Id<GuildMarker>) {
+    age_by(gid, 601);
+}
+
+#[cfg(test)]
+pub(super) fn age_by(gid: Id<GuildMarker>, secs: i64) {
     unseen(gid);
     let mut all = REPOSTED.lock().unwrap();
     let times = all.get_mut(&gid.get()).into_iter().flatten();
-    times.for_each(|t| *t -= 601);
+    times.for_each(|t| *t -= secs);
 }
 
 async fn note(

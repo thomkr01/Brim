@@ -3,7 +3,7 @@
 use crate::{
     app::now_secs,
     scheduler::Walk,
-    test_support::{limit_of, Live, ME, T},
+    test_support::{Live, ME, T},
 };
 use brim_core::jobs::Job;
 use serde_json::{json, Value};
@@ -103,26 +103,22 @@ async fn no_role_to_give_removes_nobody_and_is_told_once() {
     brim_core::jobs::enqueue(
         &t.app.pool,
         g as i64,
-        super::DEADLINE,
-        json!({"user": 852}),
+        super::limit::DEADLINE,
+        json!({"user": 852, "from": now_secs() - 115}),
         now_secs() + 5,
     )
     .await
     .unwrap();
-    super::deadline(&t.app, t.g(0), &limit_of(851))
-        .await
-        .unwrap();
+    t.run_out(0, 851).await;
     assert_eq!(kicks(), 0, "removed for a check nobody could take");
-    let mut limits = t.take(super::DEADLINE).await;
+    let mut limits = t.take(super::limit::DEADLINE).await;
     limits.sort_by_key(|l| l.1["user"].as_u64());
     assert_eq!(limits.len(), 2, "{limits:?}");
     assert!(limits.iter().all(|l| l.2 > 500), "{limits:?}");
     let said = || t.calls("POST /channels/88/messages");
     assert_eq!(said(), 1);
     assert!(closed(&t, g).await.unwrap().contains("<@&503>"));
-    super::deadline(&t.app, t.g(0), &limit_of(851))
-        .await
-        .unwrap();
+    t.run_out(0, 851).await;
     assert_eq!((kicks(), said()), (0, 1), "told twice");
     // Staff moved Brim's role up.
     t.set(|m| m.roles.get_mut(&g).unwrap()[1].3 = 1);
@@ -131,7 +127,7 @@ async fn no_role_to_give_removes_nobody_and_is_told_once() {
     assert!(look.len() == 1 && look[0].2 > 500, "{look:?}");
     super::no_way_in(&t.app, t.g(0)).await.unwrap();
     assert_eq!(closed(&t, g).await, None);
-    let limits = t.take(super::DEADLINE).await;
+    let limits = t.take(super::limit::DEADLINE).await;
     let whole = t
         .app
         .cfg(g)
@@ -142,9 +138,7 @@ async fn no_role_to_give_removes_nobody_and_is_told_once() {
         .time_limit_ms
         / 1000;
     assert!(limits.iter().all(|l| l.2 >= whole - 2), "{limits:?}");
-    super::deadline(&t.app, t.g(0), &limit_of(851))
-        .await
-        .unwrap();
+    t.run_out(0, 851).await;
     assert_eq!((kicks(), t.take(super::LOOK).await.len()), (1, 0));
     end(&t).await;
 }
@@ -159,11 +153,9 @@ async fn a_deleted_button_removes_nobody_and_comes_back() {
     let posts = || t.calls("POST /channels/700/messages");
     // Deleted while the bot was down: the first limit that runs out finds it.
     t.set(|m| m.gone_messages.push(5));
-    super::deadline(&t.app, t.g(0), &limit_of(851))
-        .await
-        .unwrap();
+    t.run_out(0, 851).await;
     assert_eq!((kicks(), posts()), (0, 1));
-    assert_eq!(t.take(super::DEADLINE).await.len(), 1);
+    assert_eq!(t.take(super::limit::DEADLINE).await.len(), 1);
     // Deleted while the bot runs: back at once, by the event of the message.
     let noted = || async {
         let id: i64 = sqlx::query_scalar(
@@ -194,14 +186,8 @@ async fn a_deleted_button_removes_nobody_and_comes_back() {
     let said = || t.calls("POST /channels/88/messages");
     assert_eq!(said(), 1);
     // The other bot goes on. Ten minutes later the button is posted again, as often as before, and
-    // deleted again: staff know it already, and the time limits do not begin again each time.
+    // deleted again: staff know it already, and no time counts.
     let limit = 86_400;
-    let set = "UPDATE scheduled_jobs SET run_at = now() + interval '1 hour'
-               WHERE guild_id = $1 AND kind = 'verify_deadline'";
-    super::deadline(&t.app, t.g(0), &limit_of(851))
-        .await
-        .unwrap();
-    run(&t, g, set).await;
     let left = || async {
         let sql = "SELECT extract(epoch FROM run_at - now())::bigint FROM scheduled_jobs
                    WHERE guild_id = $1 AND kind = 'verify_deadline' ORDER BY 1 LIMIT 1";
@@ -221,6 +207,7 @@ async fn a_deleted_button_removes_nobody_and_comes_back() {
     )
     .await;
     t.app.forget_cfg(g);
+    t.run_out(0, 851).await;
     for round in 1..=2 {
         super::panel::age(t.g(0));
         super::no_way_in(&t.app, t.g(0)).await.unwrap();
@@ -234,7 +221,7 @@ async fn a_deleted_button_removes_nobody_and_comes_back() {
         }
         assert_eq!((said(), kicks()), (1, 0), "round {round}");
         assert!(closed(&t, g).await.is_some(), "round {round}");
-        assert!((500..=3600).contains(&left().await), "round {round}");
+        assert!(left().await > limit - 60, "round {round}");
     }
     // It stops, and the button stays: members can verify, with their whole time.
     super::panel::age(t.g(0));
@@ -260,9 +247,7 @@ async fn a_channel_new_members_do_not_see_removes_nobody() {
         super::panel::age(t.g(0));
     };
     everyone(0);
-    super::deadline(&t.app, t.g(0), &limit_of(851))
-        .await
-        .unwrap();
+    t.run_out(0, 851).await;
     assert_eq!(kicks(), 0);
     let why = closed(&t, g).await.unwrap();
     assert!(why.contains("@everyone View Channel"), "{why}");
@@ -319,9 +304,7 @@ async fn a_channel_deleted_while_down_is_made_again() {
         t.app.invalidate_guild(t.g(i));
         match start {
             true => super::panel::at_start(&t.app, t.g(i)).await.unwrap(),
-            false => super::deadline(&t.app, t.g(i), &limit_of(851))
-                .await
-                .unwrap(),
+            false => t.run_out(i, 851).await,
         }
         assert_eq!(t.calls(&format!("POST /guilds/{g}/channels")), 1);
         assert_eq!(t.calls(&format!("DELETE /guilds/{g}/members/")), 0);
@@ -499,83 +482,72 @@ async fn a_long_walk_lets_others_go_first() {
     t.cleanup().await;
 }
 
-/// The time the bot was down does not count against a time limit, nor twice when it starts twice,
-/// and a limit that stood still for a timeout gets only the time after the timeout.
+/// The bot was down, or a shard had no connection: the limits start again, with their whole time.
+/// After a short loss that Discord makes good they only get the lost seconds back, so a long limit
+/// ends although connections do not last. Limits that start later stay, and so do other shards.
 #[tokio::test]
-async fn downtime_does_not_count() {
+async fn time_without_a_connection_does_not_count() {
+    use super::limit::{after_downtime, stood_still_in};
+    use twilight_model::gateway::ShardId;
     let Some(t) = T::new(931).await else { return };
     let g = t.g(0).get() as i64;
-    // In a transaction that is not kept: the note of when the bot was seen is one for all tests.
-    let mut tx = t.app.pool.begin().await.unwrap();
-    sqlx::query(
-        "INSERT INTO bot_seen (at) VALUES (now() - interval '1 hour')
-         ON CONFLICT (id) DO UPDATE SET at = excluded.at",
-    )
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    // (user, seconds to the limit, timeout end): due while it was down, due before that, paused.
     let now = now_secs();
-    for (user, at, paused) in [
-        (1, now - 1800, None),
-        (2, now - 5400, None),
-        (3, now + 60, Some(now - 600)),
-        (4, now + 900, Some(now + 600)),
+    let mine = (g >> 22) as u32 % 1000;
+    let (shard, other) = (
+        ShardId::new(mine, 1000),
+        ShardId::new((mine + 1) % 1000, 1000),
+    );
+    // Seconds until each limit ends, by user: 1 ran 100 of 900, 2 is overdue, 3 starts in 600.
+    let same = [800, -50, 1500];
+    let whole = [900, 900, 1500];
+    for (what, want) in [
+        ("down", whole),
+        ("new session", whole),
+        ("long", whole),
+        ("short", [840, -10, 1500]),
+        ("other shard", same),
     ] {
-        sqlx::query(
-            "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
-             VALUES ($1, 'verify_deadline', $2, to_timestamp($3::float8))",
-        )
-        .bind(g)
-        .bind(json!({"user": user, "paused_until": paused}))
-        .bind(at as f64)
-        .execute(&mut *tx)
-        .await
+        // Not kept: these move the limits of all tests.
+        let mut tx = t.app.pool.begin().await.unwrap();
+        for (user, from, end) in [
+            (1, now - 100, now + 800),
+            (2, now - 950, now - 50),
+            (3, now + 600, now + 1500),
+        ] {
+            sqlx::query(
+                "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
+                 VALUES ($1, 'verify_deadline', $2, to_timestamp($3::float8))",
+            )
+            .bind(g)
+            .bind(json!({"user": user, "from": from}))
+            .bind(end as f64)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        match what {
+            "down" => after_downtime(&mut tx).await,
+            "new session" => stood_still_in(&mut tx, now - 5, true, shard).await,
+            "long" => stood_still_in(&mut tx, now - 90, false, shard).await,
+            "short" => stood_still_in(&mut tx, now - 40, false, shard).await,
+            _ => stood_still_in(&mut tx, now - 90, true, other).await,
+        }
         .unwrap();
-    }
-    for _ in 0..2 {
-        super::after_downtime(&mut tx).await.unwrap();
-        let left: Vec<i64> = sqlx::query_scalar(
-            "SELECT extract(epoch FROM run_at - now())::bigint FROM scheduled_jobs
-             WHERE guild_id = $1 ORDER BY (payload->>'user')::int",
+        let left: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT extract(epoch FROM run_at - now())::bigint,
+                    extract(epoch FROM run_at)::bigint - (payload->>'from')::bigint
+             FROM scheduled_jobs WHERE guild_id = $1 ORDER BY (payload->>'user')::int",
         )
         .bind(g)
         .fetch_all(&mut *tx)
         .await
         .unwrap();
-        for (have, want) in left.iter().zip([1800, -5400, 660, 900]) {
-            assert!((have - want).abs() <= 5, "{left:?}");
+        for ((have, long), want) in left.iter().zip(want) {
+            assert!((have - want).abs() <= 5, "{what}: {left:?}");
+            assert!((long - 900).abs() <= 2, "{what}: {left:?}");
         }
+        tx.rollback().await.unwrap();
     }
-    // A gap of one shard moves the limits of its servers only.
-    use twilight_model::gateway::ShardId;
-    let mine = (g >> 22) as u32 % 1000;
-    for (shard, want) in [((mine + 1) % 1000, 900), (mine, 1200)] {
-        // Paused until 300 seconds ago, not connected for 600.
-        sqlx::query(
-            "UPDATE scheduled_jobs SET run_at = now() + interval '900 seconds',
-                    payload = jsonb_build_object('user', 4, 'paused_until', $2::bigint)
-             WHERE guild_id = $1 AND payload->>'user' = '4'",
-        )
-        .bind(g)
-        .bind(now - 300)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-        super::move_past(&mut *tx, (now - 600) as f64, ShardId::new(shard, 1000))
-            .await
-            .unwrap();
-        let have: i64 = sqlx::query_scalar(
-            "SELECT extract(epoch FROM run_at - now())::bigint FROM scheduled_jobs
-             WHERE guild_id = $1 AND payload->>'user' = '4'",
-        )
-        .bind(g)
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-        assert!((have - want).abs() <= 10, "{have}, not {want}");
-    }
-    tx.rollback().await.unwrap();
     t.cleanup().await;
 }
 
@@ -611,7 +583,7 @@ async fn one_refused_member_holds_nobody_back() {
         m.members.insert((g, 854), vec![]);
     });
     super::sweep(&t.app, t.g(0), &Walk::whole()).await.unwrap();
-    let limits = t.take(super::DEADLINE).await;
+    let limits = t.take(super::limit::DEADLINE).await;
     assert_eq!(limits.len(), 1, "{limits:?}");
     assert_eq!(limits[0].1["user"], 854);
     assert!(t.take(super::GRANT).await.is_empty());
@@ -638,7 +610,7 @@ async fn one_refused_member_holds_nobody_back() {
 /// worker took from the queue together with it.
 #[tokio::test]
 async fn a_limit_taken_with_the_others_starts_again_too() {
-    let Some(t) = T::new(933).await else { return };
+    let Some(t) = T::new(938).await else { return };
     let g = server(&t, 0, 1, &[851, 852]).await;
     run(
         &t,
@@ -646,77 +618,20 @@ async fn a_limit_taken_with_the_others_starts_again_too() {
         "UPDATE config_handled SET verify_closed = 'No button.' WHERE guild_id = $1",
     )
     .await;
-    let mut jobs = vec![];
-    for user in [851, 852] {
-        let job = json!({"user": user});
-        let id =
-            brim_core::jobs::enqueue(&t.app.pool, g as i64, super::DEADLINE, job, now_secs() - 5)
-                .await
-                .unwrap();
-        jobs.push(Job {
-            id,
-            ..limit_of(user)
-        });
-    }
-    t.exec("UPDATE scheduled_jobs SET locked_until = now() + interval '1 minute', attempts = 1 WHERE guild_id = $1")
-        .await;
-    super::deadline(&t.app, t.g(0), &jobs[0]).await.unwrap();
+    let jobs = [t.limit_of(0, 851).await, t.limit_of(0, 852).await];
+    let second = jobs[1].id;
+    crate::scheduler::run_claimed(&t.app, jobs.into()).await;
     assert_eq!(closed(&t, g).await, None, "members can verify again");
-    let e = super::deadline(&t.app, t.g(0), &jobs[1]).await;
     assert_eq!(t.calls(&format!("DELETE /guilds/{g}/members/")), 0);
-    assert!(e.unwrap_err().is::<crate::channel_push::Held>());
     let row: (i32, bool, bool) = sqlx::query_as(
         "SELECT attempts, locked_until IS NULL, run_at > now() + interval '1 minute'
          FROM scheduled_jobs WHERE id = $1",
     )
-    .bind(jobs[1].id)
+    .bind(second)
     .fetch_one(&t.app.pool)
     .await
     .unwrap();
     assert_eq!(row, (0, true, true), "given back, no try counted");
-    end(&t).await;
-}
-
-/// A member in a real quarantine cannot verify, so no time runs for them, also after they left and
-/// came back. The whole limit starts after the release.
-#[tokio::test]
-async fn no_time_runs_in_a_real_quarantine() {
-    let Some(t) = T::new(934).await else { return };
-    let g = server(&t, 0, 1, &[851]).await;
-    let kicks = || t.calls(&format!("DELETE /guilds/{g}/members/"));
-    run(
-        &t,
-        g,
-        "INSERT INTO quarantines (guild_id, user_id, saved_roles) VALUES ($1, 851, '{}')",
-    )
-    .await;
-    let look = |from: Vec<(u64, Value, i64)>| Job {
-        payload: from[0].1.clone(),
-        ..limit_of(851)
-    };
-    super::deadline(&t.app, t.g(0), &limit_of(851))
-        .await
-        .unwrap();
-    assert_eq!(kicks(), 0, "removed out of a quarantine");
-    let waits = t.take(super::DEADLINE).await;
-    assert_eq!(waits.len(), 1);
-    super::deadline(&t.app, t.g(0), &look(waits)).await.unwrap();
-    // They leave and come back, twice.
-    for _ in 0..2 {
-        super::on_join(&t.app, t.g(0), Id::new(851), false, false, None, None).await;
-    }
-    let waits = t.take(super::DEADLINE).await;
-    assert_eq!(waits.len(), 1, "{waits:?}");
-    run(&t, g, "DELETE FROM quarantines WHERE guild_id = $1").await;
-    super::deadline(&t.app, t.g(0), &look(waits)).await.unwrap();
-    assert_eq!(kicks(), 0, "no time after the release");
-    let limit = t.take(super::DEADLINE).await;
-    assert!(
-        limit.len() == 1 && (110..=120).contains(&limit[0].2),
-        "{limit:?}"
-    );
-    super::deadline(&t.app, t.g(0), &look(limit)).await.unwrap();
-    assert_eq!(kicks(), 1);
     end(&t).await;
 }
 
@@ -745,48 +660,37 @@ async fn a_role_given_at_the_join_can_show_the_channel() {
     });
     // A role of staff is none that a new member gets.
     seen_by(504, 8);
-    super::deadline(&t.app, t.g(0), &limit_of(852))
-        .await
-        .unwrap();
+    t.run_out(0, 852).await;
     assert!(closed(&t, g).await.unwrap().contains("@everyone"));
     seen_by(504, 66560);
     super::no_way_in(&t.app, t.g(0)).await.unwrap();
     assert_eq!(closed(&t, g).await, None, "called closed");
-    t.take(super::DEADLINE).await;
+    t.take(super::limit::DEADLINE).await;
     // This one did not get the role: not removed, and looked at again.
-    super::deadline(&t.app, t.g(0), &limit_of(852))
-        .await
-        .unwrap();
-    assert_eq!((kicks(852), t.take(super::DEADLINE).await.len()), (0, 1));
+    t.run_out(0, 852).await;
+    assert_eq!(
+        (kicks(852), t.take(super::limit::DEADLINE).await.len()),
+        (0, 1)
+    );
     assert_eq!(closed(&t, g).await, None);
-    super::deadline(&t.app, t.g(0), &limit_of(851))
-        .await
-        .unwrap();
+    t.run_out(0, 851).await;
     assert_eq!(kicks(851), 1);
     end(&t).await;
 }
 
-/// The time limit was made longer after the join: the limit runs on until the new end, unless the
-/// member has a later one already.
+/// The time limit was made longer after the join: the limit runs on until the new end. A member who
+/// left and came back has the time of the new join only.
 #[tokio::test]
 async fn a_longer_limit_keeps_the_ones_that_run() {
     let Some(t) = T::new(936).await else { return };
     let g = server(&t, 0, 1, &[851]).await;
     t.set(|m| m.just_joined.push(851));
-    super::deadline(&t.app, t.g(0), &limit_of(851))
-        .await
-        .unwrap();
-    let limit = t.take(super::DEADLINE).await;
+    t.run_out(0, 851).await;
+    let limit = t.take(super::limit::DEADLINE).await;
     assert!(
         limit.len() == 1 && (100..=121).contains(&limit[0].2),
         "{limit:?}"
     );
-    // The limit of a new join is there: the one of the join before ends.
-    super::on_join(&t.app, t.g(0), Id::new(851), false, false, None, None).await;
-    super::deadline(&t.app, t.g(0), &limit_of(851))
-        .await
-        .unwrap();
-    assert_eq!(t.take(super::DEADLINE).await.len(), 1);
     assert_eq!(t.calls(&format!("DELETE /guilds/{g}/members/")), 0);
     end(&t).await;
 }

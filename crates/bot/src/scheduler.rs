@@ -785,6 +785,17 @@ async fn server_round(app: &Arc<App>, lane: jobs::Lane, busy: &Busy, parallel: u
         Ok(due) => due,
         Err(e) => return tracing::warn!(?e, "claiming jobs failed"),
     };
+    share_out(app, lane, busy, free, due).await;
+}
+
+/// The part of [`server_round`] after the claim: starts the jobs of at most `free` servers.
+async fn share_out(
+    app: &Arc<App>,
+    lane: jobs::Lane,
+    busy: &Busy,
+    free: usize,
+    due: Vec<jobs::Job>,
+) {
     let mut servers: Vec<(i64, Vec<jobs::Job>)> = Vec::new();
     let mut back = Vec::new();
     for job in due {
@@ -822,6 +833,17 @@ async fn server_round(app: &Arc<App>, lane: jobs::Lane, busy: &Busy, parallel: u
                 run_one(&app, lane, job).await;
             }
         });
+    }
+}
+
+/// Tests: runs these claimed light jobs as a worker does, to their end. The worker itself would
+/// also claim the rows of tests that run at the same time.
+#[cfg(test)]
+pub(crate) async fn run_claimed(app: &Arc<App>, due: Vec<jobs::Job>) {
+    let busy = Busy::default();
+    share_out(app, jobs::Lane::Light, &busy, LIGHT_PARALLEL, due).await;
+    while !busy.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
     }
 }
 

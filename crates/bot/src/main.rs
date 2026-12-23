@@ -319,7 +319,7 @@ async fn main() -> Result<()> {
     channel_push::end_lost(&app).await;
     let moved = async {
         let mut tx = app.pool.begin().await?;
-        verify::after_downtime(&mut tx).await?;
+        verify::limit::after_downtime(&mut tx).await?;
         tx.commit().await
     };
     if let Err(e) = moved.await {
@@ -490,8 +490,9 @@ async fn run_shard(
                 }
                 if let Some(since) = watch.event(&event, app::now_secs()) {
                     let (pool, shard) = (app.pool.clone(), shard.id());
+                    let new = matches!(event, Event::Ready(_));
                     stop::spawn(async move {
-                        if let Err(e) = verify::stood_still(&pool, since, shard).await {
+                        if let Err(e) = verify::limit::stood_still(&pool, since, new, shard).await {
                             tracing::warn!(
                                 ?e,
                                 "moving the verification time limits past a gap failed"

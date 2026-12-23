@@ -1343,9 +1343,7 @@ async fn a_verification_timeout_kicks_twice_then_bans_for_7_days() {
         t.set(|m| {
             m.members.insert((g, 851), vec![]);
         });
-        crate::verify::deadline(&t.app, t.g(0), &crate::test_support::limit_of(851))
-            .await
-            .unwrap();
+        t.run_out(0, 851).await;
         assert_eq!(
             t.calls("POST /users/@me/channels"),
             round,
@@ -1429,13 +1427,15 @@ async fn a_failed_verification_ban_is_not_counted_twice() {
         t.set(|m| {
             m.members.insert((g, 852), vec![]);
         });
-        crate::verify::deadline(&t.app, t.g(0), &crate::test_support::limit_of(852)).await
+        let job = t.limit_of(0, 852).await;
+        crate::verify::deadline(&t.app, t.g(0), &job).await
     };
     run().await.unwrap();
     run().await.unwrap();
     // A deadline from an earlier join, after a quick rejoin, is no time out.
     t.set(|m| m.just_joined.push(852));
-    run().await.unwrap();
+    let e = run().await.unwrap_err();
+    assert!(e.is::<crate::channel_push::Held>(), "{e:?}");
     assert_eq!(
         t.calls(&format!("DELETE /guilds/{g}/members/852")),
         2,

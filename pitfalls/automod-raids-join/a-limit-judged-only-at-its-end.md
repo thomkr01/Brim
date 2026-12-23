@@ -1,0 +1,5 @@
+# A limit that was judged only at its end
+
+The limit to verify looked at the end whether the member could verify at that moment. A break that came and went inside the limit (a lock, a quarantine, a hidden channel, a setup, a lost connection) was not seen, so a member with a few seconds of real time was removed. Each fix added one more question at the end, and the next break was missed again. Other faults came from rows: a limit given back as a second row acted at the old time after a crash, and a Discord error at the last look ended the job, so that member had no limit any more.
+*Avoid:* a rule about a whole period needs the moment it began. The job holds `from`, since when nothing stood in the way, and each event that breaks the rule moves it (`verify/limit.rs`: `again`, `on_member_update`, `stood_still`). The end compares now with `from` and looks at each condition once more. A read that fails starts the limit again. A new thing that can stop a member adds its row to the table test first.
+*Check:* the table in `verify/limit_tests.rs`: each break at the start, in the middle, over the end and after the claim, and in each case the removal comes in the end.

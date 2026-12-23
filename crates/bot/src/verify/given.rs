@@ -285,6 +285,11 @@ pub(crate) fn note_verified(gid: Id<GuildMarker>, user: Id<UserMarker>) {
     note(&VERIFIED, gid, user, &[]);
 }
 
+/// This member solved the check in the last 10 minutes: the role can still be on its way.
+pub(super) fn passed_lately(gid: Id<GuildMarker>, user: Id<UserMarker>) -> bool {
+    recent(&VERIFIED, gid, user, Duration::from_secs(600)).is_some()
+}
+
 fn member_lock(gid: Id<GuildMarker>, user: Id<UserMarker>) -> Arc<tokio::sync::Mutex<()>> {
     let mut all = MEMBER_LOCKS.lock().unwrap_or_else(|p| p.into_inner());
     all.retain(|_, l| Arc::strong_count(l) > 1);

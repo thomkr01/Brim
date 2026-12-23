@@ -1221,12 +1221,15 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         Event::RoleCreate(r) => app.invalidate_guild(r.guild_id),
         Event::RoleUpdate(r) => {
             antinuke::role_moved(app, r.guild_id);
+            let same = app.same_perms(r.guild_id, &r.role);
             app.invalidate_object(r.guild_id, r.role.id.get());
             app.log_public.lock().unwrap().clear();
+            verify::panel::role_changed(app, r.guild_id, r.role.id, same).await?;
         }
         Event::RoleDelete(r) => {
             crate::channel_push::deleted(r.guild_id.get(), r.role_id.get());
-            app.invalidate_guild(r.guild_id)
+            app.invalidate_guild(r.guild_id);
+            verify::panel::changed(app, r.guild_id).await?;
         }
         Event::ChannelCreate(c) => {
             c.guild_id.into_iter().for_each(|g| app.invalidate_guild(g));
@@ -1243,6 +1246,9 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 .for_each(|g| app.invalidate_object(g, c.id.get()));
             if let Err(e) = crate::setup::enforce_quarantine(app, c, false).await {
                 tracing::warn!(?e, channel = %c.id, "quarantine overwrite failed");
+            }
+            if let Err(e) = verify::panel::channel_changed(app, c).await {
+                tracing::warn!(?e, channel = %c.id, "looking who sees the Verify button failed");
             }
             // A slowmode staff change in Discord's own UI while an auto slowmode starts wins.
             if let Some(g) = c.guild_id {
@@ -1385,7 +1391,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         }
         Event::GuildDelete(g) => crate::welcome::on_guild_delete(app, g).await?,
         Event::Ready(r) => crate::welcome::on_ready(app, r).await?,
-        Event::MemberUpdate(m) if m.user.id == app.me => app.invalidate_guild(m.guild_id),
+        Event::MemberUpdate(m) if m.user.id == app.me => {
+            app.invalidate_guild(m.guild_id);
+            verify::panel::changed(app, m.guild_id).await?;
+        }
         Event::MemberUpdate(m) => {
             if let Err(e) = antinuke::enforce_permits(app, m).await {
                 tracing::warn!(?e, "enforcing permits failed");
@@ -1402,7 +1411,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             if let Err(e) = crate::profile_log::on_member_update(app, m).await {
                 tracing::warn!(?e, "the avatar and name change log failed");
             }
-            if let Err(e) = verify::on_member_update(app, m).await {
+            if let Err(e) = verify::limit::on_member_update(app, m).await {
                 tracing::warn!(?e, "pausing the verification time limit failed");
             }
             if let Err(e) = crate::sticky::on_member_update(app, m).await {

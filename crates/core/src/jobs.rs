@@ -273,28 +273,6 @@ pub async fn others_wait(pool: &PgPool, id: i64, guild: i64) -> Result<bool> {
     .await?)
 }
 
-/// The job's time was moved to later since it was claimed: [`release`] it and do nothing.
-pub async fn is_later(pool: &PgPool, id: i64) -> Result<bool> {
-    let later = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE id = $1 AND run_at > now())",
-    );
-    Ok(later.bind(id).fetch_one(pool).await?)
-}
-
-/// Moves the pending `kind` jobs of a server that are due before `at` to that time.
-pub async fn not_before(pool: &PgPool, guild: i64, kind: &str, at: i64) -> Result<()> {
-    sqlx::query(
-        "UPDATE scheduled_jobs SET run_at = to_timestamp($3::float8)
-         WHERE guild_id = $1 AND kind = $2 AND run_at < to_timestamp($3::float8)",
-    )
-    .bind(guild)
-    .bind(kind)
-    .bind(at as f64)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 /// Saves where a member walk stopped (`after`: the last member id it finished) in the job's payload,
 /// so a try after a failure starts there and not at the first member.
 pub async fn save_cursor(pool: &PgPool, id: i64, after: u64) -> Result<()> {
@@ -531,21 +509,6 @@ pub async fn cancel_user<'e>(
     .execute(db)
     .await?
     .rows_affected())
-}
-
-/// Moves a pending job to a new time and payload, with all its tries. A running one stays.
-pub async fn reschedule(pool: &PgPool, id: i64, run_at_secs: i64, payload: Value) -> Result<()> {
-    sqlx::query(
-        "UPDATE scheduled_jobs SET run_at = to_timestamp($2::float8), payload = $3,
-                locked_until = NULL, waiting = false, attempts = 0
-         WHERE id = $1 AND (waiting OR locked_until IS NULL OR locked_until < now())",
-    )
-    .bind(id)
-    .bind(run_at_secs as f64)
-    .bind(payload)
-    .execute(pool)
-    .await?;
-    Ok(())
 }
 
 /// Pending jobs of one kind as (guild, payload), for rebuilding in-memory state at boot. Oldest
@@ -821,13 +784,11 @@ mod tests {
         let r = rows().await;
         assert_eq!(r.len(), 1, "a second job beside the waiting one: {r:?}");
         assert!(r[0].4 > 800.0 && r[0].4 <= 900.0, "{r:?}");
-        // A move by hand finds it too, and it runs at the new time and not at the retry's.
-        reschedule(pool, r[0].0, now() + 60, serde_json::json!({"user": "5"}))
+        sqlx::query("UPDATE scheduled_jobs SET payload = '{\"user\": \"5\"}' WHERE id = $1")
+            .bind(r[0].0)
+            .execute(pool)
             .await
             .unwrap();
-        let r = rows().await;
-        assert!(r[0].4 <= 60.0 && r[0].1 == 0, "{r:?}");
-        retry(pool, r[0].0, 900, true).await.unwrap();
         let found = of_user(pool, gid, KIND, 5).await.unwrap();
         assert_eq!(found.map(|f| f.0), Some(r[0].0), "not seen as pending");
         // An ask for now moves it up, as a new job: all tries, from the first page.
@@ -1046,7 +1007,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reschedule_moves_a_users_job() {
+    async fn of_user_finds_only_their_job() {
         let Some((pool, gid)) = setup(4).await else {
             return;
         };
@@ -1054,14 +1015,8 @@ mod tests {
         let job = serde_json::json!({"user": 42});
         enqueue(&pool, gid, "v", job.clone(), at).await.unwrap();
         assert!(of_user(&pool, gid, "v", 43).await.unwrap().is_none());
-        let (id, run_at, payload) = of_user(&pool, gid, "v", 42).await.unwrap().unwrap();
-        assert_eq!((run_at, &payload), (at, &job));
-        let moved = serde_json::json!({"user": 42, "paused_until": at});
-        reschedule(&pool, id, at + 300, moved.clone())
-            .await
-            .unwrap();
-        let got = of_user(&pool, gid, "v", 42).await.unwrap().unwrap();
-        assert_eq!(got, (id, at + 300, moved));
+        let (_, run_at, payload) = of_user(&pool, gid, "v", 42).await.unwrap().unwrap();
+        assert_eq!((run_at, payload), (at, job));
         clean(&pool, gid).await;
     }
 

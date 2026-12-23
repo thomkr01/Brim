@@ -26,6 +26,10 @@ pub(crate) struct Mock {
     pub(crate) messages: HashMap<String, Value>,
     /// Members who joined a moment ago (the member reply says so).
     pub(crate) just_joined: Vec<u64>,
+    /// When a member joined (unix seconds), by (guild, user); 2020 when not set.
+    pub(crate) joined: HashMap<(u64, u64), i64>,
+    /// Requests that begin with this text ("GET /guilds/5/roles") fail with 502.
+    pub(crate) fail_at: Option<String>,
     pub(crate) owners: HashMap<u64, u64>,
     /// Guild -> its system channel.
     pub(crate) system_channels: HashMap<u64, u64>,
@@ -572,6 +576,10 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             .and_then(|v| v.parse::<u64>().ok())
     };
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let fails = |f: &String| format!("{method} {path}").starts_with(f.as_str());
+    if m.fail_at.as_ref().is_some_and(fails) {
+        return (502, String::new());
+    }
     if let Some(answer) = live_route(m, method, &parts, body) {
         return answer;
     }
@@ -580,12 +588,15 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
     let n = |s: &str| s.parse::<u64>().unwrap();
     let bot = m.bots.clone();
     let timeouts = m.timeouts.clone();
+    let since = m.joined.clone();
     let member = |g: &str, u: &str, roles: &[u64]| {
         let roles: Vec<String> = roles.iter().map(|r| r.to_string()).collect();
         let mut usr = user(u);
         usr["bot"] = json!(bot.iter().any(|b| b.to_string() == u));
         let until = timeouts.get(&(n(g), n(u)));
-        json!({"user": usr, "roles": roles, "joined_at": "2020-01-01T00:00:00.000000+00:00",
+        let joined = since.get(&(n(g), n(u))).copied().unwrap_or(1_577_836_800);
+        let joined = twilight_model::util::Timestamp::from_secs(joined).unwrap();
+        json!({"user": usr, "roles": roles, "joined_at": joined.iso_8601().to_string(),
                "deaf": false, "mute": false, "flags": 0, "communication_disabled_until": until})
     };
     match (method, parts.as_slice()) {
@@ -1105,17 +1116,6 @@ pub(crate) struct T {
     pub(crate) base: u64,
 }
 
-/// A verification time limit that runs out now.
-pub(crate) fn limit_of(user: u64) -> brim_core::jobs::Job {
-    brim_core::jobs::Job {
-        id: 0,
-        guild_id: 0,
-        kind: "verify_deadline".into(),
-        payload: json!({"user": user}),
-        attempts: 0,
-    }
-}
-
 impl T {
     /// `n` (below 1000) picks this test's guild ids, so it must be unique across every test file using `T`.
     pub(crate) async fn new(n: u64) -> Option<T> {
@@ -1129,6 +1129,19 @@ impl T {
             n < 1000,
             "test number {n} would leave this process's guild ids"
         );
+        // Ten guild ids per test number; n < 1000 stays inside this process's 10_000 ids, so
+        // test binaries running side by side never share a guild.
+        let base = 3_300_000_000_000 + std::process::id() as u64 * 10_000 + n * 10;
+        Self::at(base, limited).await
+    }
+
+    /// [`T::new`] with guild ids that no other test has on their shard: what happens to a whole
+    /// shard touches no other test. `n` is unique among the calls of this.
+    pub(crate) async fn on_own_shard(n: u64) -> Option<T> {
+        Self::at((1_500_000 + n) << 22, false).await
+    }
+
+    async fn at(base: u64, limited: bool) -> Option<T> {
         let url = brim_core::db::test_url().ok()?;
         let pool = brim_core::db::connect(&url).await.unwrap();
         let mock = Arc::new(StdMutex::new(Mock::default()));
@@ -1160,9 +1173,7 @@ impl T {
         let t = T {
             app: Arc::new(app),
             mock,
-            // Ten guild ids per test number; n < 1000 stays inside this process's 10_000 ids, so
-            // test binaries running side by side never share a guild.
-            base: 3_300_000_000_000 + std::process::id() as u64 * 10_000 + n * 10,
+            base,
         };
         // A channel the mock makes gets an id of this test's own, so two tests that open a ticket at
         // the same time never save the same channel id.
@@ -1222,6 +1233,39 @@ impl T {
     pub(crate) fn calls(&self, what: &str) -> usize {
         let m = self.mock.lock().unwrap();
         m.log.iter().filter(|l| l.contains(what)).count()
+    }
+
+    /// The verification time limit of this member as a worker claims it when it runs out: the
+    /// member had their whole time.
+    pub(crate) async fn limit_of(&self, i: u64, user: u64) -> brim_core::jobs::Job {
+        let g = self.g(i).get() as i64;
+        let pool = &self.app.pool;
+        let payload = json!({"user": user, "from": crate::app::now_secs() - 100_000});
+        brim_core::jobs::cancel_user(pool, g, &["verify_deadline"], user, None)
+            .await
+            .unwrap();
+        let id = sqlx::query_scalar(
+            "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at, locked_until, attempts)
+             VALUES ($1, 'verify_deadline', $2, now(), now() + interval '1 minute', 1) RETURNING id",
+        )
+        .bind(g)
+        .bind(&payload)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        brim_core::jobs::Job {
+            id,
+            guild_id: g,
+            kind: "verify_deadline".into(),
+            payload,
+            attempts: 1,
+        }
+    }
+
+    /// The time limit of this member runs out, and a worker runs it.
+    pub(crate) async fn run_out(&self, i: u64, user: u64) {
+        let job = self.limit_of(i, user).await;
+        crate::scheduler::run_claimed(&self.app, vec![job]).await;
     }
 
     /// (server index, payload, seconds until it runs) of the queued `kind` jobs, which are removed.

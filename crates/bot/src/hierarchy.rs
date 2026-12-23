@@ -205,6 +205,13 @@ impl App {
         crate::verify::given::invalidated(gid, Some(object));
     }
 
+    /// The role's Discord permissions are the ones known before this event.
+    pub(crate) fn same_perms(&self, gid: Id<GuildMarker>, role: &Role) -> bool {
+        let guilds = self.guilds.lock().unwrap();
+        let old = guilds.get(&gid).and_then(|i| i.role_perms.get(&role.id));
+        old == Some(&role.permissions.bits())
+    }
+
     fn forget_info(&self, gid: Id<GuildMarker>) {
         let mut guilds = self.guilds.lock().unwrap();
         guilds.remove(&gid);

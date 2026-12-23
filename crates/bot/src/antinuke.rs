@@ -4623,11 +4623,17 @@ pub(crate) async fn apply_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse)
                     .update_guild_member(gid, Id::new(*user))
                     .roles(&roles)
                     .await?;
+                // Nobody can verify out of it: the time limit starts now.
+                let g = gid.get() as i64;
+                let mut tx = app.pool.begin().await?;
                 sqlx::query("DELETE FROM quarantines WHERE guild_id=$1 AND user_id=$2")
-                    .bind(gid.get() as i64)
+                    .bind(g)
                     .bind(*user as i64)
-                    .execute(&app.pool)
+                    .execute(&mut *tx)
                     .await?;
+                let who = crate::verify::limit::Who::Member(g, *user);
+                crate::verify::limit::again(&mut *tx, who, None).await?;
+                tx.commit().await?;
                 // The saved roles can predate a permit change: the sync puts the permit roles right.
                 let sync =
                     jobs::enqueue_once(&app.pool, gid.get() as i64, "permit_sync", now_secs());
