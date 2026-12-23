@@ -138,6 +138,10 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
                 }
             }
         }
+        // A lock that Discord cut off, queued by the lock itself.
+        "lock" if !job.payload["finish"].is_null() => {
+            lockdown::finish(app, gid).await?;
+        }
         "lock" => {
             let p = &job.payload;
             let channel = p["channel"]
@@ -151,7 +155,10 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         // Timed unlocks name their lock; older jobs and the dashboard's lift everything.
         "unlock" => {
             let which = serde_json::from_value(job.payload["lock"].clone()).ok();
-            let n = lockdown::unlock(app, gid, which.as_ref()).await?;
+            let n = match job.payload["left"] == true {
+                true => lockdown::unlock_left(app, gid, which.as_ref()).await?,
+                false => lockdown::unlock(app, gid, which.as_ref()).await?,
+            };
             let by = if which.is_some() { "timer" } else { "staff" };
             lockdown::count(app, gid, "unlock", by, n);
         }
@@ -488,7 +495,9 @@ async fn refused(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<Option<&'
     };
     let Some(by) = id_of(&job.payload, key).and_then(Id::new_checked) else {
         // The bot's own lock timers name no person, and always name their lock.
-        let timer = kind == "panic_end" || (kind == "unlock" && !job.payload["lock"].is_null());
+        let timer = kind == "panic_end"
+            || (kind == "unlock" && !job.payload["lock"].is_null())
+            || (kind == "lock" && !job.payload["finish"].is_null());
         return Ok((!timer).then_some("It names no person who asked for it."));
     };
     let owner = app.guild_info(gid).await?.owner;

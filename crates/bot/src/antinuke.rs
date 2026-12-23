@@ -2072,7 +2072,7 @@ async fn owner_only_roles(pool: &PgPool, guild: i64, roles: &[(i64, bool)]) -> R
 /// A change to something an active lock holds, with the value the lock left there.
 #[derive(Debug, PartialEq)]
 enum Locked {
-    /// A stripped role's permissions changed: `to` is its saved value minus what its locks take.
+    /// A stripped role's permissions changed: `to` is what the locks left it.
     Role { id: u64, to: Permissions },
     /// A locked overwrite changed or was deleted: `allow`/`deny` are what the lock wrote.
     Overwrite {
@@ -2086,7 +2086,7 @@ enum Locked {
 /// What `e` changed of the active locks' targets, if anything. The target comes from the lock
 /// snapshots, never from the entry: two quick edits would otherwise set back to the first edit.
 fn lock_target(e: &AuditLogEntry, locks: &[brim_automod::lockdown::Snapshot]) -> Option<Locked> {
-    use brim_automod::lockdown::{DANGEROUS, SILENCE};
+    use brim_automod::lockdown::DANGEROUS;
     let target = e.target_id?.get();
     match e.action_type {
         A::RoleUpdate => {
@@ -2094,36 +2094,17 @@ fn lock_target(e: &AuditLogEntry, locks: &[brim_automod::lockdown::Snapshot]) ->
                 AuditLogChange::Permissions { old, .. } => Some(old.map_or(0, |o| o.bits())),
                 _ => None,
             })?;
-            // Every lock that holds the role: the lowest saved value, minus all they take.
-            let (saved, takes) = locks
-                .iter()
-                .filter_map(|l| {
-                    let (_, saved) = l.role_perms.iter().find(|(r, _)| *r == target)?;
-                    Some((*saved, l.takes()))
-                })
-                .reduce(|a, b| (a.0 & b.0, a.1 | b.1))?;
+            let held = brim_automod::lockdown::held_role(locks, target)?;
             // A set-back never adds a dangerous bit the role lacked before this change: a channel
             // lock takes none, and the saved value may hold some staff removed since.
             Some(Locked::Role {
                 id: target,
-                to: Permissions::from_bits_retain(saved & !takes & !(DANGEROUS & !old)),
+                to: Permissions::from_bits_retain(held & !(DANGEROUS & !old)),
             })
         }
         A::ChannelOverwriteUpdate | A::ChannelOverwriteDelete => {
             let role = e.options.as_ref()?.id?.get();
-            // As `lockdown::exec` wrote it: the overwrite before the lock, with SILENCE denied. One
-            // that lets staff go on is no lock on them.
-            let (allow, deny) = locks
-                .iter()
-                .filter(|l| l.channel_denies.contains(&(target, role)))
-                .filter(|l| l.shown_in(target, role).is_none())
-                .map(|l| {
-                    l.prior
-                        .iter()
-                        .find(|p| (p.0, p.1) == (target, role))
-                        .map_or((0, SILENCE), |p| (p.2 & !SILENCE, p.3 | SILENCE))
-                })
-                .reduce(|a, b| (a.0 & b.0, a.1 | b.1))?;
+            let (allow, deny) = brim_automod::lockdown::held_overwrite(locks, target, role)?;
             // As for a role: never allow a dangerous bit the entry's old allow lacked.
             let old_allow = e
                 .changes
@@ -6305,7 +6286,7 @@ mod tests {
                 lock_target(&entry(31, "5", perms), std::slice::from_ref(&lock)),
                 Some(Locked::Role {
                     id: 5,
-                    to: Permissions::from_bits_retain(2056 & !lock.takes())
+                    to: Permissions::from_bits_retain(2048)
                 })
             );
         }
@@ -6373,6 +6354,39 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(allow_of("65536"), 65536 & !SILENCE);
+        // A combined lock took Ban Members (4) from a staff role and gave it Send in Threads: the
+        // set-back leaves its own Send.
+        let threads = 1u64 << 38;
+        let all: brim_automod::lockdown::Snapshot = serde_json::from_value(json!({
+            "kind": "All", "role_perms": [[5, 2052]], "masks": [[5, 4]], "given": [[5, threads]],
+            "channel_denies": [], "join_lock": true, "invites_paused": false
+        }))
+        .unwrap();
+        let perms = json!([{"key": "permissions", "old_value": "2048", "new_value": "2052"}]);
+        assert_eq!(
+            lock_target(&entry(31, "5", perms), std::slice::from_ref(&all)),
+            Some(Locked::Role {
+                id: 5,
+                to: Permissions::from_bits_retain(2048 | threads)
+            })
+        );
+        // A blind lock hid the channel: it stays hidden.
+        let blind: brim_automod::lockdown::Snapshot = serde_json::from_value(json!({
+            "kind": "Blind", "role_perms": [], "channel_denies": [[9, 5]],
+            "prior": [[9, 5, 1024, 0]], "denied": [[9, 5, SILENCE | 1024]],
+            "join_lock": false, "invites_paused": false
+        }))
+        .unwrap();
+        let deny = json!([{"key": "deny", "old_value": "3072", "new_value": "0"}]);
+        assert_eq!(
+            lock_target(&entry(14, "9", deny), std::slice::from_ref(&blind)),
+            Some(Locked::Overwrite {
+                channel: 9,
+                role: 5,
+                allow: Permissions::empty(),
+                deny: Permissions::from_bits_retain(SILENCE | 1024),
+            })
+        );
         assert_eq!(allow_of("65552"), 65552 & !SILENCE);
     }
 

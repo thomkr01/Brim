@@ -61,6 +61,9 @@ pub(crate) struct Mock {
     pub(crate) gone_messages: Vec<u64>,
     /// Role permission edits fail (the role is above the bot).
     pub(crate) fail_role_edit: bool,
+    /// Changes of a `live` server (not its messages) that fail: how many go through first, how many fail then, and the
+    /// status they get.
+    pub(crate) fail_writes: Option<(usize, usize, u16)>,
     /// Members by (guild, user) timed out until this ISO time.
     pub(crate) timeouts: HashMap<(u64, u64), String>,
     /// Managed role -> the bot it belongs to (its tags.bot_id).
@@ -289,11 +292,45 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
     } else {
         0
     };
+    let change = method != "GET" && parts.last() != Some(&"messages");
+    if let Some((after, n, status)) = m.fail_writes.filter(|_| change) {
+        m.fail_writes = match (after, n) {
+            (0, 0) => None,
+            (0, _) => Some((0, n - 1, status)),
+            _ => Some((after - 1, n, status)),
+        };
+        if after == 0 && n > 0 {
+            return Some(refusal(status, 50013));
+        }
+    }
     // What Brim may give; everything when the test puts no Brim in the server.
     let worn = m.members.get(&(gid, ME)).cloned();
     let fail_role_edit = m.fail_role_edit;
     let l = m.live.get_mut(&gid)?;
     let at = |all: &[Value], id: &str| all.iter().position(|x| x["id"] == id);
+    let num = |v: &Value| v.as_str().and_then(n).unwrap_or(0);
+    let mine = match &worn {
+        Some(w) => l
+            .roles
+            .iter()
+            .filter(|r| num(&r["id"]) == gid || w.contains(&num(&r["id"])))
+            .fold(0, |a, r| a | num(&r["permissions"])),
+        None => 1 << 3,
+    };
+    // Discord lets nobody give, or set in an overwrite, a permission that they do not have; taking
+    // one away is free. An overwrite can be changed only in a channel that they see.
+    let may_set = |new: u64| mine & (1 << 3) != 0 || new & !mine == 0;
+    let sees = |c: &Value| {
+        let of = |r: u64| {
+            let mut all = c["permission_overwrites"].as_array().into_iter().flatten();
+            let o = all.find(|o| num(&o["id"]) == r);
+            o.map_or((0, 0), |o| (num(&o["allow"]), num(&o["deny"])))
+        };
+        let all = of(gid);
+        let own = worn.iter().flatten().map(|r| of(*r));
+        let own = own.fold((0, 0), |a, b| (a.0 | b.0, a.1 | b.1));
+        mine & (1 << 3) != 0 || ((mine & !all.1 | all.0) & !own.1 | own.0) & (1 << 10) != 0
+    };
     let gone = |code: u64| (404, json!({"code": code, "message": "x"}).to_string());
     let whole = |l: &Live| {
         let mut g = l.guild.clone();
@@ -373,20 +410,11 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
         }
         ("PATCH", ["guilds", _, "roles", r]) => match at(&l.roles, r) {
             Some(i) => {
-                let bits = |r: &Value| n(r["permissions"].as_str().unwrap_or("0")).unwrap_or(0);
-                let mine = l.roles.iter().filter(|r| {
-                    let id = r["id"].as_str().and_then(n).unwrap_or(0);
-                    id == gid || worn.as_ref().is_none_or(|w| w.contains(&id))
-                });
-                let mine = match worn {
-                    Some(_) => mine.fold(0, |a, r| a | bits(r)),
-                    None => 1 << 3,
-                };
-                let change = match b.get("permissions") {
-                    Some(_) => bits(&l.roles[i]) ^ bits(&b),
+                let new = match b.get("permissions") {
+                    Some(p) => num(p) & !num(&l.roles[i]["permissions"]),
                     None => 0,
                 };
-                if fail_role_edit || (mine & (1 << 3) == 0 && change & !mine != 0) {
+                if fail_role_edit || !may_set(new) {
                     return Some(refusal(403, 50013));
                 }
                 merge(&mut l.roles[i], &b);
@@ -438,7 +466,16 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
         ("DELETE", ["channels", c]) => ok(&l.channels.remove(at(&l.channels, c)?)),
         ("PUT", ["channels", c, "permissions", t]) => {
             let i = at(&l.channels, c)?;
+            if !sees(&l.channels[i]) {
+                return Some(refusal(403, 50001));
+            }
             let ows = l.channels[i]["permission_overwrites"].as_array_mut()?;
+            let old = ows.iter().find(|o| o["id"] == *t).cloned();
+            let old = old.unwrap_or_default();
+            let new = |k: &str| num(&b[k]) & !num(&old[k]);
+            if !may_set(new("allow") | new("deny")) {
+                return Some(refusal(403, 50013));
+            }
             ows.retain(|o| o["id"] != *t);
             let mut o = b.clone();
             o["id"] = json!(t);
@@ -447,6 +484,9 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
         }
         ("DELETE", ["channels", c, "permissions", t]) => {
             let i = at(&l.channels, c)?;
+            if !sees(&l.channels[i]) {
+                return Some(refusal(403, 50001));
+            }
             let ows = l.channels[i]["permission_overwrites"].as_array_mut()?;
             ows.retain(|o| o["id"] != *t);
             (204, String::new())

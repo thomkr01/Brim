@@ -58,6 +58,17 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
+fn lock_row(snap: &Snapshot, since: chrono::DateTime<chrono::Utc>) -> Value {
+    let kind = snap.kind.as_ref();
+    let (channels, roles, join) = kind.map(LockKind::covers).unwrap_or_default();
+    // The rest of a refused unlock holds nobody out.
+    let join = join.filter(|_| !snap.is_left());
+    json!({"channels": channels, "roles": roles, "join": join.map(|j| format!("{j:?}")),
+           "channel": matches!(kind, Some(LockKind::Channel(_))), "since": since,
+           "hidden": matches!(kind, Some(LockKind::Blind)),
+           "invites_paused": snap.invites_paused})
+}
+
 async fn status(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     require(&st, &s, guild, Level::Viewer, false).await?;
     let rows: Vec<(sqlx::types::Json<Snapshot>, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
@@ -74,14 +85,7 @@ async fn status(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> 
     .await?;
     let locks: Vec<Value> = rows
         .iter()
-        .map(|(snap, at)| {
-            let kind = snap.0.kind.as_ref();
-            let (channels, roles, join) = kind.map(LockKind::covers).unwrap_or_default();
-            json!({"channels": channels, "roles": roles, "join": join.map(|j| format!("{j:?}")),
-                   "channel": matches!(kind, Some(LockKind::Channel(_))), "since": at,
-                   "hidden": matches!(kind, Some(LockKind::Blind)),
-                   "invites_paused": snap.0.invites_paused})
-        })
+        .map(|(snap, at)| lock_row(&snap.0, *at))
         .collect();
     Ok(Json(
         json!({"locks": locks, "unlock_at": unlock_at.map(|(t,)| t)}),
@@ -1159,6 +1163,19 @@ async fn delete_rule(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rest_of_an_unlock_shows_no_join_lock() {
+        let row = |tries| {
+            let snap = Snapshot {
+                kind: Some(LockKind::All),
+                tries,
+                ..Default::default()
+            };
+            lock_row(&snap, Default::default())["join"].clone()
+        };
+        assert_eq!((row(0), row(1)), (json!("Ban"), Value::Null));
+    }
 
     /// Runs only when DATABASE_URL points at a scratch Postgres. Bot actions are saved after the
     /// Discord rule exists, so saves running at the same time must all land, none refused with 409.

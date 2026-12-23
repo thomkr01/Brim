@@ -54,6 +54,19 @@ pub async fn clear_strikes(db: &PgPool, guild: u64, user: u64) -> Result<()> {
 }
 
 pub async fn save_lock(db: &PgPool, guild: u64, snap: &Snapshot) -> Result<()> {
+    save_lock_over(db, guild, snap, &[]).await
+}
+
+/// Saves a new lock and, in the same step, what it left of the refused unlocks it took over
+/// (`Snapshot::take_over`): nobody then puts back what the new lock holds. One of the lock's own
+/// kind is replaced by it.
+pub async fn save_lock_over(
+    db: &PgPool,
+    guild: u64,
+    snap: &Snapshot,
+    left: &[Snapshot],
+) -> Result<()> {
+    let mut tx = db.begin().await?;
     sqlx::query(
         "INSERT INTO lock_snapshots (guild_id, kind, snapshot, state) VALUES ($1,$2,$3,'locking')
          ON CONFLICT (guild_id, kind) DO UPDATE SET snapshot=$3, created_at=now(), state='locking'",
@@ -61,9 +74,23 @@ pub async fn save_lock(db: &PgPool, guild: u64, snap: &Snapshot) -> Result<()> {
     .bind(guild as i64)
     .bind(lock_key(snap))
     .bind(sqlx::types::Json(snap))
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    for l in left.iter().filter(|l| l.kind != snap.kind) {
+        let q = match l.is_empty() {
+            true => {
+                "DELETE FROM lock_snapshots WHERE guild_id=$1 AND kind=$2 AND $3::jsonb IS NOT NULL"
+            }
+            false => "UPDATE lock_snapshots SET snapshot=$3 WHERE guild_id=$1 AND kind=$2",
+        };
+        sqlx::query(q)
+            .bind(guild as i64)
+            .bind(lock_key(l))
+            .bind(sqlx::types::Json(l))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
 }
 
 fn lock_key(snap: &Snapshot) -> String {
@@ -116,6 +143,17 @@ pub async fn locks(db: &PgPool, guild: u64) -> Result<Vec<Snapshot>> {
             .bind(guild as i64)
             .fetch_all(db)
             .await?;
+    Ok(rows.into_iter().map(|(s,)| s.0).collect())
+}
+
+/// The guild's locks that were cut off before they were fully applied.
+pub async fn locking(db: &PgPool, guild: u64) -> Result<Vec<Snapshot>> {
+    let rows: Vec<(sqlx::types::Json<Snapshot>,)> = sqlx::query_as(
+        "SELECT snapshot FROM lock_snapshots WHERE guild_id=$1 AND state='locking' ORDER BY created_at",
+    )
+    .bind(guild as i64)
+    .fetch_all(db)
+    .await?;
     Ok(rows.into_iter().map(|(s,)| s.0).collect())
 }
 

@@ -1,7 +1,7 @@
 //! Panic mode (spec 4.2): runs the antinuke crate's plans when several accounts get quarantined at once.
 use anyhow::{Context, Result};
 use brim_antinuke::{panic_end_plan, panic_plan, PanicStep};
-use brim_automod::lockdown::{self as lockdown_bits, LockKind};
+use brim_automod::lockdown::{LockKind, DANGEROUS};
 use brim_core::{jobs, permits::Level, sections::PanicCfg};
 use brim_logging::emoji::{PANIC, QUARANTINED};
 use brim_logging::{
@@ -161,25 +161,6 @@ async fn put_role(
     crate::verify::given::mark_own(gid, channel.get());
     app.http.update_channel_permission(channel, &o).await?;
     Ok(())
-}
-
-/// The bits panic's server lock will take from each role it locks (`lockdown::locked_roles`), read
-/// before the lock. A role an earlier lock already stripped has nothing left to take. Never a bit
-/// the role lock takes too (Mention @everyone): a category allow would beat that lock.
-fn taken(
-    roles: &[twilight_model::guild::Role],
-    main: &[u64],
-    gid: u64,
-    voice: bool,
-) -> Vec<(u64, u64, bool)> {
-    let mask = (lockdown_bits::SILENCE | if voice { lockdown_bits::VOICE } else { 0 })
-        & !lockdown_bits::DANGEROUS;
-    let locked = lockdown_bits::locked_roles(gid, main);
-    roles
-        .iter()
-        .map(|r| (r.id.get(), r.permissions.bits() & mask, r.managed))
-        .filter(|(id, bits, _)| *bits != 0 && locked.contains(id))
-        .collect()
 }
 
 /// The bits to allow for `role` on a category so it can do there what the server lock took
@@ -810,13 +791,15 @@ pub(crate) const ROLE_LOCK: &str = "locked";
 /// `panic_end` payload key: panic's own server (writing) lock.
 pub(crate) const SERVER_LOCK: &str = "locked_server";
 
-/// The main roles (or @everyone) with the bits panic's server lock would take from them now, and
-/// whether the role is managed.
+/// The members' roles with the bits panic's server lock would take from them now, and whether the
+/// role is managed. Never a bit the role lock takes too (Mention @everyone): a category allow would
+/// beat that lock.
 async fn lock_targets(app: &App, gid: Id<GuildMarker>) -> Result<Vec<(u64, u64, bool)>> {
-    let cfg = app.cfg(gid.get()).await?;
-    let main: Vec<u64> = cfg.lockdown.main_roles.iter().map(|r| r.get()).collect();
-    let roles = app.http.roles(gid).await?.models().await?;
-    Ok(taken(&roles, &main, gid.get(), cfg.lockdown_prefs.voice))
+    let all = lockdown::would_take(app, gid, &LockKind::Server).await?;
+    let all = all
+        .into_iter()
+        .map(|(r, bits, m)| (r, bits & !DANGEROUS, m));
+    Ok(all.filter(|t| t.1 != 0).collect())
 }
 
 /// `panic_end` payload keys: a lock from before panic held this part when panic started, so
@@ -948,7 +931,7 @@ pub(crate) async fn catch_up_waits(app: &App, gid: Id<GuildMarker>) {
 
 /// Whether an active lock already holds `kind`'s part (so panic's own lock of it was refused).
 async fn covered(app: &App, gid: Id<GuildMarker>, kind: &LockKind) -> bool {
-    lockdown::active(app, gid)
+    lockdown::holding(app, gid)
         .await
         .is_ok_and(|a| a.iter().any(|k| k.overlaps(kind)))
 }
@@ -1302,26 +1285,8 @@ mod tests {
     }
 
     #[test]
-    fn the_lock_takes_writing_from_main_roles_and_a_category_gets_only_that_back() {
-        let role = |id: u64, bits: u64| -> twilight_model::guild::Role {
-            serde_json::from_value(json!({"id": id.to_string(), "name": "r", "color": 0, "colors": {"primary_color": 0},
-                "hoist": false, "managed": false, "mentionable": false, "permissions": bits.to_string(), "position": 0, "flags": 0}))
-            .unwrap()
-        };
-        let (send, view, react) = (1u64 << 11, 1u64 << 10, 1u64 << 6);
-        let roles = [
-            role(9, view | send | react | (1 << 17)),
-            role(5, view | send),
-            role(6, view),
-        ];
-        // No main roles: @everyone (the guild id) is the one locked.
-        assert_eq!(taken(&roles, &[], 9, false), [(9, send | react, false)]);
-        // Main roles set: those and @everyone, which the lock takes writing from too, so members
-        // who write through either keep it in an exempt category. One with nothing to lose is left.
-        assert_eq!(
-            taken(&roles, &[5, 6], 9, false),
-            [(9, send | react, false), (5, send, false)]
-        );
+    fn a_category_gets_only_what_the_lock_takes_back() {
+        let (send, react) = (1u64 << 11, 1u64 << 6);
         // Already allowed, denied on the role or denied to @everyone: never given.
         assert_eq!(give_back(send | react, (0, 0), 0), send | react);
         assert_eq!(give_back(send | react, (0, react), 0), send);

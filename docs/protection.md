@@ -35,10 +35,11 @@ The action "Log" is the test mode of the golden channel. Brim then logs who writ
 
 Lock one channel or the whole server. A lock takes writing from your main roles and from @everyone. You can set a timer. Unlock puts back exactly what the lock changed.
 
-- **Staff keep writing.** Roles with a staff permit write on during a lock of the server or of one channel, where they could write before it. The unlock takes back what the lock gave them.
+- **Staff keep writing.** Roles with a staff permit write on during a lock of the server or of one channel, where they could write before it, also when they wrote through the members' role. While the channels are hidden, they see what they saw before. The unlock takes back what the lock gave them.
 - **New members can verify.** The verification channel stays visible to @everyone, also while the other channels are hidden.
-- **What Brim cannot give back stays.** Discord lets Brim give only a permission that Brim has itself. When Brim has one only through @everyone, the lock leaves it, and the server log says which one ("Lock Incomplete"). Give Brim's role Administrator to lock everything.
-- **An unlock that Discord refuses is tried again.** Brim tries for about 15 minutes, then the log asks you to fix the rest by hand.
+- **What Brim cannot give back stays.** Discord lets Brim give only a permission that Brim's own role has. The lock leaves the others, and the server log says which ones ("Lock Incomplete"). Give Brim's role Administrator to lock everything.
+- **One refused role stops nothing.** Brim locks the rest, and the server log names each role and channel it could not lock. When Discord does not answer, Brim finishes the lock later.
+- **An unlock that Discord refuses is tried again.** Brim tries for about 15 minutes, then the log asks you to fix the rest by hand. New members are let in meanwhile, and you can start a new lock.
 
 ## Verification
 

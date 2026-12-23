@@ -12,6 +12,11 @@ fn every_d5_log_default_reads_as_the_code_builds_it() {
     check("server", lockdown::kept_log(1 << 11), true);
     check(
         "server",
+        lockdown::refused_log(&["<@&5>".into(), "<#6>".into()]),
+        true,
+    );
+    check(
+        "server",
         lockdown::startup_failed_log("verify_catch_up", 5),
         true,
     );

@@ -106,18 +106,6 @@ impl LockKind {
         };
         (rest.covers() != (false, false, None)).then_some(rest)
     }
-
-    /// Role permission bits this lock may strip, and so may give back.
-    fn mask(&self) -> u64 {
-        let (channels, roles, _) = self.covers();
-        // Only a Blind lock takes View Channel (see `plan`), so only it may give it back.
-        let view = if matches!(self, LockKind::Blind) {
-            VIEW_CHANNEL
-        } else {
-            0
-        };
-        (if channels { SILENCE | view } else { 0 }) | (if roles { DANGEROUS } else { 0 })
-    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -177,44 +165,38 @@ pub enum Op {
         role: u64,
         perms: u64,
     },
-    /// Deny Send Messages for `role` on `channel` (channel lock).
-    DenyChannelSend {
+    /// Writes the overwrite of `role` on `channel` as the lock has it
+    /// ([`Snapshot::locked_overwrite`]).
+    Overwrite {
         channel: u64,
         role: u64,
-    },
-    /// Deny View Channel and what a lock takes for `role` on `channel` (blind lock): the role's own
-    /// View allow there would keep the channel in sight.
-    HideChannel {
-        channel: u64,
-        role: u64,
-    },
-    /// Allow `allow` for `role` on `channel`: what a staff role had there of what the lock takes, or
-    /// for @everyone the sight of the verification channel in a blind lock.
-    Show {
-        channel: u64,
-        role: u64,
-        allow: u64,
     },
     CreateLockedChannel,
-    EnableJoinLock(JoinLock),
     PauseInvites,
 }
 
-/// What `plan` produced: ops to run now and the exact state to restore on unlock.
+/// A lock: what it changes ([`lock_ops`]) and the exact state to restore on unlock.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub kind: Option<LockKind>,
     /// (role, perms before the lock)
     pub role_perms: Vec<(u64, u64)>,
-    /// (role, bits) a staff role got for the time of the lock, because it had them only through
-    /// @everyone; the unlock takes them back.
+    /// (role, bits) what the lock takes from each role in `role_perms`.
+    #[serde(default)]
+    pub masks: Vec<(u64, u64)>,
+    /// (role, bits) a staff role got for the time of the lock, because staff had them only through
+    /// @everyone or a main role; the unlock takes them back.
     #[serde(default)]
     pub given: Vec<(u64, u64)>,
     /// (channel, role) of every overwrite the lock writes, those in `shown` too.
     pub channel_denies: Vec<(u64, u64)>,
-    /// (channel, role, bits) of the overwrites that let a role go on there ([`Op::Show`]).
+    /// (channel, role, bits) of the overwrites that let a role go on there: staff, Brim, or
+    /// @everyone in the verification channel.
     #[serde(default)]
     pub shown: Vec<(u64, u64, u64)>,
+    /// (channel, role, bits) what the lock denies in its other overwrites.
+    #[serde(default)]
+    pub denied: Vec<(u64, u64, u64)>,
     pub join_lock: bool,
     pub invites_paused: bool,
     /// (channel, role, allow, deny) of overwrites a channel lock changed; missing ones are deleted on unlock.
@@ -229,20 +211,42 @@ pub struct Snapshot {
     /// Invite and DM pauses already on before the lock paused invites; the unlock puts them back.
     #[serde(default)]
     pub prior_pauses: crate::discord_api::Pauses,
-    /// How often the unlock was tried and Discord refused a part of it.
+    /// How often the unlock was tried and Discord refused a part of it. Not 0: this is no lock any
+    /// more, but what is left to put back ([`Snapshot::is_left`]).
     #[serde(default)]
     pub tries: u8,
 }
 
+/// The bits that `all` holds for `role`.
+fn bits_of(all: &[(u64, u64)], role: u64) -> u64 {
+    all.iter().find(|r| r.0 == role).map_or(0, |r| r.1)
+}
+
+fn add_bits(all: &mut Vec<(u64, u64)>, role: u64, bits: u64) {
+    match all.iter_mut().find(|r| r.0 == role) {
+        Some(r) => r.1 |= bits,
+        None => all.push((role, bits)),
+    }
+}
+
+fn overwrite_bits(all: &[(u64, u64, u64)], at: (u64, u64)) -> Option<u64> {
+    all.iter().find(|o| (o.0, o.1) == at).map(|o| o.2)
+}
+
 impl Snapshot {
-    /// What the lock lets `role` go on doing in `channel` ([`Op::Show`]); None when it locks it.
-    pub fn shown_in(&self, channel: u64, role: u64) -> Option<u64> {
-        let mut all = self.shown.iter();
-        all.find(|s| (s.0, s.1) == (channel, role)).map(|s| s.2)
+    /// What an unlock could not put back. It locks nothing: joins are free, and a new lock of the
+    /// same part takes its saved values over ([`Snapshot::take_over`]).
+    pub fn is_left(&self) -> bool {
+        self.tries > 0
     }
 
-    /// The bits this lock takes from a role it covers, as [`plan`] does (union of both parts).
-    pub fn takes(&self) -> u64 {
+    /// What the lock lets `role` go on doing in `channel`; None when it locks it.
+    pub fn shown_in(&self, channel: u64, role: u64) -> Option<u64> {
+        overwrite_bits(&self.shown, (channel, role))
+    }
+
+    /// The bits a lock of this kind takes from the roles it covers (union of both parts).
+    fn takes(&self) -> u64 {
         let Some(kind) = &self.kind else { return 0 };
         let (channels, roles, _) = kind.covers();
         let silence = SILENCE
@@ -254,14 +258,163 @@ impl Snapshot {
             | if self.voice { VOICE } else { 0 };
         (if channels { silence } else { 0 }) | (if roles { DANGEROUS } else { 0 })
     }
+
+    /// What the lock takes from `role`. Locks saved before `masks` existed took all of their kind.
+    fn mask_of(&self, role: u64) -> u64 {
+        let mut masks = self.masks.iter();
+        match masks.find(|m| m.0 == role) {
+            Some(m) => m.1,
+            None if self.role_perms.iter().any(|r| r.0 == role) => self.takes(),
+            None => 0,
+        }
+    }
+
+    /// `role`'s permissions during the lock, from what it has without it.
+    pub fn locked_role(&self, role: u64, perms: u64) -> u64 {
+        perms & !self.mask_of(role) | bits_of(&self.given, role)
+    }
+
+    /// `role`'s permissions without the lock, from what it has now: only the bits the lock took
+    /// come back, so permissions changed meanwhile, or held by another active lock, are kept.
+    pub fn unlocked_role(&self, role: u64, now: u64) -> u64 {
+        let before = bits_of(&self.role_perms, role) & self.mask_of(role);
+        (now | before) & !bits_of(&self.given, role)
+    }
+
+    /// The (allow, deny) the lock writes for `role` on `channel`. Other bits of the overwrite from
+    /// before the lock stay.
+    pub fn locked_overwrite(&self, channel: u64, role: u64) -> (u64, u64) {
+        let at = (channel, role);
+        let mut prior = self.prior.iter().filter(|p| (p.0, p.1) == at);
+        let (allow, deny) = prior.next().map_or((0, 0), |p| (p.2, p.3));
+        if let Some(give) = self.shown_in(channel, role) {
+            return (allow | give, deny & !give);
+        }
+        // A lock saved before `denied` existed: a blind one hid what the role could see.
+        let hid = match self.kind {
+            Some(LockKind::Blind) => VIEW_CHANNEL & allow,
+            _ => 0,
+        };
+        let take = overwrite_bits(&self.denied, at).unwrap_or(SILENCE | hid);
+        (allow & !take, deny | take)
+    }
+
+    /// Takes over what `left`, the rest of a refused unlock, still has to put back of the roles
+    /// and overwrites this lock changes, so this lock's unlock does it. All of it when both have
+    /// the same kind: they share one place in the database.
+    pub fn take_over(&mut self, left: &mut Snapshot) {
+        let all = left.kind == self.kind;
+        let was = left.clone();
+        (left.role_perms, left.masks, left.given) = Default::default();
+        left.channel_denies.clear();
+        for &(role, before) in &was.role_perms {
+            let mask = was.mask_of(role);
+            let shared = if all { mask } else { mask & self.mask_of(role) };
+            if shared != 0 {
+                add_bits(&mut self.role_perms, role, before & shared);
+                add_bits(&mut self.masks, role, shared);
+            }
+            if before & mask & !shared != 0 {
+                left.role_perms.push((role, before));
+                left.masks.push((role, mask & !shared));
+            }
+        }
+        for &(role, bits) in &was.given {
+            let shared = if all {
+                bits
+            } else {
+                bits & bits_of(&self.given, role)
+            };
+            if shared != 0 {
+                add_bits(&mut self.given, role, shared);
+            }
+            if bits & !shared != 0 {
+                left.given.push((role, bits & !shared));
+            }
+        }
+        for &(channel, role) in &was.channel_denies {
+            let at = (channel, role);
+            if self.channel_denies.contains(&at) {
+                continue;
+            }
+            if !all {
+                left.channel_denies.push(at);
+                continue;
+            }
+            self.channel_denies.push(at);
+            let prior = was.prior.iter().filter(|p| (p.0, p.1) == at);
+            self.prior.extend(prior.copied());
+            let bits = |b| (channel, role, b);
+            self.shown.extend(was.shown_in(channel, role).map(bits));
+            self.denied
+                .extend(overwrite_bits(&was.denied, at).map(bits));
+        }
+    }
+
+    /// Nothing is left to put back.
+    pub fn is_empty(&self) -> bool {
+        self.role_perms.is_empty() && self.given.is_empty() && self.channel_denies.is_empty()
+    }
+}
+
+/// The permissions the active `locks` hold `role` to; None when none of them locks it.
+pub fn held_role(locks: &[Snapshot], role: u64) -> Option<u64> {
+    let on = || locks.iter().filter(|l| !l.is_left());
+    let saved = |l: &Snapshot| Some(l.role_perms.iter().find(|r| r.0 == role)?.1);
+    // Every lock that holds the role: the lowest saved value, then what each of them does to it.
+    let before = on().filter_map(saved).reduce(|a, b| a & b)?;
+    let taken = on().fold(before, |p, l| p & !l.mask_of(role));
+    Some(on().fold(taken, |p, l| p | bits_of(&l.given, role)))
+}
+
+/// The (allow, deny) the active `locks` hold an overwrite to; None when none of them locks it. One
+/// that lets staff go on is no lock on them.
+pub fn held_overwrite(locks: &[Snapshot], channel: u64, role: u64) -> Option<(u64, u64)> {
+    let mut on = locks.iter().filter(|l| {
+        !l.is_left()
+            && l.channel_denies.contains(&(channel, role))
+            && l.shown_in(channel, role).is_none()
+    });
+    on.next().map(|l| l.locked_overwrite(channel, role))
+}
+
+/// What the lock `s` still has to do on a server whose roles have `live` (role, permissions): right
+/// after it was planned, or again after it was cut off. Staff get what they keep first, then
+/// writing goes from the roles, and in a channel an allow comes before the denies.
+pub fn lock_ops(s: &Snapshot, live: &[(u64, u64)]) -> Vec<Op> {
+    let taken = s.role_perms.iter().filter(|r| bits_of(&s.given, r.0) == 0);
+    let mut ops: Vec<Op> = s
+        .given
+        .iter()
+        .chain(taken)
+        .filter_map(|&(role, _)| {
+            let now = live.iter().find(|r| r.0 == role)?.1;
+            let perms = s.locked_role(role, now);
+            (perms != now).then_some(Op::SetRolePerms { role, perms })
+        })
+        .collect();
+    if s.kind == Some(LockKind::Blind) && s.locked_channel.is_none() {
+        ops.push(Op::CreateLockedChannel);
+    }
+    let mut all = s.channel_denies.clone();
+    all.sort_by_key(|o| (o.0, s.shown_in(o.0, o.1).is_none()));
+    let write = |(channel, role)| Op::Overwrite { channel, role };
+    ops.extend(all.into_iter().map(write));
+    if s.invites_paused {
+        ops.push(Op::PauseInvites);
+    }
+    ops
 }
 
 #[derive(Default)]
 pub struct Plan {
-    pub ops: Vec<Op>,
     pub snapshot: Snapshot,
     /// What the lock leaves, because Brim could not give it back at the unlock ([`plan`]).
     pub kept: u64,
+    /// What Brim has itself during the lock: the lock takes and gives nothing else.
+    pub own: u64,
+    /// The staff roles whose server-wide permissions the lock may change.
+    pub staff: Vec<u64>,
 }
 
 /// The roles a lock takes writing from: the main roles and @everyone, whose role id is the guild
@@ -284,166 +437,191 @@ pub struct Who<'a> {
 
 const ADMIN: u64 = 1 << 3;
 
-/// `voice` makes a channel lock take voice perms too. For a lock of one channel, the perms of
-/// @everyone in `roles` are those it has in that channel. Discord lets Brim give back only what
-/// Brim has, so a role Brim wears, as @everyone is, keeps what Brim has through no other role.
+/// What Brim has itself while a lock of `kind` is on, so what Discord lets it give back. What it has
+/// through a role the lock strips (as @everyone is) does not count.
+pub fn own(kind: &LockKind, guild_id: u64, who: Who, roles: &[RoleInfo]) -> u64 {
+    let (channels, role_lock, _) = kind.covers();
+    let top = top_of(who, roles);
+    let stripped = |r: &RoleInfo| {
+        (channels && (r.id == guild_id || who.main.contains(&r.id))) || (role_lock && under(r, top))
+    };
+    let own = roles
+        .iter()
+        .filter(|r| (r.id == guild_id || who.brim.contains(&r.id)) && !stripped(r))
+        .fold(0, |a, r| a | r.perms);
+    if own & ADMIN != 0 {
+        u64::MAX
+    } else {
+        own
+    }
+}
+
+/// The place of Brim's highest role.
+fn top_of(who: Who, roles: &[RoleInfo]) -> i32 {
+    let worn = roles.iter().filter(|r| who.brim.contains(&r.id));
+    worn.map(|r| r.position).max().unwrap_or(0)
+}
+
+/// Bot-managed roles and anything at/above the bot are left alone by a role lock.
+fn under(r: &RoleInfo, top: i32) -> bool {
+    r.position < top && !r.managed
+}
+
+/// `voice` makes a channel lock take voice perms too. Discord lets Brim give back only what Brim
+/// has itself ([`own`]), so every role keeps the rest. A lock of one channel is only begun here:
+/// [`lock_channel`] fills it.
 pub fn plan(kind: &LockKind, guild_id: u64, who: Who, roles: &[RoleInfo], voice: bool) -> Plan {
-    let main_roles = who.main;
+    let main = locked_roles(guild_id, who.main);
+    let (channels, role_lock, join) = kind.covers();
+    let top = top_of(who, roles);
     let mut p = Plan {
         snapshot: Snapshot {
             kind: Some(kind.clone()),
+            voice: channels && voice,
+            join_lock: join.is_some(),
+            invites_paused: join == Some(JoinLock::Kick),
             ..Default::default()
         },
+        own: own(kind, guild_id, who, roles),
         ..Default::default()
     };
-    let main = locked_roles(guild_id, main_roles);
-    let (channels, role_lock, join) = kind.covers();
-    let worn = |r: &&RoleInfo| who.brim.contains(&r.id);
-    let bot_position = roles.iter().filter(worn).map(|r| r.position).max();
-    let bot_position = bot_position.unwrap_or(0);
-    // Bot-managed roles and anything at/above the bot are left alone by a role lock.
-    let role_locked = |r: &RoleInfo| role_lock && r.position < bot_position && !r.managed;
-    let own = roles
-        .iter()
-        .filter(worn)
-        .filter(|r| !role_locked(r) && !(channels && main.contains(&r.id)))
-        .fold(0, |a, r| a | r.perms);
-    let own = if own & ADMIN != 0 { u64::MAX } else { own };
-    let strip = |p: &mut Plan, r: &RoleInfo, mut mask: u64| {
-        if r.id == guild_id || worn(&r) {
-            p.kept |= r.perms & mask & !own;
-            mask &= own;
-        }
-        let perms = r.perms & !mask;
-        if perms != r.perms && !p.snapshot.role_perms.iter().any(|(id, _)| *id == r.id) {
-            p.snapshot.role_perms.push((r.id, r.perms));
-            p.ops.push(Op::SetRolePerms { role: r.id, perms });
-        }
-    };
     let blind = matches!(kind, LockKind::Blind);
-    let mask = SILENCE | if blind { VIEW_CHANNEL } else { 0 } | if voice { VOICE } else { 0 };
-    if channels {
-        p.snapshot.voice = voice;
-        roles
-            .iter()
-            .filter(|r| main.contains(&r.id))
-            .for_each(|r| strip(&mut p, r, mask));
-        if blind {
-            p.ops.push(Op::CreateLockedChannel);
+    let silence = SILENCE | if blind { VIEW_CHANNEL } else { 0 } | if voice { VOICE } else { 0 };
+    let mut taken = 0;
+    for r in roles {
+        let member = channels && main.contains(&r.id);
+        let mask = if member { silence } else { 0 }
+            | if role_lock && under(r, top) {
+                DANGEROUS
+            } else {
+                0
+            };
+        p.kept |= r.perms & mask & !p.own;
+        if r.perms & mask & p.own != 0 {
+            p.snapshot.role_perms.push((r.id, r.perms));
+            p.snapshot.masks.push((r.id, mask & p.own));
+        }
+        // Staff wear the main role too. Its View is not for a server-wide give: `hide_allowed`.
+        let view = if r.id == guild_id { VIEW_CHANNEL } else { 0 };
+        if member {
+            taken |= r.perms & silence & p.own & (WRITE | view);
         }
     }
-    if let LockKind::Channel(c) = kind {
-        let writes = |r: &RoleInfo| r.id == guild_id && r.perms & SILENCE != 0;
-        for &role in &main {
-            // A deny for @everyone reaches staff and bots too, so none where it takes nothing.
-            if role == guild_id && !main_roles.is_empty() && !roles.iter().any(writes) {
-                continue;
-            }
-            p.snapshot.channel_denies.push((*c, role));
-            p.ops.push(Op::DenyChannelSend { channel: *c, role });
-        }
-    }
-    roles
-        .iter()
-        .filter(|r| role_locked(r))
-        .for_each(|r| strip(&mut p, r, DANGEROUS));
-    if channels {
-        // What a staff role had only through @everyone. First, so staff never lose it between two
-        // calls, and in the one call for the role that also takes its dangerous permissions.
-        let everyone = roles.iter().find(|r| r.id == guild_id);
-        let taken = everyone.map_or(0, |e| e.perms) & mask & own & (WRITE | VIEW_CHANNEL);
-        for r in roles.iter().filter(|r| {
-            who.staff.contains(&r.id) && !main.contains(&r.id) && r.position < bot_position
-        }) {
-            let give = taken & !r.perms;
-            if give == 0 || r.perms & ADMIN != 0 {
-                continue;
-            }
-            let at = |o: &Op| matches!(o, Op::SetRolePerms { role, .. } if *role == r.id);
-            let perms = match p.ops.iter().position(at).map(|i| p.ops.remove(i)) {
-                Some(Op::SetRolePerms { perms, .. }) => perms,
-                _ => r.perms,
-            } | give;
-            p.snapshot.given.push((r.id, give));
-            p.ops.insert(0, Op::SetRolePerms { role: r.id, perms });
-        }
-    }
-    if let Some(j) = join {
-        p.snapshot.join_lock = true;
-        p.ops.push(Op::EnableJoinLock(j));
-        if j == JoinLock::Kick {
-            p.snapshot.invites_paused = true;
-            p.ops.push(Op::PauseInvites);
+    for r in roles.iter().filter(|r| {
+        who.staff.contains(&r.id)
+            && !main.contains(&r.id)
+            && r.position < top
+            && r.perms & ADMIN == 0
+    }) {
+        p.staff.push(r.id);
+        if taken & !r.perms != 0 {
+            p.snapshot.given.push((r.id, taken & !r.perms));
         }
     }
     p
 }
 
-/// The role overwrites of the channels a lock changes, and who keeps working in them.
+/// The channels a lock changes, and who keeps working in them. Permissions as before the lock.
 #[derive(Clone, Copy)]
 pub struct There<'a> {
-    /// (role, permissions together with those of @everyone) of the staff roles without
-    /// Administrator, as before the lock.
+    pub guild: u64,
+    pub main: &'a [u64],
+    /// Server-wide permissions of @everyone, and of the main roles together.
+    pub everyone: u64,
+    pub members: u64,
+    /// (role, permissions) of the staff roles without Administrator.
     pub staff: &'a [(u64, u64)],
-    /// (channel, role, allow, deny).
+    /// The roles Brim wears, its own first; empty with Administrator.
+    pub brim: &'a [u64],
+    pub channels: &'a [u64],
+    /// The role overwrites there: (channel, role, allow, deny).
     pub overwrites: &'a [(u64, u64, u64, u64)],
     /// (channel, role) other active locks hold: left as they are.
     pub held: &'a [(u64, u64)],
 }
 
 impl There<'_> {
-    fn own(&self, channel: u64, role: u64) -> Option<(u64, u64, u64, u64)> {
+    /// The (allow, deny) of `role`'s own overwrite.
+    fn bits(&self, channel: u64, role: u64) -> (u64, u64) {
         let mut all = self.overwrites.iter();
-        all.find(|o| (o.0, o.1) == (channel, role)).copied()
+        let own = all.find(|o| (o.0, o.1) == (channel, role));
+        own.map_or((0, 0), |o| (o.2, o.3))
     }
 
-    /// Adds `op`'s overwrite to the plan before the others, saved as it is now.
+    /// What a member with `roles`, whose server-wide permissions are `base`, may do in `channel`.
+    fn may(&self, channel: u64, base: u64, roles: impl Iterator<Item = u64>) -> u64 {
+        let (allow, deny) = self.bits(channel, self.guild);
+        let all = roles
+            .filter(|&r| r != self.guild)
+            .map(|r| self.bits(channel, r))
+            .fold((0, 0), |a, b| (a.0 | b.0, a.1 | b.1));
+        ((base & !deny) | allow) & !all.1 | all.0
+    }
+
+    /// What staff with `role` may do in `channel`: they wear the main roles too.
+    fn staff_may(&self, channel: u64, (role, perms): (u64, u64)) -> u64 {
+        let roles = self.main.iter().copied().chain([role]);
+        self.may(channel, self.everyone | self.members | perms, roles)
+    }
+
+    fn taken(&self, p: &Plan, at: (u64, u64)) -> bool {
+        p.snapshot.channel_denies.contains(&at) || self.held.contains(&at)
+    }
+
+    /// Adds an overwrite to the plan, saved as it is now.
+    fn write(&self, p: &mut Plan, at: (u64, u64)) {
+        p.snapshot.channel_denies.push(at);
+        let own = self.overwrites.iter().find(|o| (o.0, o.1) == at);
+        p.snapshot.prior.extend(own.copied());
+    }
+
     fn show(&self, p: &mut Plan, channel: u64, role: u64, allow: u64) {
-        p.snapshot.channel_denies.push((channel, role));
+        self.write(p, (channel, role));
         p.snapshot.shown.push((channel, role, allow));
-        p.snapshot.prior.extend(self.own(channel, role));
-        p.ops.insert(
-            0,
-            Op::Show {
-                channel,
-                role,
-                allow,
-            },
-        );
+    }
+
+    /// Denies `role` `bits` in `channel`, but not what Brim could not give back.
+    pub fn deny(&self, p: &mut Plan, channel: u64, role: u64, bits: u64) {
+        self.write(p, (channel, role));
+        p.snapshot.denied.push((channel, role, bits & p.own));
     }
 }
 
-/// Lets the staff roles go on in a channel the plan locks (`hidden`: and hides). A role deny there
-/// beats a role's server-wide permissions, so a staff member with a main role, or one who writes
-/// through @everyone, would be locked too. Their role is allowed what it had there, unless its own
-/// overwrite keeps it out or already allows it.
-pub fn show_staff(
-    p: &mut Plan,
-    guild_id: u64,
-    main_roles: &[u64],
-    channel: u64,
-    hidden: bool,
-    there: There,
-) {
-    let main = locked_roles(guild_id, main_roles);
-    let bits = |role| there.own(channel, role).map_or((0, 0), |o| (o.2, o.3));
-    let (all, none) = bits(guild_id);
-    for &(s, perms) in there.staff {
-        let at = (channel, s);
-        if main.contains(&s) || p.snapshot.channel_denies.contains(&at) || there.held.contains(&at)
-        {
+/// Locks one channel for the main roles and @everyone; staff go on ([`show_staff`]).
+pub fn lock_channel(p: &mut Plan, channel: u64, there: There) {
+    let (allow, deny) = there.bits(channel, there.guild);
+    let everyone_writes = ((there.everyone & !deny) | allow) & SILENCE != 0;
+    let members = there.everyone | there.members;
+    let could = there.may(channel, members, there.main.iter().copied());
+    p.kept |= could & SILENCE & !p.own;
+    for role in locked_roles(there.guild, there.main) {
+        // A deny for @everyone reaches staff and bots too, so none where it takes nothing.
+        if role == there.guild && !there.main.is_empty() && !everyone_writes {
             continue;
         }
-        let (a, d) = bits(s);
-        let had = ((perms & !none) | all) & !d | a;
-        let give = match hidden {
-            true if d & VIEW_CHANNEL == 0 => VIEW_CHANNEL | (had & SILENCE),
-            false if had & WRITE != 0 => had & (WRITE | VIEW_CHANNEL),
-            _ => continue,
-        };
-        if a & give != give {
-            there.show(p, channel, s, give);
-        }
+        there.deny(p, channel, role, SILENCE);
+    }
+    for &s in there.staff {
+        show_staff(p, channel, s, false, there);
+    }
+}
+
+/// Lets a staff role go on in a channel the plan locks (`hidden`: and hides). A role deny there
+/// beats a role's server-wide permissions, so staff would be locked too. The role is allowed what
+/// staff had there ([`There::staff_may`]), unless its own overwrite keeps it out.
+fn show_staff(p: &mut Plan, channel: u64, s: (u64, u64), hidden: bool, there: There) {
+    if there.main.contains(&s.0) || there.taken(p, (channel, s.0)) {
+        return;
+    }
+    let (allow, deny) = there.bits(channel, s.0);
+    let had = there.staff_may(channel, s) & p.own;
+    let give = match hidden {
+        true if had & !deny & VIEW_CHANNEL == 0 => return,
+        true => had & (VIEW_CHANNEL | SILENCE),
+        false => had & WRITE,
+    };
+    if allow & give != give {
+        there.show(p, channel, s.0, give);
     }
 }
 
@@ -452,39 +630,71 @@ pub fn show_staff(
 /// set gives every open channel such an allow). Each is saved in the snapshot as it is, so the
 /// unlock puts it back exactly. With main roles @everyone keeps the verification channel (`door`),
 /// by an allow of its own when it has none: a new member who cannot see it would run out of time
-/// and be removed.
-pub fn hide_allowed(
-    p: &mut Plan,
-    guild_id: u64,
-    main_roles: &[u64],
-    door: Option<u64>,
-    there: There,
-) {
-    let main = locked_roles(guild_id, main_roles);
-    let door = door.filter(|_| !main_roles.is_empty());
-    let saw = |&(r, before): &(u64, u64)| r == guild_id && before & VIEW_CHANNEL != 0;
-    if let Some(d) = door.filter(|_| p.snapshot.role_perms.iter().any(saw)) {
-        let at = (d, guild_id);
-        let shown = there
-            .own(d, guild_id)
-            .is_some_and(|o| (o.2 | o.3) & VIEW_CHANNEL != 0);
-        if !shown && !p.snapshot.channel_denies.contains(&at) && !there.held.contains(&at) {
-            there.show(p, d, guild_id, VIEW_CHANNEL);
+/// and be removed. Staff go on seeing what they saw.
+pub fn hide_allowed(p: &mut Plan, door: Option<u64>, there: There) {
+    let guild = there.guild;
+    let main = locked_roles(guild, there.main);
+    let door = door.filter(|_| !there.main.is_empty());
+    if p.own & VIEW_CHANNEL == 0 {
+        let sees = |o: &(u64, u64, u64, u64)| main.contains(&o.1) && o.2 & VIEW_CHANNEL != 0;
+        if there.overwrites.iter().any(sees) {
+            p.kept |= VIEW_CHANNEL;
+        }
+        return;
+    }
+    if let Some(d) = door.filter(|_| there.everyone & VIEW_CHANNEL != 0) {
+        let (allow, deny) = there.bits(d, guild);
+        if (allow | deny) & VIEW_CHANNEL == 0 && !there.taken(p, (d, guild)) {
+            there.show(p, d, guild, VIEW_CHANNEL);
         }
     }
-    for &(channel, role, allow, deny) in there.overwrites {
+    for &(channel, role, allow, _) in there.overwrites {
         if !main.contains(&role)
             || allow & VIEW_CHANNEL == 0
-            || p.snapshot.channel_denies.contains(&(channel, role))
-            || there.held.contains(&(channel, role))
-            || (role == guild_id && Some(channel) == door)
+            || there.taken(p, (channel, role))
+            || (role == guild && Some(channel) == door)
         {
             continue;
         }
-        p.snapshot.channel_denies.push((channel, role));
-        p.snapshot.prior.push((channel, role, allow, deny));
-        p.ops.push(Op::HideChannel { channel, role });
-        show_staff(p, guild_id, main_roles, channel, true, there);
+        // Brim without Administrator needs an allow of its own there: Discord lets nobody change
+        // a channel they cannot see, so it could not open it again.
+        let of = |r: &u64| there.bits(channel, *r);
+        let sees = there.brim.iter().any(|r| of(r).0 & VIEW_CHANNEL != 0);
+        if (role == guild || there.brim.contains(&role)) && !sees {
+            let mut mine = there.brim.iter().filter(|r| !main.contains(r));
+            if let Some(&r) = mine.next().filter(|r| !there.taken(p, (channel, **r))) {
+                there.show(p, channel, r, VIEW_CHANNEL);
+            }
+        }
+        there.deny(p, channel, role, SILENCE | VIEW_CHANNEL);
+        for &s in there.staff {
+            show_staff(p, channel, s, true, there);
+        }
+    }
+    // Staff who see channels only by the server-wide View of a main role (that of @everyone is in
+    // `given` already, unless Brim may not change the staff role).
+    if (there.members | there.everyone) & VIEW_CHANNEL == 0 {
+        return;
+    }
+    for &(s, perms) in there.staff.iter().filter(|s| s.1 & VIEW_CHANNEL == 0) {
+        if main.contains(&s) || bits_of(&p.snapshot.given, s) & VIEW_CHANNEL != 0 {
+            continue;
+        }
+        let saw = |c: u64| there.staff_may(c, (s, perms)) & VIEW_CHANNEL != 0;
+        let alone = |c: u64, more: u64| {
+            let base = there.everyone | perms | more;
+            there.may(c, base, [s].into_iter()) & VIEW_CHANNEL != 0
+        };
+        // One change of the role does it for every channel, unless that opens one they did not see.
+        let mut all = there.channels.iter();
+        let opens = all.any(|&c| alone(c, VIEW_CHANNEL) && !saw(c) && !alone(c, 0));
+        if p.staff.contains(&s) && !opens {
+            add_bits(&mut p.snapshot.given, s, VIEW_CHANNEL);
+            continue;
+        }
+        for &c in there.channels.iter().filter(|&&c| saw(c)) {
+            show_staff(p, c, (s, perms), true, there);
+        }
     }
 }
 
@@ -944,21 +1154,17 @@ fn perm_names(bits: u64) -> String {
         .join(", ")
 }
 
-/// Ops that put every saved perm back exactly; join lock / invites are lifted by the caller via the flags.
-/// Gives back only the bits this lock took, so permissions changed meanwhile, or held by another
-/// active lock, are kept. `current` is (role, perms) now.
+/// Ops that put every saved perm back exactly ([`Snapshot::unlocked_role`]); join lock / invites are
+/// lifted by the caller via the flags. `current` is (role, perms) now.
 pub fn unlock_ops(s: &Snapshot, current: &[(u64, u64)]) -> Vec<Op> {
-    let mask = s.kind.as_ref().map_or(0, LockKind::mask) | if s.voice { VOICE } else { 0 };
-    let only_given = s.given.iter().map(|&(role, _)| (role, 0));
+    let only_given = s.given.iter();
     let only_given = only_given.filter(|g| !s.role_perms.iter().any(|r| r.0 == g.0));
-    let given = |role| s.given.iter().find(|g| g.0 == role).map_or(0, |g| g.1);
     s.role_perms
         .iter()
-        .copied()
         .chain(only_given)
-        .filter_map(|(role, before)| {
+        .filter_map(|&(role, _)| {
             let now = current.iter().find(|(r, _)| *r == role)?.1;
-            let perms = (now | (before & mask)) & !given(role);
+            let perms = s.unlocked_role(role, now);
             (perms != now).then_some(Op::SetRolePerms { role, perms })
         })
         .collect()
@@ -1070,7 +1276,39 @@ mod tests {
     fn plan(k: &LockKind, g: u64, main: &[u64], r: &[RoleInfo], pos: i32, voice: bool) -> Plan {
         let roles = [r, &[brim(pos)]].concat();
         let (staff, brim) = (&[][..], &[999][..]);
-        super::plan(k, g, Who { main, staff, brim }, &roles, voice)
+        let mut p = super::plan(k, g, Who { main, staff, brim }, &roles, voice);
+        if let LockKind::Channel(c) = *k {
+            lock_channel(&mut p, c, there(main, &roles, &[], &[]));
+        }
+        p
+    }
+    /// The channels as a lock sees them, with these staff roles and overwrites.
+    fn there<'a>(
+        main: &'a [u64],
+        roles: &[RoleInfo],
+        staff: &'a [(u64, u64)],
+        overwrites: &'a [(u64, u64, u64, u64)],
+    ) -> There<'a> {
+        let of = |f: &dyn Fn(u64) -> bool| {
+            let all = roles.iter().filter(|r| f(r.id));
+            all.fold(0, |a, r| a | r.perms)
+        };
+        There {
+            guild: G,
+            main,
+            everyone: of(&|r| r == G),
+            members: of(&|r| main.contains(&r)),
+            staff,
+            brim: &[],
+            channels: &[],
+            overwrites,
+            held: &[],
+        }
+    }
+    /// What the lock changes on a server with these roles.
+    fn ops(p: &Plan, roles: &[RoleInfo]) -> Vec<Op> {
+        let live: Vec<_> = roles.iter().map(|r| (r.id, r.perms)).collect();
+        lock_ops(&p.snapshot, &live)
     }
     fn role(id: u64, perms: u64, position: i32) -> RoleInfo {
         RoleInfo {
@@ -1104,7 +1342,7 @@ mod tests {
         r[0].perms = 0;
         let p = plan(&LockKind::Server, G, &[10], &r, 5, false);
         assert_eq!(
-            p.ops,
+            ops(&p, &r),
             vec![Op::SetRolePerms {
                 role: 10,
                 perms: VIEW_CHANNEL
@@ -1128,9 +1366,8 @@ mod tests {
         // than denying only Send Messages: do not trim this list.
         let bits = [11, 38, 35, 36, 6, 49, 50, 17, 48];
         assert_eq!(SILENCE, bits.iter().map(|b| 1u64 << b).sum::<u64>());
-        let deny = |role| Op::DenyChannelSend { channel: 7, role };
         let p = plan(&LockKind::Channel(7), G, &[10], &roles(), 5, false);
-        assert_eq!(p.ops, [deny(10), deny(G)]);
+        assert_eq!(p.snapshot.denied, [(7, 10, SILENCE), (7, G, SILENCE)]);
     }
 
     #[test]
@@ -1139,7 +1376,7 @@ mod tests {
         let r = [role(10, all, 1)];
         let p = plan(&LockKind::Server, G, &[10], &r, 5, false);
         assert_eq!(
-            p.ops,
+            ops(&p, &r),
             vec![Op::SetRolePerms {
                 role: 10,
                 perms: VOICE | VIEW_CHANNEL | 1
@@ -1147,7 +1384,7 @@ mod tests {
         );
         let p = plan(&LockKind::Server, G, &[10], &r, 5, true);
         assert_eq!(
-            p.ops,
+            ops(&p, &r),
             vec![Op::SetRolePerms {
                 role: 10,
                 perms: VIEW_CHANNEL | 1
@@ -1202,7 +1439,7 @@ mod tests {
     fn no_main_roles_falls_back_to_everyone_and_blind_hides_channels() {
         let p = plan(&LockKind::Blind, G, &[], &roles(), 5, false);
         assert_eq!(
-            p.ops,
+            ops(&p, &roles()),
             vec![
                 Op::SetRolePerms { role: G, perms: 0 },
                 Op::CreateLockedChannel
@@ -1214,7 +1451,7 @@ mod tests {
     fn role_lock_skips_roles_at_or_above_bot() {
         let p = plan(&LockKind::Role, G, &[], &roles(), 5, false);
         assert_eq!(
-            p.ops,
+            ops(&p, &roles()),
             vec![Op::SetRolePerms {
                 role: 11,
                 perms: VIEW_CHANNEL
@@ -1236,11 +1473,11 @@ mod tests {
             | (1 << 49)
             | (1 << 50);
         for kind in [LockKind::Server, LockKind::Blind, LockKind::All] {
-            let p = plan(&kind, G, &[10], &[role(10, member, 1)], 5, true);
+            let was = [role(10, member, 1)];
+            let p = plan(&kind, G, &[10], &was, 5, true);
             // The lock must really take all four, so their return is tested.
             let taken = |r: &[(u64, u64)]| r.iter().find(|x| x.0 == 10).map_or(member, |x| x.1);
-            let locked: Vec<(u64, u64)> = p
-                .ops
+            let locked: Vec<(u64, u64)> = ops(&p, &was)
                 .iter()
                 .filter_map(|o| match o {
                     Op::SetRolePerms { role, perms } => Some((*role, *perms)),
@@ -1275,18 +1512,20 @@ mod tests {
                 .count(),
             1
         );
-        assert!(p.ops.contains(&Op::EnableJoinLock(JoinLock::Ban)));
+        assert!(p.snapshot.join_lock && !p.snapshot.invites_paused);
+        // A main role with something of both parts loses both.
+        let r = [role(10, SEND_MESSAGES | (1 << 2) | 1, 1)];
+        let p = plan(&LockKind::All, G, &[10], &r, 5, false);
+        assert_eq!(ops(&p, &r), [Op::SetRolePerms { role: 10, perms: 1 }]);
     }
 
     #[test]
     fn kick_join_lock_pauses_invites_and_channel_lock_denies_main() {
         let p = plan(&LockKind::Join(JoinLock::Kick), G, &[], &[], 5, false);
-        assert_eq!(
-            p.ops,
-            vec![Op::EnableJoinLock(JoinLock::Kick), Op::PauseInvites]
-        );
+        assert!(p.snapshot.join_lock);
+        assert_eq!(ops(&p, &[]), [Op::PauseInvites]);
         let p = plan(&LockKind::Channel(77), G, &[10, 11], &[], 5, false);
-        assert_eq!(p.ops.len(), 2);
+        assert_eq!(ops(&p, &[]).len(), 2);
     }
 
     #[test]
@@ -1482,38 +1721,29 @@ mod tests {
         // A blind lock hides what @everyone sees by a channel's own allow.
         let mut p = plan(&LockKind::Blind, G, &[10], &roles(), 5, false);
         let open = [(7, G, VIEW_CHANNEL, 0), (8, G, VIEW_CHANNEL, 0)];
-        let there = There {
-            staff: &[],
-            overwrites: &open,
-            held: &[],
-        };
-        hide_allowed(&mut p, G, &[10], Some(8), there);
+        let all = roles();
+        let there = |overwrites| there(&[10], &all, &[], overwrites);
+        hide_allowed(&mut p, Some(8), there(&open));
         assert_eq!(p.snapshot.channel_denies, [(7, G)]);
         // The verification channel has no allow of its own: it gets one for the lock.
         let shown = |overwrites: &[_], held: &[_]| {
             let mut p = plan(&LockKind::Blind, G, &[10], &roles(), 5, false);
             hide_allowed(
                 &mut p,
-                G,
-                &[10],
                 Some(8),
                 There {
-                    overwrites,
                     held,
-                    ..there
+                    overwrites,
+                    ..there(&[])
                 },
             );
             (
-                p.ops[0].clone(),
+                p.snapshot.shown,
                 p.snapshot.channel_denies,
                 p.snapshot.prior,
             )
         };
-        let door = Op::Show {
-            channel: 8,
-            role: G,
-            allow: VIEW_CHANNEL,
-        };
+        let door = vec![(8, G, VIEW_CHANNEL)];
         assert_eq!(shown(&[], &[]), (door.clone(), vec![(8, G)], vec![]));
         let own = (8, G, 0, SEND_MESSAGES);
         assert_eq!(shown(&[own], &[]), (door, vec![(8, G)], vec![own]));
@@ -1540,21 +1770,23 @@ mod tests {
                 brim: &[20, 21, 10],
             };
             let kind = LockKind::All;
-            super::plan(&kind, G, who, &r, false)
+            let p = super::plan(&kind, G, who, &r, false);
+            let ops = ops(&p, &r);
+            (p, ops)
         };
-        let p = of(SEND_MESSAGES, 0);
+        let (p, ops) = of(SEND_MESSAGES, 0);
         assert_eq!(p.kept, REACTIONS | (1 << 13));
         assert_eq!(p.snapshot.role_perms.len(), 2, "{:?}", p.snapshot);
         for (role, _) in &p.snapshot.role_perms {
-            let perms = p.ops.iter().find_map(|o| match o {
+            let perms = ops.iter().find_map(|o| match o {
                 Op::SetRolePerms { role: r, perms } if r == role => Some(*perms),
                 _ => None,
             });
             assert_eq!(perms.unwrap() & all, VIEW_CHANNEL | REACTIONS, "{role}");
         }
         // The rest from a role of Brim's that the same lock strips does not count.
-        assert_eq!(of(SEND_MESSAGES | REACTIONS, 1 << 13).kept, 1 << 13);
-        assert_eq!(of(ADMIN, 0).kept, 0);
+        assert_eq!(of(SEND_MESSAGES | REACTIONS, 1 << 13).0.kept, 1 << 13);
+        assert_eq!(of(ADMIN, 0).0.kept, 0);
     }
 
     /// Staff who write only through @everyone keep writing, in one call with what a role lock takes
@@ -1593,7 +1825,7 @@ mod tests {
                 }
                 touched
             };
-            let order = run(&mut now, &p.ops);
+            let order = run(&mut now, &ops(&p, &r));
             let at = |x| order.iter().position(|r| *r == x);
             assert!(at(30) < at(G), "{kind:?}: staff first");
             assert_eq!(now[2].1, want, "{kind:?}");
@@ -1608,25 +1840,28 @@ mod tests {
         let lock = |overwrites: &[_], held: &[_]| {
             let mut p = super::plan(&LockKind::Channel(7), G, who, &r, false);
             let there = There {
-                staff: &[(30, r[0].perms)],
-                overwrites,
                 held,
+                ..there(&[10], &r, &[(30, 1 << 2)], overwrites)
             };
-            show_staff(&mut p, G, &[10], 7, false, there);
-            (p.ops[0].clone(), p.snapshot.prior)
+            lock_channel(&mut p, 7, there);
+            let first = ops(&p, &r).remove(0);
+            let shown = p.snapshot.shown_in(7, 30);
+            let staff = Op::Overwrite {
+                channel: 7,
+                role: 30,
+            };
+            assert_eq!(first == staff, shown.is_some(), "staff first");
+            (shown, p.snapshot.prior)
         };
-        let show = Op::Show {
-            channel: 7,
-            role: 30,
-            allow: both,
-        };
-        assert_eq!(lock(&[], &[]), (show.clone(), vec![]));
+        // Only what the lock takes there: they see the channel as before.
+        assert_eq!(lock(&[], &[]), (Some(SEND_MESSAGES), vec![]));
         let own = (7, 30, REACTIONS, 0);
         assert_eq!(lock(&[own], &[]).1, [own]);
-        assert_ne!(lock(&[(7, 30, 0, SEND_MESSAGES)], &[]).0, show);
-        assert_ne!(lock(&[], &[(7, 30)]).0, show);
-        // A read-only channel stays so for staff.
-        assert_ne!(lock(&[(7, G, 0, SEND_MESSAGES)], &[]).0, show);
+        assert_eq!(lock(&[(7, 30, 0, SEND_MESSAGES)], &[]).0, None);
+        assert_eq!(lock(&[], &[(7, 30)]).0, None);
+        // A read-only channel stays so for staff, by @everyone or by the main role they wear.
+        assert_eq!(lock(&[(7, G, 0, SEND_MESSAGES)], &[]).0, None);
+        assert_eq!(lock(&[(7, 10, 0, SEND_MESSAGES)], &[]).0, None);
     }
 
     #[test]
@@ -1639,12 +1874,12 @@ mod tests {
             voice: false,
         };
         let p = plan(&prefs.kind(), G, &[10], &roles(), 5, false);
-        assert!(p.ops.contains(&Op::SetRolePerms {
+        let ops = ops(&p, &roles());
+        assert!(ops.contains(&Op::SetRolePerms {
             role: 10,
             perms: VIEW_CHANNEL
         }));
-        assert!(p
-            .ops
+        assert!(ops
             .iter()
             .any(|o| matches!(o, Op::SetRolePerms { role: 11, .. })));
         assert!(!p.snapshot.join_lock);
@@ -1858,6 +2093,91 @@ mod tests {
         assert!(seen.fixes.is_empty());
     }
 
+    /// Staff who see and write through the main role: one change of their role is enough, unless
+    /// its server-wide View would open a channel that they did not see.
+    #[test]
+    fn staff_keep_what_they_had_through_the_main_role() {
+        let r = [
+            role(G, 0, 0),
+            role(10, VIEW_CHANNEL | SEND_MESSAGES, 1),
+            role(30, 0, 2),
+        ];
+        let who = Who {
+            main: &[10],
+            staff: &[30],
+            brim: &[999],
+        };
+        let r = [&r[..], &[brim(5)]].concat();
+        let blind = |channels: &[u64], ows: &[(u64, u64, u64, u64)]| {
+            let mut p = super::plan(&LockKind::Blind, G, who, &r, false);
+            let there = There {
+                channels,
+                overwrites: ows,
+                ..there(&[10], &r, &[(30, 0)], &[])
+            };
+            hide_allowed(&mut p, None, there);
+            (p.snapshot.given, p.snapshot.shown)
+        };
+        let both = VIEW_CHANNEL | SEND_MESSAGES;
+        assert_eq!(blind(&[7, 8], &[]), (vec![(30, both)], vec![]));
+        // 8 is hidden from members: a server-wide View would show it to staff without the main role.
+        let hidden = [(8, 10, 0, VIEW_CHANNEL)];
+        assert_eq!(
+            blind(&[7, 8], &hidden),
+            (vec![(30, SEND_MESSAGES)], vec![(7, 30, both)])
+        );
+    }
+
+    /// A new lock takes from the rest of a refused unlock only what it changes itself.
+    #[test]
+    fn a_new_lock_takes_over_the_rest_of_a_refused_unlock() {
+        let left = |kind| Snapshot {
+            kind: Some(kind),
+            role_perms: vec![(10, SEND_MESSAGES | 6), (11, 4)],
+            masks: vec![(10, SILENCE | DANGEROUS), (11, DANGEROUS)],
+            channel_denies: vec![(7, 10), (8, 10)],
+            prior: vec![(8, 10, VIEW_CHANNEL, 0)],
+            tries: 1,
+            ..Default::default()
+        };
+        let new = || Snapshot {
+            kind: Some(LockKind::Server),
+            role_perms: vec![(10, SEND_MESSAGES)],
+            masks: vec![(10, SILENCE)],
+            channel_denies: vec![(7, 10)],
+            ..Default::default()
+        };
+        let (mut n, mut l) = (new(), left(LockKind::All));
+        n.take_over(&mut l);
+        assert_eq!(n, new());
+        assert_eq!(l.masks, [(10, DANGEROUS & !SILENCE), (11, DANGEROUS)]);
+        assert_eq!(l.channel_denies, [(8, 10)]);
+        assert_eq!(l.unlocked_role(10, 0), 6);
+        // The same kind has the same place in the database: all of it moves.
+        let (mut n, mut l) = (new(), left(LockKind::Server));
+        n.take_over(&mut l);
+        assert!(l.is_empty() && !n.is_left());
+        assert_eq!(n.unlocked_role(10, 0), SEND_MESSAGES | 6);
+        assert_eq!(n.unlocked_role(11, 0), 4);
+        assert_eq!(n.channel_denies, [(7, 10), (8, 10)]);
+        assert_eq!(n.prior, [(8, 10, VIEW_CHANNEL, 0)]);
+    }
+
+    /// A lock saved by the version before (no `masks`, no `denied`) is held and undone as it was
+    /// made.
+    #[test]
+    fn a_lock_saved_before_masks_is_undone_whole() {
+        let old: Snapshot = serde_json::from_value(serde_json::json!({
+            "kind": "Blind", "role_perms": [[10, 3072]], "channel_denies": [[7, 10]],
+            "prior": [[7, 10, 1024, 0]], "join_lock": false, "invites_paused": false
+        }))
+        .unwrap();
+        assert_eq!(old.unlocked_role(10, 1), 3073);
+        assert_eq!(held_role(std::slice::from_ref(&old), 10), Some(0));
+        let hid = Some((0, SILENCE | VIEW_CHANNEL));
+        assert_eq!(held_overwrite(&[old], 7, 10), hid);
+    }
+
     /// A blind lock hides a channel that lets a main role in by its own allow, and the unlock
     /// data holds the overwrite exactly as it was. Other roles and channels without the allow
     /// are left alone.
@@ -1870,40 +2190,27 @@ mod tests {
             (9, 11, VIEW_CHANNEL, 0),
             (7, 10, VIEW_CHANNEL, 0),
         ];
-        let at = |overwrites, staff| There {
-            staff,
-            overwrites,
-            held: &[],
-        };
-        hide_allowed(&mut p, G, &[10], None, at(&ow, &[]));
-        assert!(p.ops.contains(&Op::HideChannel {
-            channel: 7,
-            role: 10
-        }));
-        assert_eq!(
-            p.ops
-                .iter()
-                .filter(|o| matches!(o, Op::HideChannel { .. }))
-                .count(),
-            1
-        );
+        let hidden = VIEW_CHANNEL | SILENCE;
+        let all = roles();
+        hide_allowed(&mut p, None, there(&[10], &all, &[], &ow));
+        assert_eq!(p.snapshot.denied, [(7, 10, hidden)]);
         assert_eq!(p.snapshot.channel_denies, [(7, 10)]);
         assert_eq!(p.snapshot.prior, [(7, 10, VIEW_CHANNEL | (1 << 16), 0)]);
         // Without a main role, @everyone's own allow counts.
         let mut q = plan(&LockKind::Blind, G, &[], &roles(), 5, false);
-        hide_allowed(&mut q, G, &[], None, at(&[(7, G, VIEW_CHANNEL, 0)], &[]));
+        hide_allowed(
+            &mut q,
+            None,
+            there(&[], &all, &[], &[(7, G, VIEW_CHANNEL, 0)]),
+        );
         assert_eq!(q.snapshot.channel_denies, [(7, G)]);
-        // Staff keep the channel: their role is allowed in with what it may do of the lock's
+        // Staff keep the channel: their role is allowed in with what they may do of the lock's
         // part. A staff role kept out by its own overwrite, or a main role, gets nothing.
         let mut s = plan(&LockKind::Blind, G, &[10], &roles(), 5, false);
         let ow = [(7, 10, VIEW_CHANNEL, 0), (7, 13, 0, VIEW_CHANNEL)];
         let staff = [(12, 1 << 11), (13, 0), (10, 0)];
-        hide_allowed(&mut s, G, &[10], None, at(&ow, &staff));
-        assert!(s.ops.contains(&Op::Show {
-            channel: 7,
-            role: 12,
-            allow: VIEW_CHANNEL | (1 << 11)
-        }));
+        hide_allowed(&mut s, None, there(&[10], &all, &staff, &ow));
+        assert_eq!(s.snapshot.shown, [(7, 12, VIEW_CHANNEL | (1 << 11))]);
         assert_eq!(s.snapshot.channel_denies, [(7, 10), (7, 12)]);
         // No prior for the staff role: the unlock deletes the overwrite it made.
         assert_eq!(s.snapshot.prior, [(7, 10, VIEW_CHANNEL, 0)]);
