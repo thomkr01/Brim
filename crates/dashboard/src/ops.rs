@@ -132,6 +132,16 @@ fn under_bot(raw: &Value, guild: u64, mine: &[u64], q: u64) -> Result<Option<Val
     }
 }
 
+/// Moves the permissions of @everyone (`every`) to the main roles (id, permissions), so that a lock,
+/// which takes writing from the main roles, stops every member. The dangerous ones go to nobody.
+/// Gives each role its new permissions, @everyone last: no member is without them in between. The
+/// Overview's Fix and a setup both use it.
+pub(crate) fn everyone_to_main(guild: u64, every: u64, mains: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let safe = stripped(guild, guild, (&[], &[]), every);
+    let mains = mains.iter().map(|&(id, held)| (id, held | safe));
+    mains.chain([(guild, 0)]).collect()
+}
+
 /// Highest position among the roles with ids in `mine` (0 = @everyone only).
 fn top_of(roles: &[Role], mine: &[String]) -> i64 {
     roles
@@ -315,7 +325,7 @@ pub(crate) async fn live(st: &AppState, guild: i64, config: &Value) -> Result<Li
     Ok(live_from(&st.db, guild, config, r).await?)
 }
 
-async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+pub(crate) async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let level = require(&st, &s, guild, Level::Viewer, false).await?;
     let (_, config) = crate::store::current(&st.db, guild).await?;
     let (l, fresh) = live_cached(&st, guild, &config).await?;
@@ -600,7 +610,7 @@ fn enforce_permits_check(config: &Value) -> Option<Check> {
 /// The members (not bots) who lose roles once `misc.enforce_permits` is on: no permit, Owner,
 /// Extra Owner or Trusted Admin, and a role with dangerous permissions below Brim that is not
 /// managed. The same rule as the bot's `antinuke::enforce_permits`. Names only, at most 25.
-async fn enforce_permits_preview(
+pub(crate) async fn enforce_permits_preview(
     State(st): State<AppState>,
     s: Sess,
     Path(guild): Path<i64>,
@@ -630,12 +640,15 @@ async fn enforce_permits_preview(
             .filter(|(r, _)| r.to_string() == id)
             .fold(0, |a, (_, p)| a | p)
     };
+    let held = |r: &Role| r.perms() | saved(&r.id);
+    let everyone = roles.iter().find(|r| r.id == guild.to_string());
+    let everyone = everyone.map_or(0, held);
     let dangerous: std::collections::HashMap<&str, &str> = roles
         .iter()
         .filter(|r| {
             !r.managed
                 && r.position < bot_pos
-                && brim_antinuke::has_dangerous(r.perms() | saved(&r.id))
+                && brim_antinuke::dangerous_beyond_everyone(held(r), everyone)
         })
         .map(|r| (r.id.as_str(), r.name.as_str()))
         .collect();
@@ -1827,17 +1840,14 @@ async fn setup_fix(
                 )));
             }
             let backup = backup(st, guild, &l).await?;
-            let mut calls: Vec<(String, String, u64)> = mains
-                .iter()
-                .map(|r| {
-                    (
-                        r.id.to_string(),
-                        format!("`{}`", r.name),
-                        r.permissions | every,
-                    )
-                })
-                .collect();
-            calls.push((guild.to_string(), "@everyone".into(), 0));
+            let held: Vec<(u64, u64)> = mains.iter().map(|r| (r.id, r.permissions)).collect();
+            let calls = everyone_to_main(g, every, &held)
+                .into_iter()
+                .map(|(id, perms)| {
+                    let name = mains.iter().find(|r| r.id == id);
+                    let name = name.map_or("@everyone".into(), |r| format!("`{}`", r.name));
+                    (id, name, perms)
+                });
             let (mut changed, mut failed) = (vec![], None);
             for (id, name, perms) in calls {
                 let r = st

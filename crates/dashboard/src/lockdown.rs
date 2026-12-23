@@ -505,6 +505,24 @@ fn problems_of(
     found
 }
 
+/// Whether the check says that members get past a lock, or that a main role has nothing for it to
+/// take. For a setup: `config` and the roles and channels are those of its plan.
+pub(crate) async fn members_get_past(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+) -> Result<bool, ApiError> {
+    let (info, bot_pos) = roles(st, guild).await?;
+    let path = format!("/guilds/{guild}/channels");
+    let channels = st.discord.known(&path).await?;
+    let me = st.discord.bot_id().await?;
+    let found = problems_of(guild, config, &[], &info, &channels, bot_pos, &me, &[]);
+    let every = format!("bypass_{guild}");
+    Ok(found
+        .iter()
+        .any(|p| p.id == every || p.id.starts_with("main_missing_")))
+}
+
 /// Fix setting of the Overview rows [`overview_check`].
 pub const FIX: &str = "lockdown_check";
 
