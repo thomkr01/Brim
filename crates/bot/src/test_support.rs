@@ -198,6 +198,42 @@ fn merge(x: &mut Value, body: &Value) {
     }
 }
 
+fn refusal(status: u16, code: u64) -> (u16, String) {
+    (status, json!({"code": code, "message": "x"}).to_string())
+}
+
+/// Whether Discord takes this role position list: it names only roles below the bot's own, and
+/// only positions below the bot's raw one. A server where the bot has no role takes any list.
+fn may_sort(roles: &[Value], list: &[Value]) -> bool {
+    let num = |v: &Value| v.as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let Some(bot) = roles.iter().find(|r| num(&r["tags"]["bot_id"]) == ME) else {
+        return true;
+    };
+    // A tie is broken by id: the older role stands higher.
+    let place = |r: &Value| (r["position"].as_i64(), std::cmp::Reverse(num(&r["id"])));
+    list.iter().all(|p| {
+        p["position"].as_i64() < bot["position"].as_i64()
+            && roles
+                .iter()
+                .filter(|r| r["id"] == p["id"])
+                .all(|r| place(r) < place(bot))
+    })
+}
+
+/// How many channels a position list moves to another category; Discord takes one at most.
+fn parent_changes(channels: &[Value], list: &Value) -> usize {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p.get("parent_id").is_some())
+        .filter(|p| {
+            channels
+                .iter()
+                .any(|c| c["id"] == p["id"] && c["parent_id"] != p["parent_id"])
+        })
+        .count()
+}
+
 /// The routes of a server in `Mock::live`; `None` for a call about something else.
 fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<(u16, String)> {
     let n = |s: &str| s.parse::<u64>().ok();
@@ -285,21 +321,25 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
             if let Some(c) = b["color"].as_u64() {
                 r["colors"]["primary_color"] = json!(c);
             }
-            // Discord puts a new role just above @everyone.
-            for x in l
-                .roles
-                .iter_mut()
-                .filter(|x| x["position"].as_u64() > Some(0))
-            {
-                x["position"] = json!(x["position"].as_u64().unwrap_or(0) + 1);
+            // Discord's defaults (tests/e2e/strict/guild.py says where each comes from): the
+            // permissions of @everyone, and position 1, tied with what stands there.
+            if b["permissions"].is_null() {
+                r["permissions"] =
+                    l.roles[at(&l.roles, gid.to_string().as_str())?]["permissions"].clone();
             }
+            r["position"] = json!(1);
             l.roles.push(r.clone());
             ok(&r)
         }
         ("PATCH", ["guilds", _, "roles"]) => {
-            for p in b.as_array().into_iter().flatten() {
-                if let Some(i) = p["id"].as_str().and_then(|id| at(&l.roles, id)) {
-                    l.roles[i]["position"] = p["position"].clone();
+            let list = b.as_array().cloned().unwrap_or_default();
+            if !may_sort(&l.roles, &list) {
+                return Some(refusal(403, 50013));
+            }
+            for p in &list {
+                match p["id"].as_str().and_then(|id| at(&l.roles, id)) {
+                    Some(i) => l.roles[i]["position"] = p["position"].clone(),
+                    None => return Some(gone(10011)),
                 }
             }
             ok(&json!(l.roles))
@@ -325,10 +365,20 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
         ("POST", ["guilds", g, "channels"]) => {
             let mut c = new_channel(fresh, &json!(g), l.channels.len());
             merge(&mut c, &b);
+            // With no overwrites named, a channel starts with those of its category.
+            if b["permission_overwrites"].is_null() {
+                let parent = b["parent_id"].as_str().and_then(|p| at(&l.channels, p));
+                c["permission_overwrites"] = parent.map_or(json!([]), |i| {
+                    l.channels[i]["permission_overwrites"].clone()
+                });
+            }
             l.channels.push(c.clone());
             ok(&c)
         }
         ("PATCH", ["guilds", _, "channels"]) => {
+            if parent_changes(&l.channels, &b) > 1 {
+                return Some(refusal(400, 40009));
+            }
             for p in b.as_array().into_iter().flatten() {
                 if let Some(i) = p["id"].as_str().and_then(|id| at(&l.channels, id)) {
                     merge(&mut l.channels[i], p);
@@ -731,8 +781,15 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
                 None => err(404, 10007),
             }
         }
-        ("PUT" | "DELETE", ["channels", _, "permissions", _])
-        | ("PATCH", ["guilds", _, "channels"]) => (204, String::new()),
+        ("PATCH", ["guilds", g, "channels"]) => {
+            let all = m.channels.get(&n(g)).and_then(|c| c.as_array());
+            let list = serde_json::from_str(body).unwrap_or_default();
+            match parent_changes(all.map_or(&[], |a| a), &list) {
+                0 | 1 => (204, String::new()),
+                _ => refusal(400, 40009),
+            }
+        }
+        ("PUT" | "DELETE", ["channels", _, "permissions", _]) => (204, String::new()),
         ("DELETE", ["channels", c]) => (200, json!({"id": c, "type": 0}).to_string()),
         ("POST", ["guilds", g, "channels"]) => {
             let b: Value = serde_json::from_str(body).unwrap_or_default();
@@ -1268,5 +1325,58 @@ mod number_tests {
             fixed.is_empty(),
             "a fixed id for the channels the mock makes: {fixed:?}. Use t.base + n"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(m: &mut Mock, method: &str, path: &str, body: Value) -> (u16, Value) {
+        let (status, text) = route(m, method, path, String::new(), &body.to_string());
+        (status, serde_json::from_str(&text).unwrap_or_default())
+    }
+
+    /// The rules of Discord that setup and restore met, as in tests/e2e/strict.
+    #[test]
+    fn the_mock_refuses_what_discord_refuses() {
+        let mut m = Mock::default();
+        let mut l = Live::new(1, BOT_OWNER, 1 << 17);
+        l.role(
+            5,
+            json!({"name": "Brim", "managed": true, "tags": {"bot_id": "1"}}),
+        )
+        .channel(8, json!({"type": 4, "permission_overwrites": [{"id": "1", "type": 0, "allow": "0", "deny": "1024"}]}))
+        .channel(9, json!({}))
+        .channel(10, json!({}));
+        m.live.insert(1, l);
+
+        let (_, r) = call(&mut m, "POST", "/guilds/1/roles", json!({"name": "a"}));
+        assert_eq!(
+            (&r["permissions"], &r["position"]),
+            (&json!("131072"), &json!(1))
+        );
+        // Never sorted: Brim stands at raw position 1 too, so no list can pass.
+        let list = json!([{"id": r["id"], "position": 1}]);
+        let (status, e) = call(&mut m, "PATCH", "/guilds/1/roles", list.clone());
+        assert_eq!((status, &e["code"]), (403, &json!(50013)));
+        m.live.get_mut(&1).unwrap().roles[1]["position"] = json!(2);
+        assert_eq!(call(&mut m, "PATCH", "/guilds/1/roles", list).0, 200);
+        let own = json!([{"id": "5", "position": 1}]);
+        assert_eq!(call(&mut m, "PATCH", "/guilds/1/roles", own).0, 403);
+
+        let both = json!([{"id": "9", "parent_id": "8"}, {"id": "10", "parent_id": "8"}]);
+        let (status, e) = call(&mut m, "PATCH", "/guilds/1/channels", both.clone());
+        assert_eq!((status, &e["code"]), (400, &json!(40009)));
+        let one = json!([{"id": "9", "parent_id": "8"}, {"id": "10", "position": 0}]);
+        assert_eq!(call(&mut m, "PATCH", "/guilds/1/channels", one).0, 204);
+
+        let new = json!({"name": "in", "parent_id": "8"});
+        let (_, c) = call(&mut m, "POST", "/guilds/1/channels", new);
+        assert_eq!(c["permission_overwrites"][0]["deny"], "1024");
+
+        // The same for a server a test gave only a channel list.
+        m.channels.insert(2, json!([{"id": "9"}, {"id": "10"}]));
+        assert_eq!(call(&mut m, "PATCH", "/guilds/2/channels", both).0, 400);
     }
 }
