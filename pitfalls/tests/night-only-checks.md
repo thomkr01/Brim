@@ -1,0 +1,5 @@
+# Faults that only the nightly deep run could find reached main
+
+A read-only page with no note and text out of its card after a 1-click setup were first seen in the nightly deep run, after main had moved. The sweep on a work branch ran the write checks of every level, but not the parts that open every page as every level and at three window widths. These parts ran only at night.
+*Avoid:* the sweep on a work branch runs the pages part and the widths part of `tests/e2e/deep.js` too, on a third dashboard with its own database, after a 1-click setup (`tests/e2e/setup.js`), at the same time as the other parts. A check that the night run has and the branch sweep has not is added to the branch sweep, or named here with the reason. Night only for now: the owner part (every owner control, about 17 minutes), the contrast part (about 7 minutes) and the extras part, because together they would double the time of the branch sweep.
+*Check:* `tests/e2e/run.sh` ends with the exit of the pages and widths parts; the CI summary lists their FAIL lines.

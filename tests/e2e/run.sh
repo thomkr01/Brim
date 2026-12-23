@@ -40,13 +40,18 @@ fi
 # mock (each counts what its mock was sent), so neither sees the other's rows. DEEP=1 runs all of
 # deep.js after dashboard.js on one database, as before.
 matrix_db=${DATABASE_URL%/*}/matrix_$db_name
+# A third stack shows every page as every level and at three window widths (the pages and widths
+# parts of deep.js), after a 1-click setup, at the same time as the two above.
+view_db=${DATABASE_URL%/*}/view_$db_name
 python3 tests/e2e/mock_discord.py & mock=$!
 python3 tests/e2e/mock_discord.py 9101 & mock2=$!
+mock3=
+[ -n "${DEEP:-}" ] || { python3 tests/e2e/mock_discord.py 9102 & mock3=$!; }
 cargo build -q --release -p brim-dashboard
 [ -z "$ui" ] || wait "$ui"
 target/release/brim-dashboard & dash=$!
-dash2=
-trap 'kill $mock $mock2 $dash $dash2 2>/dev/null' EXIT
+dash2= dash3=
+trap 'kill $mock $mock2 $mock3 $dash $dash2 $dash3 2>/dev/null' EXIT
 up() { for _ in $(seq 600); do curl -s "$1/api/me" -o /dev/null -w "%{http_code}" | grep -q 401 && return; sleep 1; done; echo "$1 did not answer in 10 minutes" >&2; return 1; }
 up $DASHBOARD_URL
 # The second dashboard starts only after the first has run its migrations. Roles belong to the whole
@@ -57,6 +62,10 @@ if [ -z "${DEEP:-}" ]; then
   DATABASE_URL=$matrix_db DISCORD_API_BASE=http://127.0.0.1:9101 DASHBOARD_URL=http://127.0.0.1:8081 BIND=127.0.0.1:8081 \
     target/release/brim-dashboard & dash2=$!
   up http://127.0.0.1:8081
+  psql "$DATABASE_URL" -q -c "drop database if exists view_$db_name" -c "create database view_$db_name"
+  DATABASE_URL=$view_db DISCORD_API_BASE=http://127.0.0.1:9102 DASHBOARD_URL=http://127.0.0.1:8082 BIND=127.0.0.1:8082 \
+    target/release/brim-dashboard & dash3=$!
+  up http://127.0.0.1:8082
 fi
 
 # dashboard.js counts rows of these tables, so a second run on the same database starts clean.
@@ -85,13 +94,19 @@ fi
 psql "$matrix_db" -q -f tests/e2e/levels.sql
 DATABASE_URL=$matrix_db DISCORD_API_BASE=http://127.0.0.1:9101 DASHBOARD_URL=http://127.0.0.1:8081 E2E_OUT=${E2E_OUT:-/tmp/e2e}/matrix \
   DEEP_ONLY=matrix,proofs,fixall node tests/e2e/deep.js > /tmp/e2e-matrix.log 2>&1 & matrix=$!
+# The pages and widths parts on the third stack: the checks that showed faults only in the night run
+# (a read-only page with no note, text out of its card after a 1-click setup), in two processes.
+view() { DATABASE_URL=$view_db DISCORD_API_BASE=http://127.0.0.1:9102 DASHBOARD_URL=http://127.0.0.1:8082 "$@"; }
+out=${E2E_OUT:-/tmp/e2e}
+psql "$view_db" -q -f tests/e2e/levels.sql
+( view node tests/e2e/setup.js && { view env E2E_OUT=$out/pages DEEP_ONLY=pages node tests/e2e/deep.js & p=$!; view env E2E_OUT=$out/widths DEEP_ONLY=overflow node tests/e2e/deep.js; o=$?; wait $p && [ $o -eq 0 ]; } ) > /tmp/e2e-view.log 2>&1 & pages=$!
 sweep=0; node tests/e2e/dashboard.js || sweep=$?
 node tests/e2e/update_bar.js || sweep=$?
 node tests/e2e/replay.js || sweep=$?
 node tests/e2e/pageload.js || sweep=$?
 deep=0; wait $matrix || deep=$?
 cat /tmp/e2e-matrix.log
-# From the start of a setup to its result, as three levels: only this database has them.
-DATABASE_URL=$matrix_db DASHBOARD_URL=http://127.0.0.1:8081 node tests/e2e/setup.js || sweep=$?
-echo "The pages: exit $sweep. Matrix, proofs and Fix all: exit $deep."
-[ "$sweep" -eq 0 ] && [ "$deep" -eq 0 ]
+view_rc=0; wait $pages || view_rc=$?
+cat /tmp/e2e-view.log
+echo "The pages: exit $sweep. Matrix, proofs and Fix all: exit $deep. Setup, every page as every level and the widths: exit $view_rc."
+[ "$sweep" -eq 0 ] && [ "$deep" -eq 0 ] && [ "$view_rc" -eq 0 ]
