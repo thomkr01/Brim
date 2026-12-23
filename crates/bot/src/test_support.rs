@@ -484,6 +484,7 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
         ("DELETE", ["channels", c]) => ok(&l.channels.remove(at(&l.channels, c)?)),
         ("PUT", ["channels", c, "permissions", t]) => {
             let i = at(&l.channels, c)?;
+            let synced = synced(&l.channels, c);
             if !sees(&l.channels[i]) {
                 return Some(refusal(403, 50001));
             }
@@ -498,19 +499,48 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
             let mut o = b.clone();
             o["id"] = json!(t);
             ows.push(o);
+            follow(&mut l.channels, i, &synced);
             (204, String::new())
         }
         ("DELETE", ["channels", c, "permissions", t]) => {
             let i = at(&l.channels, c)?;
+            let synced = synced(&l.channels, c);
             if !sees(&l.channels[i]) {
                 return Some(refusal(403, 50001));
             }
             let ows = l.channels[i]["permission_overwrites"].as_array_mut()?;
             ows.retain(|o| o["id"] != *t);
+            follow(&mut l.channels, i, &synced);
             (204, String::new())
         }
         _ => return None,
     })
+}
+
+/// The places of the channels in category `c` that have its overwrites: Discord calls them synced,
+/// and a change of the category's overwrites changes theirs.
+fn synced(all: &[Value], c: &str) -> Vec<usize> {
+    let ows = |c: &Value| {
+        let o = c["permission_overwrites"].as_array().into_iter().flatten();
+        let mut o: Vec<String> = o
+            .map(|o| format!("{} {} {}", o["id"], o["allow"], o["deny"]))
+            .collect();
+        o.sort();
+        o
+    };
+    let Some(own) = all.iter().find(|x| x["id"] == c).map(ows) else {
+        return vec![];
+    };
+    (0..all.len())
+        .filter(|&i| all[i]["parent_id"] == c && ows(&all[i]) == own)
+        .collect()
+}
+
+fn follow(all: &mut [Value], category: usize, synced: &[usize]) {
+    let new = all[category]["permission_overwrites"].clone();
+    for &i in synced {
+        all[i]["permission_overwrites"] = new.clone();
+    }
 }
 
 fn decode(s: &str) -> String {

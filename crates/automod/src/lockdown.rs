@@ -380,7 +380,8 @@ pub fn held_overwrite(locks: &[Snapshot], channel: u64, role: u64) -> Option<(u6
 
 /// What the lock `s` still has to do on a server whose roles have `live` (role, permissions): right
 /// after it was planned, or again after it was cut off. Staff get what they keep first, then
-/// writing goes from the roles, and in a channel an allow comes before the denies.
+/// writing goes from the roles, and in a channel an allow comes before the denies. The channels
+/// come in the order of the plan.
 pub fn lock_ops(s: &Snapshot, live: &[(u64, u64)]) -> Vec<Op> {
     let taken = s.role_perms.iter().filter(|r| bits_of(&s.given, r.0) == 0);
     let mut ops: Vec<Op> = s
@@ -397,7 +398,11 @@ pub fn lock_ops(s: &Snapshot, live: &[(u64, u64)]) -> Vec<Op> {
         ops.push(Op::CreateLockedChannel);
     }
     let mut all = s.channel_denies.clone();
-    all.sort_by_key(|o| (o.0, s.shown_in(o.0, o.1).is_none()));
+    let mut place = std::collections::HashMap::new();
+    for (n, o) in all.iter().enumerate() {
+        place.entry(o.0).or_insert(n);
+    }
+    all.sort_by_key(|o| (place[&o.0], s.shown_in(o.0, o.1).is_none()));
     let write = |(channel, role)| Op::Overwrite { channel, role };
     ops.extend(all.into_iter().map(write));
     if s.invites_paused {
@@ -538,6 +543,9 @@ pub struct There<'a> {
     pub overwrites: &'a [(u64, u64, u64, u64)],
     /// (channel, role) other active locks hold: left as they are.
     pub held: &'a [(u64, u64)],
+    /// (channel, its category) of the channels that have the overwrites of their category: Discord
+    /// changes theirs with each change of the category's.
+    pub synced: &'a [(u64, u64)],
 }
 
 impl There<'_> {
@@ -648,6 +656,15 @@ pub fn hide_allowed(p: &mut Plan, door: Option<u64>, there: There) {
             there.show(p, d, guild, VIEW_CHANNEL);
         }
     }
+    // The category of the door first, then the door: a change of the category reaches a synced
+    // door too, so what the door keeps is written after it.
+    let mut synced = there.synced.iter();
+    let above_door = synced.find(|s| Some(s.0) == door).map(|s| s.1);
+    let rank = |c: u64| match Some(c) {
+        c if c == above_door => 0,
+        c if c == door => 1,
+        _ => 2,
+    };
     for &(channel, role, allow, _) in there.overwrites {
         if !main.contains(&role)
             || allow & VIEW_CHANNEL == 0
@@ -671,6 +688,21 @@ pub fn hide_allowed(p: &mut Plan, door: Option<u64>, there: There) {
             show_staff(p, channel, s, true, there);
         }
     }
+    if let Some((d, parent)) = door.zip(above_door) {
+        let all = p.snapshot.channel_denies.clone();
+        for (_, role) in all.into_iter().filter(|o| o.0 == parent) {
+            if there.taken(p, (d, role)) {
+                continue;
+            }
+            let denied = overwrite_bits(&p.snapshot.denied, (parent, role));
+            match p.snapshot.shown_in(parent, role) {
+                _ if role == guild => there.show(p, d, role, VIEW_CHANNEL),
+                Some(give) => there.show(p, d, role, give),
+                None => there.deny(p, d, role, denied.unwrap_or_default()),
+            }
+        }
+    }
+    p.snapshot.channel_denies.sort_by_key(|o| rank(o.0));
     // Staff who see channels only by the server-wide View of a main role (that of @everyone is in
     // `given` already, unless Brim may not change the staff role).
     if (there.members | there.everyone) & VIEW_CHANNEL == 0 {
@@ -1303,6 +1335,7 @@ mod tests {
             channels: &[],
             overwrites,
             held: &[],
+            synced: &[],
         }
     }
     /// What the lock changes on a server with these roles.

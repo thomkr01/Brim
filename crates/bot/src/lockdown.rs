@@ -424,6 +424,7 @@ impl Seen {
             channels: &[],
             overwrites: &[],
             held: &[],
+            synced: &[],
         }
     }
 }
@@ -435,6 +436,23 @@ fn ids_of(channels: &[Channel]) -> Vec<u64> {
     all.filter(|c| c.kind != ChannelType::GuildCategory)
         .map(|c| c.id.get())
         .collect()
+}
+
+/// (channel, its category) of the channels that have the overwrites of their category.
+fn synced(channels: &[Channel]) -> Vec<(u64, u64)> {
+    let ows = |c: &Channel| {
+        let all = c.permission_overwrites.iter().flatten();
+        let mut all: Vec<_> = all
+            .map(|o| (o.id.get(), o.allow.bits(), o.deny.bits()))
+            .collect();
+        all.sort_unstable();
+        all
+    };
+    let of = |c: &Channel| {
+        let parent = channels.iter().find(|p| Some(p.id) == c.parent_id)?;
+        (ows(parent) == ows(c)).then_some((c.id.get(), parent.id.get()))
+    };
+    channels.iter().filter_map(of).collect()
 }
 
 /// (channel, role, allow, deny) of every role overwrite.
@@ -509,12 +527,14 @@ async fn plan_now(
         },
         _ => vec![],
     };
+    let synced = synced(&channels);
     channels_without(&mut channels, left);
     let (ids, staff) = (ids_of(&channels), seen.staff_in(&roles));
     let there = There {
         channels: &ids,
         overwrites: &role_overwrites(&channels),
         held,
+        synced: &synced,
         ..seen.there(gid, &roles, &staff)
     };
     match *kind {
@@ -579,6 +599,7 @@ pub(crate) async fn lock_new_channels(app: &App, gid: Id<GuildMarker>, made: &[u
         .collect();
     let seen = seen(app, gid).await?;
     let mut channels = app.http.guild_channels(gid).await?.models().await?;
+    let synced = synced(&channels);
     channels.retain(|c| made.contains(&c.id.get()));
     // Staff keep their channels, as at the lock (the permissions before the lock).
     let roles = seen.without(snaps.iter());
@@ -593,6 +614,7 @@ pub(crate) async fn lock_new_channels(app: &App, gid: Id<GuildMarker>, made: &[u
         channels: &ids_of(&channels),
         overwrites: &role_overwrites(&channels),
         held: &held,
+        synced: &synced,
         ..seen.there(gid, &roles, &staff)
     };
     let door = seen.cfg.verification.channel.map(|c| c.get());
@@ -614,6 +636,12 @@ pub(crate) async fn lock_new_channels(app: &App, gid: Id<GuildMarker>, made: &[u
     Ok(())
 }
 
+/// A step in the verification channel, the one channel that a lock leaves open to @everyone. It can
+/// have the overwrites of its category, so its steps come after those of the category.
+fn on_door(gid: Id<GuildMarker>, snap: &Snapshot, op: &Op) -> bool {
+    matches!(op, Op::Overwrite { channel, .. } if snap.shown_in(*channel, gid.get()).is_some())
+}
+
 /// Runs the ops of a saved lock, then marks it done. Every op is safe to run twice. One role or
 /// channel that fails never stops the others: what Discord refuses is returned by name. What failed
 /// for another reason (Discord did not answer) runs a second time at the end; when that fails too,
@@ -625,6 +653,11 @@ async fn apply(
     mut ops: Vec<Op>,
 ) -> Result<Vec<String>> {
     let (mut refused, mut failed) = (vec![], None);
+    let door: Vec<Op> = ops
+        .iter()
+        .filter(|o| on_door(gid, &snap, o))
+        .cloned()
+        .collect();
     for _ in 0..2 {
         failed = None;
         let mut again = vec![];
@@ -651,6 +684,11 @@ async fn apply(
         ops = again;
         if ops.is_empty() {
             break;
+        }
+        // A category that is written late changes the verification channel in it once more.
+        if ops.iter().any(|o| matches!(o, Op::Overwrite { .. })) {
+            ops.retain(|o| !door.contains(o));
+            ops.extend(door.iter().cloned());
         }
     }
     // The invite pause is a side step with answers of its own kind: it holds up no lock.
@@ -697,6 +735,7 @@ async fn resume_one(app: &App, gid: Id<GuildMarker>, snap: &Snapshot) -> Result<
         let channels = app.http.guild_channels(gid).await?.models().await?;
         let all = role_overwrites(&channels);
         ops.retain(|o| match *o {
+            _ if on_door(gid, snap, o) => true,
             Op::Overwrite { channel, role } => {
                 let (allow, deny) = snap.locked_overwrite(channel, role);
                 !all.contains(&(channel, role, allow, deny))

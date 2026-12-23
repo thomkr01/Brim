@@ -271,6 +271,8 @@ const HIDDEN: u64 = 704;
 const STAFF_ROOM: u64 = 705;
 const ALL: u64 = 706;
 const THREADS: u64 = 1 << 38;
+/// The category of the verification channel, which has its overwrites: made before or after it.
+const CATS: [u64; 2] = [690, 790];
 
 /// A server of the table: whether there is a main role, what @everyone may do server-wide, and
 /// whether Brim is Administrator. After the setup: (true, 0, _).
@@ -325,11 +327,22 @@ async fn table(t: &T, i: u64, main: bool, everyone: u64, admin: bool) -> Id<Guil
         if main {
             add(DOOR, json!([ow(g, VIEW, 0), ow(MEMBER, 0, VIEW)]));
             add(
+                CATS[usize::from(admin)],
+                json!([ow(g, VIEW, 0), ow(MEMBER, 0, VIEW)]),
+            );
+            add(
                 INFO,
                 json!([ow(g, 0, VIEW), ow(MEMBER, VIEW, 0), ow(BRIM, VIEW, 0)]),
             );
         }
         add(ALL, json!([ow(g, VIEW, 0)]));
+        for c in &mut l.channels {
+            if CATS.contains(&bits(&c["id"])) {
+                c["type"] = json!(4);
+            } else if main && bits(&c["id"]) == DOOR {
+                c["parent_id"] = json!(CATS[usize::from(admin)].to_string());
+            }
+        }
         // The channel ids are the same in every server of the table.
         m.live.clear();
         m.live.insert(g, l);
@@ -346,7 +359,8 @@ async fn table(t: &T, i: u64, main: bool, everyone: u64, admin: bool) -> Id<Guil
 fn channels(t: &T, gid: Id<GuildMarker>) -> Vec<u64> {
     let m = t.mock.lock().unwrap();
     let all = m.live[&gid.get()].channels.iter();
-    all.filter(|c| c["name"] != "server-locked")
+    // A category itself shows nothing.
+    all.filter(|c| c["name"] != "server-locked" && c["type"] != 4)
         .map(|c| bits(&c["id"]))
         .collect()
 }
@@ -479,7 +493,8 @@ async fn a_lock_after_the_setup_takes_few_calls() {
     let gid = table(&t, 0, true, 0, true).await;
     t.set(|m| {
         let l = m.live.get_mut(&gid.get()).unwrap();
-        l.channels.retain(|c| bits(&c["id"]) != HIDDEN);
+        l.channels
+            .retain(|c| bits(&c["id"]) != HIDDEN && !CATS.contains(&bits(&c["id"])));
     });
     let writes = || t.calls("PATCH /") + t.calls("PUT /") + t.calls("DELETE /");
     let start = writes();
