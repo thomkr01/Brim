@@ -340,7 +340,13 @@ pub fn Score(guild: String) -> impl IntoView {
                     }
                 }
             }
-            Err(e) => msg.err(e),
+            Err(e) => {
+                msg.err(e);
+                // Else the Fix buttons stay off after the setup is done.
+                if !setup_runs.is_disposed() && setup_runs.get_untracked() {
+                    stale.set(20);
+                }
+            }
         }
     };
     let load = move || {

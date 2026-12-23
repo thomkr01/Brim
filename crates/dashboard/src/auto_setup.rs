@@ -73,6 +73,17 @@ fn step_name(i: usize) -> &'static str {
 const CUT: &str = "60 seconds";
 /// Nobody went on with it for this long: a new run may start.
 const STALE: &str = "2 minutes";
+/// Whether a setup of the server goes on, as the setup page shows it: not one that was cut off.
+pub(crate) async fn goes(db: &sqlx::PgPool, guild: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM auto_setup_runs WHERE guild_id = $1
+             AND state IN ('running', 'waiting') AND updated_at >= now() - $2::interval)",
+    )
+    .bind(guild)
+    .bind(STALE)
+    .fetch_one(db)
+    .await
+}
 /// A run cut off longer ago than this is only ended: the server is another one by now.
 const OLD: &str = "24 hours";
 /// How long a run that goes on waits for Brim to end a protection.
@@ -255,15 +266,7 @@ async fn start(
         ));
     }
     const GOES: ApiError = ApiError::Busy("Auto Setup is already running");
-    let goes: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM auto_setup_runs WHERE guild_id = $1
-             AND state IN ('running', 'waiting') AND updated_at >= now() - $2::interval)",
-    )
-    .bind(guild)
-    .bind(STALE)
-    .fetch_one(&st.db)
-    .await?;
-    if goes {
+    if goes(&st.db, guild).await? {
         return Err(GOES);
     }
     let seat = SEATS.clone().try_acquire_owned().map_err(|_| {
@@ -866,10 +869,10 @@ impl Design<'_> {
         let img = crate::recovery::live_image(guild, &json!(now.roles), &Value::Null).roles;
         let (calls, lose) =
             crate::ops::everyone_to_main(g, every, &held, &img, &now.mine(), bot_pos);
+        channel_access::open_door(st, guild, config).await?;
         for (r, perms) in calls {
             set(r, perms).await?;
         }
-        channel_access::open_door(st, guild, config).await?;
         if every == 0 {
             return Ok(());
         }

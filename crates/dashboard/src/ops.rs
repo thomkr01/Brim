@@ -545,7 +545,7 @@ pub(crate) async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path
     }
     Ok(Json(
         json!({"rows": rows, "setup_done": setup_done, "fresh": fresh,
-            "setup_running": brim_core::setup_run::going(&st.db, guild).await?}),
+            "setup_running": crate::auto_setup::goes(&st.db, guild).await?}),
     ))
 }
 
@@ -1158,7 +1158,7 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
     // rest wait with them, so Fix all gives one clear answer.
     crate::sections::not_protecting(&st, guild).await?;
     // A setup still makes what most rows miss: a Fix now would make it twice.
-    if brim_core::setup_run::going(&st.db, guild).await? {
+    if crate::auto_setup::goes(&st.db, guild).await? {
         return Err(ApiError::Busy(
             "Setup is still running in this server. Try again when it is done.",
         ));
