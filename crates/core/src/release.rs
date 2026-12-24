@@ -3,9 +3,25 @@
 use serde::Serialize;
 use serde_json::Value;
 
-/// The GitHub API of the repository whose builds a server installs.
+const GITHUB_API: &str = "https://api.github.com/repos/thomkr01/Brim/";
+
+/// The GitHub API of the repository whose builds a server installs. The browser sweep puts its mock
+/// in its place with `BRIM_GITHUB_API`.
 pub fn api(path: &str) -> String {
-    format!("https://api.github.com/repos/thomkr01/Brim/{path}")
+    let base = base(std::env::var("BRIM_GITHUB_API").ok());
+    format!("{base}{path}")
+}
+
+/// `over` when it is a mock on this machine, else GitHub.
+fn base(over: Option<String>) -> String {
+    // Only a port may stand before the path: "127.0.0.1:80@host" names another machine.
+    let local = |v: &String| {
+        v.strip_prefix("http://127.0.0.1:")
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(port, _)| port.parse::<u16>().is_ok())
+    };
+    over.filter(|v| local(v) && v.ends_with('/'))
+        .unwrap_or_else(|| GITHUB_API.into())
 }
 
 /// The Images runs, newest first. Only `workflow_run` runs: those run images.yml as it is on main,
@@ -134,6 +150,21 @@ pub fn newest(tags: &[String], runs: &[ImageRun]) -> Option<(String, Images)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_local_mock_replaces_github() {
+        let local = "http://127.0.0.1:9100/github/";
+        assert_eq!(base(Some(local.into())), local);
+        for other in [
+            "https://example.com/",
+            "http://127.0.0.1.example.com/",
+            "http://127.0.0.1:80@example.com/",
+            "",
+        ] {
+            assert_eq!(base(Some(other.into())), GITHUB_API);
+        }
+        assert_eq!(base(None), GITHUB_API);
+    }
     use serde_json::json;
 
     fn run(v: &str, conclusion: Value) -> Value {

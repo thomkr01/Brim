@@ -4,6 +4,7 @@ The rules and the state live in strict/; here stand the two servers and the user
 sweep. The OAuth code picks the user: `x` is the guild owner, the others test lower access levels."""
 import sys
 
+import mock_github
 from strict.guild import Guild
 from strict.rules import CATEGORY
 from strict.server import World, serve
@@ -72,6 +73,8 @@ def others(method, path, body):
     """What the sweep asks for outside its servers' state; every write is taken."""
     parts = path.strip("/").split("/")
     match (method, *parts):
+        case ("GET", "github", *rest):
+            return mock_github.get("/".join(rest))
         case ("GET", "users", u):
             return 200, next((x for x, _ in USERS.values() if x["id"] == u), {"id": u, "username": f"user{u[-2:]}"})
         case ("GET", "applications", _, "emojis"):

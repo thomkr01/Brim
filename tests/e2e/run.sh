@@ -29,6 +29,8 @@ node tools/e2e-lint.mjs
 # The strict mock Discord refuses what the real one refuses (seconds).
 python3 -B -m unittest discover -q -s tests/e2e/strict -t tests/e2e
 [ -n "${SKIP_UNIT:-}" ] || cargo test --workspace
+# The Update page reads the mock's fixed release list, never the real one (mock_github.py).
+export BRIM_GITHUB_API=$DISCORD_API_BASE/github/
 # The web app builds while the dashboard server builds below, so the two builds overlap.
 ui=
 # A built web app older than its sources is built again: a stale one hides the page changes under test.
