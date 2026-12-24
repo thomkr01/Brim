@@ -21,9 +21,9 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-/// Duration from the first globally limited request until the remaining count
-/// resets to the global limit count.
-pub const GLOBAL_LIMIT_PERIOD: Duration = Duration::from_secs(1);
+/// Brim patch: how long a request counts for the global limit. Discord counts one second, and the
+/// time from here to Discord is not the same for each request.
+pub const GLOBAL_LIMIT_PERIOD: Duration = Duration::from_millis(1100);
 
 /// Brim patch: a permit to complete, or the wait that is too long for the caller.
 type Grant = Result<oneshot::Sender<pace::Answer>, Duration>;

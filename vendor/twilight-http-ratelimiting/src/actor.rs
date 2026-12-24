@@ -139,7 +139,11 @@ pub async fn runner(
     mut rx: mpsc::UnboundedReceiver<(Message, Option<crate::Predicate>)>,
 ) {
     let global_limit = global_limit.get();
-    let mut global_remaining = global_limit;
+    // Brim patch: the times of the requests in the last period, oldest first. A count that starts
+    // again each period lets twice the limit go around its end.
+    let mut recent = VecDeque::<Instant>::new();
+    // A request waits for room in the period.
+    let mut held = false;
     let mut global_timer = pin!(sleep(Duration::ZERO));
 
     // Brim patch: the buckets of each kind of request, the last one seen first. Discord can keep
@@ -162,19 +166,28 @@ pub async fn runner(
     /// Updates global rate limit state.
     macro_rules! on_global {
         () => {
-            debug_assert_ne!(global_remaining, 0);
-            if global_remaining == global_limit {
-                global_timer
-                    .as_mut()
-                    .reset(Instant::now() + GLOBAL_LIMIT_PERIOD);
-            } else if global_remaining == 1 {
-                tracing::info!(
-                    reset_after = ?global_timer.deadline().saturating_duration_since(Instant::now()),
-                    "globally exhausted"
-                );
+            recent.push_back(Instant::now());
+            if recent.len() == usize::from(global_limit) {
+                tracing::info!("globally exhausted");
             }
-            global_remaining -= 1;
         };
+    }
+
+    /// Whether fewer than this many requests went in the last period. If not, the timer runs out
+    /// when the oldest of them leaves it.
+    macro_rules! has_room {
+        ($limit:expr) => {{
+            let now = Instant::now();
+            while recent.front().is_some_and(|&at| now >= at + GLOBAL_LIMIT_PERIOD) {
+                recent.pop_front();
+            }
+            let room = recent.len() < usize::from($limit);
+            if let Some(&oldest) = recent.front().filter(|_| !room) {
+                held = true;
+                global_timer.as_mut().reset(oldest + GLOBAL_LIMIT_PERIOD);
+            }
+            room
+        }};
     }
 
     /// Whether the limits of the whole bot let a request go.
@@ -182,7 +195,7 @@ pub async fn runner(
         ($endpoint:expr) => {
             match &block {
                 Some(b) if b.all || !$endpoint.is_interaction() => false,
-                _ => global_remaining != 0 || $endpoint.is_interaction(),
+                _ => $endpoint.is_interaction() || has_room!(pace::share(&$endpoint, global_limit)),
             }
         };
     }
@@ -265,7 +278,7 @@ pub async fn runner(
         () => {
             if let Some(b) = block
                 .as_mut()
-                .filter(|b| !b.waiting && b.probe.is_none() && global_remaining != 0)
+                .filter(|b| !b.waiting && b.probe.is_none() && has_room!(global_limit))
             {
                 while b.probe.is_none() {
                     let Some(req) = answers.pop_front() else {
@@ -319,8 +332,8 @@ pub async fn runner(
                 }
                 probe!();
             }
-            () = &mut global_timer, if global_remaining != global_limit => {
-                global_remaining = global_limit;
+            () = &mut global_timer, if held => {
+                held = false;
                 // Try resume all stopped queues.
                 resume!();
                 probe!();
@@ -387,9 +400,8 @@ pub async fn runner(
                     }
                     Err(_) => {
                         tracing::debug!("cancelled");
-                        // Brim patch: its place in the global window stays used. The request can have
-                        // reached Discord, and a full window would stop the timer that wakes the
-                        // other queues.
+                        // Brim patch: its place in the period stays used. The request can have
+                        // reached Discord.
                         if let Some(b) = block.as_mut().filter(|_| is_probe) {
                             b.probe = None;
                         }

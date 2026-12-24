@@ -170,7 +170,16 @@ fn age(id: &str) -> &'static str {
     }
 }
 
-/// Order after a wait of the whole bot: people who wait for an answer, then what protects a
+/// How many requests can have gone in the last period when this one goes: normal work leaves three
+/// in ten free for people who wait and for what protects a server.
+pub(crate) fn share(endpoint: &Endpoint, limit: u16) -> u16 {
+    match turn(endpoint) {
+        2 => limit - limit * 3 / 10,
+        _ => limit,
+    }
+}
+
+/// Order when the whole bot has to wait: people who wait for an answer, then what protects a
 /// server, then the rest.
 pub(crate) fn turn(endpoint: &Endpoint) -> u8 {
     use Method::{Delete, Get, Patch};

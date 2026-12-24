@@ -314,12 +314,12 @@ async fn two_limits_of_one_kind_stay_apart() {
     assert!(refusals <= 6, "{refusals} refusals of 19 mixed calls");
 }
 
-/// An answer without a limit holds nothing back: 40 of them take no window.
+/// An answer without a limit holds nothing back: 30 of them take no window.
 #[tokio::test]
 async fn a_kind_without_a_limit_runs_on() {
     let s = set().await;
     let start = Instant::now();
-    let logs = join_all((1..=40).map(|_| async {
+    let logs = join_all((1..=30).map(|_| async {
         // The empty answer is no audit log: only the request counts here.
         let _ = s.http.audit_log(Id::new(1)).await;
     }));
@@ -387,8 +387,8 @@ async fn calls_without_an_answer_keep_their_place() {
     let limiter = RateLimiter::default();
     let call = |i: u32| {
         limiter.acquire(Endpoint {
-            method: Method::Get,
-            path: format!("channels/{i}"),
+            method: Method::Put,
+            path: format!("guilds/{i}/bans/1"),
         })
     };
     let start = Instant::now();
@@ -486,6 +486,56 @@ async fn a_long_wait_goes_back_to_the_caller() {
     assert!(start.elapsed() < short);
     assert_eq!(s.refusals(), 1, "only the rename reached Discord");
     s.role(7).await;
+}
+
+/// The most requests that reached the stand-in in any second.
+fn busiest_second(s: &Set) -> usize {
+    let seen = &s.stand.lock().unwrap().seen;
+    let from = |at: &Instant| {
+        let in_time = |s: &&(Instant, String, u16)| s.0 >= *at && s.0 - *at < WINDOW;
+        seen.iter().filter(in_time).count()
+    };
+    seen.iter().map(|(at, ..)| from(at)).max().unwrap_or(0)
+}
+
+/// Discord takes 50 requests of a bot in a second. Normal work leaves a part of them free, so a ban
+/// goes at once also when the bot is busy.
+#[tokio::test]
+async fn normal_work_leaves_room_for_protection() {
+    let s = set().await;
+    let work = join_all((1..=120).map(|channel| s.message(channel)));
+    let bans = async {
+        let mut slowest = Duration::ZERO;
+        for i in 1..=5 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let start = Instant::now();
+            s.ban(i).await;
+            slowest = slowest.max(start.elapsed());
+        }
+        slowest
+    };
+    let (_, slowest) = tokio::join!(work, bans);
+    assert!(slowest < Duration::from_millis(200), "{slowest:?}");
+    let stand = s.stand.lock().unwrap();
+    let mut messages = stand.seen.iter().filter(|s| s.1.contains("messages"));
+    let (first, last) = (messages.next().unwrap().0, messages.next_back().unwrap().0);
+    assert!(last - first > Duration::from_millis(2900), "35 in a second");
+}
+
+/// A count that starts again each second lets the end of one and the start of the next through
+/// together.
+#[tokio::test]
+async fn no_second_has_more_than_the_limit() {
+    let s = set().await;
+    let ban_in = |server: u64| {
+        let ban = s.http.create_ban(Id::new(server), Id::new(1));
+        async move { ban.await.unwrap() }
+    };
+    ban_in(500).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    join_all((1..=120).map(ban_in)).await;
+    let most = busiest_second(&s);
+    assert!((45..=50).contains(&most), "{most}");
 }
 
 /// The bot's second client goes through the same limiter.
