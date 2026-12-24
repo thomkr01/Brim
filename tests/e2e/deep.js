@@ -622,6 +622,9 @@ async function extras(browser) {
       if (bad || !done.includes('is protected')) fail('auto setup', `result: "${done}"${bad ? ' (error toast)' : ''}`);
       else note('auto setup', (await page.locator('.setup').innerText()).replace(/\s+/g, ' ').slice(0, 160));
       if (page.errs.length) fail('auto setup', page.errs.join(' | '));
+      // A role above Brim's with Administrator, as on many servers: the later parts measure the
+      // Compatibility check and the Overview with an issue that Brim cannot fix.
+      await fetch(`${mock}/_strict/as_owner`, { method: 'POST', body: JSON.stringify({ method: 'PATCH', path: `/guilds/${G}/roles/400000000000000008`, body: { permissions: '8' } }) });
     }
     // Error toast stays until clicked (PITFALLS 6).
     await page.goto(`${base}/#/${G}/notes`);
@@ -746,6 +749,20 @@ const findOverflow = () => {
     if (!p || p === document.body || /auto|scroll/.test(getComputedStyle(p).overflowX)) continue;
     const pr = p.getBoundingClientRect();
     if (r.left < pr.left - 1 || r.right > pr.right + 1) bad.push(`${name(el)} sticks out of ${name(p)}${el.textContent.trim() ? ` ("${el.textContent.trim().slice(0, 30)}")` : ''}`);
+    // A card keeps the same space on both sides: a box in it stays inside its padding.
+    else if (p.matches('.card')) {
+      const pc = getComputedStyle(p), il = pr.left + parseFloat(pc.borderLeftWidth) + parseFloat(pc.paddingLeft), ir = pr.right - parseFloat(pc.borderRightWidth) - parseFloat(pc.paddingRight);
+      if (r.left < il - 1 || r.right > ir + 1) bad.push(`${name(el)} runs into the padding of ${name(p)}${el.textContent.trim() ? ` ("${el.textContent.trim().slice(0, 30)}")` : ''}`);
+    }
+  }
+  // Every line of a list row with a sign starts at one edge (the sign has its own place at the side).
+  for (const li of document.querySelectorAll('main ul.checks li')) {
+    if (!vis(li)) continue;
+    const r = document.createRange(); r.selectNodeContents(li);
+    // a line that holds a bold part and plain text has one rect for each: only the first of each line counts
+    const firsts = [...r.getClientRects()].filter((x) => x.width > 1).reduce((a, x) => (a.length && Math.abs(a[a.length - 1].top - x.top) < 2 ? a : [...a, x]), []);
+    const edges = [...new Set(firsts.map((x) => Math.round(x.left)))];
+    if (edges.length > 1) bad.push(`lines of a list row start at ${edges.join(' and ')}: "${li.textContent.trim().slice(0, 30)}"`);
   }
   // text on top of other text
   for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
