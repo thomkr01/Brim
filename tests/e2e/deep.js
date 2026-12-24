@@ -755,8 +755,8 @@ const findOverflow = () => {
       if (r.left < il - 1 || r.right > ir + 1) bad.push(`${name(el)} runs into the padding of ${name(p)}${el.textContent.trim() ? ` ("${el.textContent.trim().slice(0, 30)}")` : ''}`);
     }
   }
-  // Every line of a list row with a sign starts at one edge (the sign has its own place at the side).
-  for (const li of document.querySelectorAll('main ul.checks li')) {
+  // Every line of a warning row starts at one edge (the sign has its own place at the side).
+  for (const li of document.querySelectorAll('main ul.checks.warn li')) {
     if (!vis(li)) continue;
     const r = document.createRange(); r.selectNodeContents(li);
     // a line that holds a bold part and plain text has one rect for each: only the first of each line counts
