@@ -26,7 +26,8 @@ ROLES = [
     # Harmless roles a Reaction roles menu may offer, Brim's own role above them, and one above Brim.
     {"id": "400000000000000004", "name": "Gamer", "position": 4},
     {"id": "400000000000000005", "name": "Artist", "position": 5},
-    {"id": "400000000000000009", "name": "Brim", "position": 10},
+    # Discord marks the role of a bot as managed and names the bot in its tags.
+    {"id": "400000000000000009", "name": "Brim", "position": 10, "managed": True, "tags": {"bot_id": "1"}},
     {"id": "400000000000000008", "name": "Boss", "position": 11},
 ]
 STAFF = {"200000000000000001", "200000000000000002", "200000000000000003"}
