@@ -13,7 +13,7 @@ const run = async (browser) => {
   const check = (ok, what) => { if (!ok) failed.push(`unsaved: ${what}`); };
   psql(`delete from notes where guild_id = ${G} and text like 'e2e unsaved%'; delete from embeds where guild_id = ${G} and name = 'e2e unsaved'`);
   // The command page lists what the bot published; this database has no bot.
-  psql(`insert into bot_previews (messages) values (jsonb_build_object('commands', jsonb_build_object('commands', jsonb_build_array(jsonb_build_object('name', 'ping', 'what', 'e2e', 'usage', 'ping', 'category', 'Other', 'aliases', '[]'::jsonb, 'slash', '[]'::jsonb)), 'safety', '[]'::jsonb))) on conflict (id) do nothing`);
+  psql(`insert into bot_previews (messages) values (jsonb_build_object('commands', jsonb_build_object('commands', jsonb_build_array(jsonb_build_object('name', 'ping', 'what', 'e2e', 'usage', 'ping', 'category', 'Other', 'aliases', '[]'::jsonb, 'slash', '[]'::jsonb)), 'safety', '[]'::jsonb))) on conflict (id) do update set messages = bot_previews.messages || excluded.messages`);
   const ctx = await context(browser, { viewport: { width: 1280, height: 900 } });
   await ctx.addCookies([{ name: 'oauth_state', value: 's', url: base }]);
   const page = await ctx.newPage();
