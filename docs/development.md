@@ -4,7 +4,7 @@
 
 ## Without Docker
 
-You need a recent stable Rust toolchain and Postgres 16.
+You need Rust through rustup and Postgres 16. `rust-toolchain.toml` names the Rust version, and rustup installs it on the first `cargo` command.
 
 ```sh
 set -a;. ./.env; set +a       # the programs read the environment, not .env

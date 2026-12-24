@@ -1,0 +1,4 @@
+# The one Rust version of this repository. rustup reads it here, the CI jobs read it, and the
+# Dockerfile must name the same one (tools/rust-check.mjs). Move both in one change.
+[toolchain]
+channel = "1.100.1"

@@ -79,10 +79,13 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Rust version
+        run: node "$GITHUB_WORKSPACE/tools/rust-check.mjs" --env >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          # Pinned by commit, the action no longer reads the toolchain from its ref name.
-          toolchain: stable
+          toolchain: ${{ env.RUST }}
+      - name: One Rust version everywhere
+        run: node tools/rust-check.mjs
       - name: New pitfalls entries are files of their own
         run: node tools/pitfalls-check.mjs
       - name: Roles and channels are made through the shared code
@@ -104,10 +107,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Rust version
+        run: node "$GITHUB_WORKSPACE/tools/rust-check.mjs" --env >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          # Pinned by commit, the action no longer reads the toolchain from its ref name.
-          toolchain: stable
+          toolchain: ${{ env.RUST }}
           components: rustfmt, clippy
       - name: Format
         run: cargo fmt --all -- --check
@@ -147,10 +151,11 @@ jobs:
         working-directory: crates/dashboard/ui
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Rust version
+        run: node "$GITHUB_WORKSPACE/tools/rust-check.mjs" --env >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          # Pinned by commit, the action no longer reads the toolchain from its ref name.
-          toolchain: stable
+          toolchain: ${{ env.RUST }}
           components: clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -193,10 +198,10 @@ jobs:
       - id: diff
         env:
           BEFORE: ${{ github.event.before }}
-          SWEEP_PATHS: '^(crates/(dashboard|core|antinuke|automod|logging)/|tests/e2e/|tools/e2e-lint\.mjs$|assets/|vendor/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)'
+          SWEEP_PATHS: '^(crates/(dashboard|core|antinuke|automod|logging)/|tests/e2e/|tools/e2e-lint\.mjs$|assets/|vendor/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)'
           UPDATER_PATHS: '^(scripts/(updater|attest|env-keys|updater-swap)\.sh$|scripts/(random-keys|old-volumes)\.txt$|scripts/verifier\.pin$|Dockerfile$|docker-compose\.yml$|tests/e2e/updater\.sh$|\.github/workflows/ci\.yml$)'
           # What the images take that the Rust checks do not build: the Dockerfile and the files it copies.
-          IMAGE_PATHS: '^(Dockerfile|\.dockerignore|scripts/(updater\.sh|attest\.sh|verifier\.pin)|\.github/workflows/ci\.yml)$|^(vendor|assets)/'
+          IMAGE_PATHS: '^(rust-toolchain\.toml|Dockerfile|\.dockerignore|scripts/(updater\.sh|attest\.sh|verifier\.pin)|\.github/workflows/ci\.yml)$|^(vendor|assets)/'
         run: |
           case "$GITHUB_REF" in refs/heads/main) ;; refs/heads/*) BEFORE=$(git merge-base origin/main "$GITHUB_SHA") ;; esac
           if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
@@ -289,10 +294,11 @@ jobs:
       E2E_OUT: ${{ github.workspace }}/e2e-out
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Rust version
+        run: node "$GITHUB_WORKSPACE/tools/rust-check.mjs" --env >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          # Pinned by commit, the action no longer reads the toolchain from its ref name.
-          toolchain: stable
+          toolchain: ${{ env.RUST }}
           targets: wasm32-unknown-unknown
       # A branch or main run builds the dashboard server and the web app light: a low optimisation
       # level, no fat LTO. A release tag whose commit has no green e2e yet keeps the profile that ships.
@@ -387,10 +393,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Rust version
+        run: node "$GITHUB_WORKSPACE/tools/rust-check.mjs" --env >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          # Pinned by commit, the action no longer reads the toolchain from its ref name.
-          toolchain: stable
+          toolchain: ${{ env.RUST }}
           targets: wasm32-unknown-unknown
       # The same profile as a branch run of e2e, so the cache keys match.
       - name: Light build profile
