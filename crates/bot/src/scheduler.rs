@@ -15,6 +15,7 @@ use std::{
     sync::{atomic::Ordering::Relaxed, Arc},
     time::Duration,
 };
+use twilight_http_ratelimiting::pace;
 use twilight_model::id::{
     marker::{GuildMarker, UserMarker},
     Id,
@@ -933,7 +934,8 @@ async fn run_one(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
 async fn settle(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
     let _held = Forget(job.id);
     let max = job_max(lane);
-    let ran = tokio::time::timeout(max, Box::pin(dispatch(app, &job)))
+    let run = pace::once(job.id, Box::pin(dispatch(app, &job)));
+    let ran = tokio::time::timeout(max, run)
         .await
         .unwrap_or_else(|_| Err(Overran(max.as_secs() / 60).into()));
     ended(app, lane, job, ran).await;

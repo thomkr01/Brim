@@ -119,7 +119,7 @@ use std::{
     },
     time::Duration,
 };
-use twilight_http_ratelimiting::{Endpoint, RateLimiter};
+use twilight_http_ratelimiting::{Endpoint, RateLimiter, pace};
 use twilight_model::{
     channel::{ChannelType, message::AllowedMentions},
     guild::{
@@ -2996,6 +2996,11 @@ impl Client {
             mut path,
             use_authorization_token,
         } = request;
+
+        // Brim patch: a message that is sent again after a lost answer does not stand twice.
+        let body = body.map(|b| {
+            pace::with_nonce(method == Method::Post, &path, &b).unwrap_or(b)
+        });
 
         let protocol = if self.use_http { "http" } else { "https" };
         let host = self.proxy.as_deref().unwrap_or("discord.com");

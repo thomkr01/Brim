@@ -1,6 +1,27 @@
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
-@@ -3078,12 +3078,17 @@
+@@ -119,7 +119,7 @@
+     },
+     time::Duration,
+ };
+-use twilight_http_ratelimiting::{Endpoint, RateLimiter};
++use twilight_http_ratelimiting::{Endpoint, RateLimiter, pace};
+ use twilight_model::{
+     channel::{ChannelType, message::AllowedMentions},
+     guild::{
+@@ -2997,6 +2997,11 @@
+             use_authorization_token,
+         } = request;
+ 
++        // Brim patch: a message that is sent again after a lost answer does not stand twice.
++        let body = body.map(|b| {
++            pace::with_nonce(method == Method::Post, &path, &b).unwrap_or(b)
++        });
++
+         let protocol = if self.use_http { "http" } else { "https" };
+         let host = self.proxy.as_deref().unwrap_or("discord.com");
+ 
+@@ -3078,12 +3083,17 @@
          if let Some(i) = path.find('?') {
              path.truncate(i);
          }

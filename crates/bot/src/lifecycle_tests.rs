@@ -2939,3 +2939,53 @@ async fn a_cause_for_staff_is_told_once_and_not_tried_again() {
         .await;
     t.cleanup().await;
 }
+
+/// A job that runs again after a lost answer sends the same message with the same nonce, so
+/// Discord shows it once. Other work, and a command of staff, are messages of their own.
+#[tokio::test]
+async fn a_job_that_runs_again_does_not_post_twice() {
+    let Some(t) = T::on_own_shard(31).await else {
+        return;
+    };
+    let cfg = json!({"logging": {"routes": {"mod_command": "42"}}});
+    t.server_config(0, t.owner(), cfg).await;
+    t.app
+        .log_public
+        .lock()
+        .unwrap()
+        .insert((t.g(0), Id::new(42)), (false, std::time::Instant::now()));
+    let nonces = || -> Vec<String> {
+        let m = t.mock.lock().unwrap();
+        let posts = m.log.iter().filter(|l| l.contains("/channels/42/messages"));
+        posts
+            .map(|l| {
+                let after = l.split_once(r#""enforce_nonce":true,"nonce":""#);
+                after.map_or(String::new(), |(_, n)| n.split('"').next().unwrap().into())
+            })
+            .collect()
+    };
+    for (id, down) in [(9_100_001, true), (9_100_001, false), (9_100_002, false)] {
+        t.set(|m| m.fail_message_5xx = down);
+        let job = jobs::Job {
+            id,
+            guild_id: t.g(0).get() as i64,
+            kind: "old_cases_log".into(),
+            payload: json!({"count": 3, "days": 30}),
+            attempts: 0,
+        };
+        super::settle(&t.app, jobs::Lane::Light, job).await;
+        // The next try writes a later time in the log.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    }
+    let n = nonces();
+    assert_eq!(n.len(), 3);
+    assert!(!n[0].is_empty());
+    assert_eq!(n[0], n[1], "the same work");
+    assert_ne!(n[1], n[2], "other work");
+    let post = || t.app.http.create_message(Id::new(42)).content("hi");
+    for _ in 0..2 {
+        post().await.unwrap();
+    }
+    assert_eq!(nonces()[3..], ["", ""]);
+    t.cleanup().await;
+}

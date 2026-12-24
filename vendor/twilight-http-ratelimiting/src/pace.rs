@@ -6,6 +6,7 @@ use crate::{Endpoint, Method, RateLimitHeaders};
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 use std::{
     future::Future,
+    hash::{DefaultHasher, Hash, Hasher},
     sync::OnceLock,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -16,6 +17,60 @@ pub static ON_INVALID: OnceLock<fn(u16)> = OnceLock::new();
 tokio::task_local! {
     /// The longest wait the running task takes in place.
     static MAX_WAIT: Duration;
+    /// The work that may run again after a lost answer.
+    static ONCE: i64;
+}
+
+/// Runs `f`, work with this number that runs again when an answer is lost. A message that it sends
+/// again with the same content goes with the same nonce: for a few minutes, Discord then answers
+/// with the message that is there.
+pub async fn once<F: Future>(work: i64, f: F) -> F::Output {
+    ONCE.scope(work, f).await
+}
+
+/// Seconds in which Discord knows a nonce, and more.
+const LAST_TRY: u64 = 600;
+
+/// The body of this request with a nonce, when it sends a message in [`once`]. A body with files
+/// has none.
+pub fn with_nonce(post: bool, path: &str, body: &[u8]) -> Option<Vec<u8>> {
+    let work = ONCE.try_with(|work| *work).ok()?;
+    let parts: Vec<&str> = path.trim_matches(['/', '?']).split('/').collect();
+    let ["channels", channel, "messages"] = parts[..] else {
+        return None;
+    };
+    let rest = body.strip_prefix(b"{").filter(|_| post)?;
+    let own = b"\"nonce\":";
+    if rest.first() != Some(&b'"') || rest.windows(own.len()).any(|w| w == own) {
+        return None;
+    }
+    let mut hasher = DefaultHasher::new();
+    (work, channel).hash(&mut hasher);
+    // A log holds the time it is written, and the next try has a later one. Any other time counts:
+    // two messages can differ in it alone.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut times = body;
+    while let Some(at) = times.windows(3).position(|w| w == b"<t:") {
+        let (text, time) = times.split_at(at + 3);
+        text.hash(&mut hasher);
+        let end = time.iter().take_while(|b| b.is_ascii_digit()).count();
+        let at = std::str::from_utf8(&time[..end]).ok();
+        let at = at.and_then(|t| t.parse::<u64>().ok()).unwrap_or(0);
+        if !(now.saturating_sub(LAST_TRY)..=now).contains(&at) {
+            at.hash(&mut hasher);
+        }
+        times = &time[end..];
+    }
+    times.hash(&mut hasher);
+    let mut out = format!(
+        r#"{{"enforce_nonce":true,"nonce":"{}","#,
+        hasher.finish()
+    )
+    .into_bytes();
+    out.extend_from_slice(rest);
+    Some(out)
 }
 
 /// Runs `f`; a request in it that Discord holds for longer than `max` ends with that time instead

@@ -341,6 +341,51 @@ mod tests {
         assert!(b.wait(old).await.is_zero());
     }
 
+    /// The next try of a job has the nonce of the first one, also when it writes its log later. A
+    /// message with another content, channel or time to come is another message.
+    #[tokio::test]
+    async fn only_the_same_message_of_the_same_work_has_the_same_nonce() {
+        use twilight_http_ratelimiting::pace::{once, with_nonce};
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let of = |work, channel: u64, text: String| async move {
+            let path = format!("channels/{channel}/messages");
+            let body = json!({ "content": text }).to_string();
+            let new = once(work, async { with_nonce(true, &path, body.as_bytes()) }).await;
+            let v: Value = serde_json::from_slice(&new.unwrap()).unwrap();
+            assert_eq!(
+                (&v["content"], &v["enforce_nonce"]),
+                (&json!(text), &json!(true))
+            );
+            let nonce = v["nonce"].as_str().unwrap().to_string();
+            assert!(nonce.len() <= 25, "Discord's limit");
+            nonce
+        };
+        let log = |at| format!("Locked <t:{at}:F>");
+        let first = of(1, 5, log(now - 60)).await;
+        assert_eq!(first, of(1, 5, log(now)).await);
+        assert_ne!(first, of(2, 5, log(now)).await);
+        assert_ne!(first, of(1, 6, log(now)).await);
+        assert_ne!(
+            of(1, 5, log(now + 600)).await,
+            of(1, 5, log(now + 900)).await
+        );
+        let text = br#"{"content":"a"}"#;
+        assert!(with_nonce(true, "channels/5/messages", text).is_none());
+        let own = br#"{"content":"a","nonce":"7"}"#;
+        for (post, path, body) in [
+            (true, "channels/5/messages", &own[..]),
+            (true, "channels/5/messages", b"{}"),
+            (false, "channels/5/messages", text),
+            (true, "channels/5/messages/6/crosspost", text),
+        ] {
+            let new = once(1, async { with_nonce(post, path, body) }).await;
+            assert!(new.is_none(), "{path}");
+        }
+    }
+
     /// The row of a wait of every call is read back as one.
     #[test]
     fn a_wait_of_every_call_is_read() {

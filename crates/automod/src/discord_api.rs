@@ -3,7 +3,10 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
-use twilight_http_ratelimiting::{pace::Answer, Endpoint, Method, RateLimiter};
+use twilight_http_ratelimiting::{
+    pace::{self, Answer},
+    Endpoint, Method, RateLimiter,
+};
 
 const API: &str = "https://discord.com/api/v10";
 /// Name of the keyword rule the bot keeps in step with the word lists.
@@ -373,6 +376,15 @@ impl Api {
             req
         };
         let endpoint = endpoint(&req);
+        let once = req.try_clone().and_then(|r| r.build().ok()).and_then(|r| {
+            let path = r.url().path().rsplit_once("/v10")?.1;
+            let post = *r.method() == reqwest::Method::POST;
+            pace::with_nonce(post, path, r.body()?.as_bytes()?)
+        });
+        let req = match once {
+            Some(body) => req.body(body),
+            None => req,
+        };
         for n in 1..=tries {
             let permit = match (&self.limiter, &endpoint) {
                 (Some(l), Some(e)) => {
