@@ -36,7 +36,7 @@ fn set_hash() -> String {
     hex(&h.finalize())
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 

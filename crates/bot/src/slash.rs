@@ -2,7 +2,8 @@
 //! permissions (spec 2.6), the bot checks permits instead.
 use anyhow::Result;
 use brim_automod::lockdown::{kind_from, LockKind};
-use brim_core::{duration, permits};
+use brim_core::{bot_noted, duration, permits};
+use sha2::{Digest, Sha256};
 use twilight_model::{
     application::{
         command::{Command, CommandType},
@@ -464,11 +465,26 @@ pub fn definitions() -> Vec<Command> {
     defs
 }
 
+/// The `bot_noted` row with the hash of the commands that Discord has. It is a mark, not a problem.
+const SENT: &str = "commands";
+
+/// Sends the commands to Discord when they are not the ones it has: at the first start of a
+/// version that changed them.
 pub async fn register(app: &App) -> Result<()> {
+    let all = definitions();
+    let mut h = Sha256::new();
+    h.update(app.me.get().to_string());
+    h.update(serde_json::to_vec(&all)?);
+    let now = crate::app_emojis::hex(&h.finalize());
+    let sent = bot_noted::all(&app.pool).await?;
+    if sent.contains(&(SENT.into(), now.clone())) {
+        return Ok(());
+    }
     app.http
         .interaction(Id::new(app.me.get()))
-        .set_global_commands(&definitions())
+        .set_global_commands(&all)
         .await?;
+    bot_noted::set(&app.pool, SENT, Some(&now)).await?;
     Ok(())
 }
 

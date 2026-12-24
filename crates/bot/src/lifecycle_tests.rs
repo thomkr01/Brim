@@ -2989,3 +2989,20 @@ async fn a_job_that_runs_again_does_not_post_twice() {
     assert_eq!(nonces()[3..], ["", ""]);
     t.cleanup().await;
 }
+
+/// Discord gets the commands at the first start, and again only when they are not the same.
+#[tokio::test]
+async fn the_commands_are_sent_only_when_they_changed() {
+    let Some(t) = T::in_own_database("commands").await else {
+        return;
+    };
+    let sent = || t.calls("/commands [");
+    crate::slash::register(&t.app).await.unwrap();
+    crate::slash::register(&t.app).await.unwrap();
+    assert_eq!(sent(), 1);
+    t.exec("UPDATE bot_noted SET detail = 'older' WHERE what = 'commands' AND $1 = $1")
+        .await;
+    crate::slash::register(&t.app).await.unwrap();
+    assert_eq!(sent(), 2);
+    t.drop_database().await;
+}

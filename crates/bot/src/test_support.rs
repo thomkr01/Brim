@@ -965,6 +965,7 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             let ch = json!({"id": id.to_string(), "type": kind, "guild_id": g, "name": b["name"].as_str().unwrap_or("ticket")});
             (200, ch.to_string())
         }
+        ("PUT", ["applications", _, "commands"]) => (200, "[]".into()),
         ("POST", ["channels", c, "messages"]) if m.fail_channels.contains(&n(c)) => err(403, 50001),
         ("POST", ["channels", _, "messages"]) if m.fail_message => err(403, 50013),
         ("POST", ["channels", "77", "messages"]) if m.dms_closed => err(403, 50007),
