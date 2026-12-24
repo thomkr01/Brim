@@ -315,6 +315,11 @@ pub(crate) async fn reads_cached(
         let st = st.clone();
         tokio::spawn(async move { read_stored(&st, guild).await })
     };
+    let list = format!("/guilds/{guild}/channels");
+    let held = match edit {
+        true => None,
+        false => st.discord.held(&list).await,
+    };
     Ok(match stored {
         Some((at, .., r)) if edit => {
             if at.elapsed() >= READS_FRESH {
@@ -324,13 +329,21 @@ pub(crate) async fn reads_cached(
         }
         Some((at, _, w, r)) if w == st.discord.writes() && at.elapsed() < READS_NOW => (r, true),
         // Discord holds the channel list back now: the last read at once, a new one meanwhile.
-        Some((.., r)) if st.discord.held(&format!("/guilds/{guild}/channels")) => {
+        Some((at, .., r)) if held.is_some() => {
             renew();
+            crate::discord::used_known(at.elapsed(), held.unwrap_or_default());
             (r, false)
         }
-        Some((.., r)) => match tokio::time::timeout(READ_WAIT, renew()).await {
+        Some((at, .., r)) => match tokio::time::timeout(READ_WAIT, renew()).await {
             Ok(Ok(Ok(new))) => (new, true),
-            _ => (r, false),
+            no => {
+                let wait = match no {
+                    Ok(Ok(Err(ApiError::Wait(wait)))) => wait,
+                    _ => std::time::Duration::ZERO,
+                };
+                crate::discord::used_known(at.elapsed(), wait);
+                (r, false)
+            }
         },
         None => (read_stored(st, guild).await?, true),
     })
@@ -353,9 +366,13 @@ pub(crate) async fn live_edit(st: &AppState, guild: i64, config: &Value) -> Resu
     Ok(live_from(&st.db, guild, config, r).await?)
 }
 
-/// [`live`] for the Channel Setup page load: the read is kept for the edits that follow.
+/// [`live`] for the Channel Setup page load: the read is kept for the edits that follow. While
+/// Discord holds the read back, it is the last one, and the page says so.
 pub(crate) async fn live_keep(st: &AppState, guild: i64, config: &Value) -> Result<Live, ApiError> {
-    let r = read_stored(st, guild).await?;
+    let r = match read_stored(st, guild).await {
+        Err(ApiError::Wait(_)) => reads_cached(st, guild, false).await?.0,
+        r => r?,
+    };
     Ok(live_from(&st.db, guild, config, r).await?)
 }
 
@@ -1333,7 +1350,7 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
         st.discord
             .call(Method::PATCH, &format!("/channels/{ch}"), Some(name))
             .await
-            .map_err(|_| ApiError::BadRequest("Discord refused the new name. Check that Brim may manage that channel, then try again.".into()))?;
+            .map_err(|e| ApiError::or_wait(&e, ApiError::BadRequest("Discord refused the new name. Check that Brim may manage that channel, then try again.".into())))?;
         log_by(
             &st,
             &s,
@@ -2774,9 +2791,10 @@ async fn rescue_claim(State(st): State<AppState>, s: Sess, Json(b): Json<Claim>)
     // without Brim gets the wrong-key answer, is not counted and posts nothing; guessing the
     // 32-byte key is hopeless, and only the key's holder can use up its code tries.
     // An error too: Discord may answer 403 for a server Brim is not in.
-    if !matches!(st.discord.guild_name(guild).await, Ok(Some(_))) {
-        return Err(ApiError::Forbidden("invalid rescue key or code"));
-    }
+    let wrong = || ApiError::Forbidden("invalid rescue key or code");
+    let name = st.discord.guild_name(guild).await;
+    name.map_err(|e| ApiError::or_wait(&e, wrong()))?
+        .ok_or_else(wrong)?;
     let Ok(discord_owner) = st.discord.guild_owner_fresh(guild).await?.parse::<i64>() else {
         return Err(ApiError::BadRequest(
             "Discord did not name the server's owner. Try again; the rescue key was not used."

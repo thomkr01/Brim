@@ -1,17 +1,27 @@
 use anyhow::{Context, Result};
+use axum::{extract::Request, middleware::Next, response::Response};
+use brim_automod::{
+    discord_api::{limits, Limited},
+    waits,
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use twilight_http_ratelimiting::{Endpoint, Method, RateLimiter};
 
 /// How long owner and member lookups are reused, so page loads do not drain the bot's rate limit.
 const MEMO_TTL: Duration = Duration::from_secs(30);
 /// How long [`Discord::call`] reuses a GET answer: one page load's parallel handlers share one
 /// request, and a change made in Discord itself shows on the next load. A dashboard write clears it.
 const GET_TTL: Duration = Duration::from_secs(2);
-/// The most a request waits in all for Discord's rate limit before its 429 goes back.
-const WAIT_BUDGET: f64 = 15.0;
+/// The most a request waits in all for Discord's rate limit before the page says so.
+const WAIT_BUDGET: Duration = Duration::from_secs(15);
+/// How a page call waits: 3 more tries, and [`WAIT_BUDGET`] in all.
+const PAGE: (u32, Duration) = (3, WAIT_BUDGET);
+/// One try and no wait.
+const AT_ONCE: (u32, Duration) = (0, Duration::ZERO);
 /// How long [`Discord::known`] keeps the last answer it got, as the pages keep their last read
 /// (`ops::READS_MAX`).
 const KNOWN_MAX: Duration = Duration::from_secs(600);
@@ -24,6 +34,8 @@ pub(crate) const ONBOARDING_WHY: &str =
 tokio::task_local! {
     static TOUCHED: Arc<Mutex<Touched>>;
     static PACE: Arc<Pace>;
+    /// The age of the oldest last known answer that this page load used, and Discord's wait for it.
+    static KNOWN_AGE: std::cell::Cell<Option<(Duration, Duration)>>;
 }
 
 /// The channels and roles a setup wrote in Discord, noted by every write of [`Discord::send`]
@@ -228,8 +240,7 @@ pub struct Discord {
 /// This process's view of Discord's rate limits; every bot request goes through [`Discord::send`].
 #[derive(Default)]
 pub struct Limits {
-    /// "METHOD /path" (or "global") to when Discord opens it again, from its rate limit headers.
-    until: Mutex<std::collections::HashMap<String, Instant>>,
+    limiter: std::sync::OnceLock<RateLimiter>,
     /// One lock per GET path, so handlers that ask at once share one request.
     flights: Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Counts writes: a GET that was under way during a write does not store its answer.
@@ -271,10 +282,65 @@ impl Guild {
     }
 }
 
-/// Whether `e` is Discord's 429 (its rate limit), not a refusal.
-fn limited(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<reqwest::Error>().and_then(|e| e.status())
-        == Some(reqwest::StatusCode::TOO_MANY_REQUESTS)
+/// The answer header when the page shows Brim's last read and not what Discord says now: the age of
+/// it, and how long Discord asks Brim to wait (0: Discord is only slow), in seconds. The page says
+/// so (`common::say_old` in the web app).
+const KNOWN_HEADER: &str = "x-brim-known";
+
+/// This page load uses an answer of this age, because Discord gave no new one.
+pub(crate) fn used_known(age: Duration, wait: Duration) {
+    let _ = KNOWN_AGE.try_with(|k| k.set(k.get().max(Some((age, wait)))));
+}
+
+/// Marks a page load that shows Brim's last read.
+pub(crate) async fn mark_known(req: Request, next: Next) -> Response {
+    if req.method() != axum::http::Method::GET {
+        return next.run(req).await;
+    }
+    let run = async {
+        let res = next.run(req).await;
+        (res, KNOWN_AGE.with(std::cell::Cell::get))
+    };
+    let (mut res, used) = KNOWN_AGE.scope(Default::default(), run).await;
+    if let Some((age, wait)) = used {
+        let v = format!("{} {}", age.as_secs(), wait.as_secs_f64().ceil());
+        let v = v.parse().expect("two numbers");
+        res.headers_mut().insert(KNOWN_HEADER, v);
+    }
+    res
+}
+
+/// How long Discord asks Brim to wait, when that is what `e` says.
+pub(crate) fn asked_to_wait(e: &anyhow::Error) -> Option<Duration> {
+    e.chain()
+        .find_map(|c| c.downcast_ref::<Limited>())
+        .map(|l| l.0)
+}
+
+/// [`asked_to_wait`] as every page says it.
+pub(crate) fn wait_text(wait: Duration) -> String {
+    let secs = wait.as_secs_f64().ceil().max(1.0) as u64;
+    let time = match secs {
+        1 => "1 second".into(),
+        2..=119 => format!("{secs} seconds"),
+        _ => format!("{} minutes", secs.div_ceil(60)),
+    };
+    format!("Discord asks Brim to wait. Try again in {time}.")
+}
+
+/// The limiter's name of a call to `path` (`/guilds/1/channels?limit=2`).
+fn endpoint(method: &reqwest::Method, path: &str) -> Result<Endpoint> {
+    let method = match *method {
+        reqwest::Method::GET => Method::Get,
+        reqwest::Method::POST => Method::Post,
+        reqwest::Method::PUT => Method::Put,
+        reqwest::Method::PATCH => Method::Patch,
+        reqwest::Method::DELETE => Method::Delete,
+        _ => anyhow::bail!("Discord has no {method} call"),
+    };
+    let path = path.split('?').next().unwrap_or(path);
+    let path = path.trim_start_matches('/').to_string();
+    Ok(Endpoint { method, path })
 }
 
 fn app_owner(app: Option<&serde_json::Value>) -> Option<String> {
@@ -406,18 +472,18 @@ impl Discord {
         path: String,
         max_age: Duration,
     ) -> Result<Option<serde_json::Value>> {
-        self.shared_get(&path, max_age, true, 3).await
+        self.shared_get(&path, max_age, true, PAGE).await
     }
 
     /// A bot GET that reuses an answer younger than `max_age`, and that handlers asking at once
-    /// share. 404 is None when `none_on_404`, else an error like any other failed status. `tries`
-    /// is how often a 429 is tried again (see [`Self::send_now`]).
+    /// share. 404 is None when `none_on_404`, else an error like any other failed status. `wait`
+    /// is how it waits for Discord's rate limit (see [`Self::send_now`]).
     async fn shared_get(
         &self,
         path: &str,
         max_age: Duration,
         none_on_404: bool,
-        tries: u32,
+        wait: (u32, Duration),
     ) -> Result<Option<serde_json::Value>> {
         // While a setup is planned, the server is the one in the plan.
         if let Some(r) = crate::plan::answer(&reqwest::Method::GET, path, None) {
@@ -446,7 +512,7 @@ impl Discord {
         }
         let writes = self.limits.writes.load(SeqCst);
         let r = self
-            .send_now(reqwest::Method::GET, path, None, tries)
+            .send_now(reqwest::Method::GET, path, None, wait)
             .await?;
         let v = if none_on_404 && r.status() == 404 {
             None
@@ -472,17 +538,11 @@ impl Discord {
         Ok(v)
     }
 
-    /// Bot GET through [`Self::shared_get`] (2 s); None when Discord answers 404.
-    /// Whether Discord's rate limit holds GET `path` (or every request) right now.
-    pub fn held(&self, path: &str) -> bool {
-        let u = self.limits.until.lock().unwrap();
-        let now = Instant::now();
-        let key = format!("GET {path}");
-        let held = [u.get(&key), u.get("global")]
-            .into_iter()
-            .flatten()
-            .any(|at| *at > now);
-        held
+    /// How long Discord's rate limit holds GET `path` (or every request) from now.
+    pub async fn held(&self, path: &str) -> Option<Duration> {
+        let e = endpoint(&reqwest::Method::GET, path).ok()?;
+        let wait = self.limiter().wait(e).await;
+        (!wait.is_zero()).then_some(wait)
     }
 
     /// How many writes this process sent to Discord: a read from before a write may be out of date.
@@ -490,8 +550,9 @@ impl Discord {
         self.limits.writes.load(SeqCst)
     }
 
+    /// Bot GET through [`Self::shared_get`] (2 s); None when Discord answers 404.
     pub async fn get_json(&self, path: &str) -> Result<Option<serde_json::Value>> {
-        self.shared_get(path, GET_TTL, true, 3).await
+        self.shared_get(path, GET_TTL, true, PAGE).await
     }
 
     /// A GET for a check or a view, never for a write that acts on the answer: what Discord says
@@ -510,26 +571,39 @@ impl Discord {
 
     async fn known_within(&self, path: &str, max_age: Duration) -> Result<serde_json::Value> {
         if crate::plan::holds(path) {
-            let v = self.shared_get(path, max_age, false, 0).await?;
+            let v = self.shared_get(path, max_age, false, AT_ONCE).await?;
             return Ok(v.unwrap_or_default());
         }
         let last = || {
             let k = self.limits.known.lock().unwrap();
             k.get(path)
                 .filter(|(at, _)| at.elapsed() < KNOWN_MAX)
-                .map(|(_, v)| v.clone())
+                .map(|(at, v)| (at.elapsed(), v.clone()))
         };
-        let Some(had) = last() else {
-            let v = self.shared_get(path, max_age, false, 3).await?;
+        let Some((age, had)) = last() else {
+            let v = self.shared_get(path, max_age, false, PAGE).await?;
             return Ok(v.unwrap_or_default());
         };
-        if self.held(path.split('?').next().unwrap_or(path)) {
-            return Ok(had);
+        let known = |age, wait, had| {
+            // Up to [`GET_TTL`], every read of a page is that old.
+            if age > GET_TTL {
+                used_known(age, wait);
+            }
+            Ok(had)
+        };
+        // Another request may wait for this path: do not wait behind it.
+        if let Some(wait) = self.held(path).await {
+            return known(age, wait, had);
         }
-        match self.shared_get(path, max_age, false, 0).await {
+        match self.shared_get(path, max_age, false, AT_ONCE).await {
             Ok(v) => Ok(v.unwrap_or_default()),
-            Err(e) if limited(&e) => Ok(last().unwrap_or(had)),
-            Err(e) => Err(e),
+            Err(e) => match asked_to_wait(&e) {
+                Some(wait) => {
+                    let (age, had) = last().unwrap_or((age, had));
+                    known(age, wait, had)
+                }
+                None => Err(e),
+            },
         }
     }
 
@@ -774,7 +848,7 @@ impl Discord {
     ) -> Result<serde_json::Value> {
         if method == reqwest::Method::GET && body.is_none() {
             return Ok(self
-                .shared_get(path, GET_TTL, false, 3)
+                .shared_get(path, GET_TTL, false, PAGE)
                 .await?
                 .unwrap_or_default());
         }
@@ -838,7 +912,8 @@ impl Discord {
         Ok(())
     }
 
-    /// Like `call` but hands back the raw response, for callers that branch on the status.
+    /// Like `call` but hands back the raw response, for callers that branch on the status. A 429 is
+    /// the error [`Limited`], as for every call.
     pub async fn send(
         &self,
         method: reqwest::Method,
@@ -849,14 +924,14 @@ impl Discord {
         if method == reqwest::Method::GET {
             return match planned {
                 Some(r) => r,
-                None => self.send_now(method, path, body, 3).await,
+                None => self.send_now(method, path, body, PAGE).await,
             };
         }
         // Only a write Discord took is noted.
         let noted = TOUCHED.try_with(|_| body.clone()).ok();
         let r = match planned {
             Some(r) => r?,
-            None => self.send_now(method, path, body, 3).await?,
+            None => self.send_now(method, path, body, PAGE).await?,
         };
         if let Some(body) = noted.filter(|_| r.status().is_success()) {
             let _ = TOUCHED.try_with(|t| t.lock().unwrap().note(path, body.as_ref()));
@@ -864,47 +939,43 @@ impl Discord {
         Ok(r)
     }
 
+    /// The limiter of this process.
+    pub fn limiter(&self) -> &RateLimiter {
+        self.limits.limiter.get_or_init(|| {
+            // Only Discord itself counts these calls together with the bot's.
+            let shared = self.api.starts_with("https://discord.com/");
+            waits::dashboard(if shared { waits::DASHBOARD_CALLS } else { 1000 })
+        })
+    }
+
+    /// Sends when Discord takes it. A wait past the budget comes back at once as [`Limited`], before
+    /// the call goes out. A background run ([`paced`]) has no budget and no last try.
     async fn send_now(
         &self,
         method: reqwest::Method,
         path: &str,
         body: Option<serde_json::Value>,
-        max_tries: u32,
+        (tries, budget): (u32, Duration),
     ) -> Result<reqwest::Response> {
-        // A 429, or a bucket Discord said is used up, waits the time Discord asks for and tries
-        // again, up to 3 times and 15 s in all. A longer wait returns the 429 at once: the page
-        // then says to try again, instead of retrying too early and failing after 30 s anyway
-        // (the test server, 11-18). The wait is shared: other requests on that path wait too.
-        let key = format!("{method} {}", path.split('?').next().unwrap_or(path));
-        // A background run ([`paced`]) has no budget and no last try.
+        let endpoint = endpoint(&method, path)?;
         let pace = PACE.try_with(Arc::clone).ok();
-        let (mut tries, mut waited) = (0, 0.0);
-        let budget = match &pace {
-            Some(_) => f64::INFINITY,
-            None => WAIT_BUDGET,
-        };
+        let start = Instant::now();
+        let mut tried = 0;
         loop {
-            let open = {
-                let u = self.limits.until.lock().unwrap();
-                [u.get(&key), u.get("global")]
-                    .into_iter()
-                    .flatten()
-                    .max()
-                    .copied()
+            let left = match &pace {
+                // It looks at `halt` between short waits.
+                Some(_) => Duration::from_secs(3),
+                None => budget.saturating_sub(start.elapsed()),
             };
-            if let Some(at) = open {
-                let wait = at
-                    .saturating_duration_since(Instant::now())
-                    .as_secs_f64()
-                    .min(budget - waited);
-                if wait > 0.0 {
-                    waited += wait;
-                    match &pace {
-                        Some(p) => p.wait(at).await?,
-                        None => tokio::time::sleep(Duration::from_secs_f64(wait)).await,
-                    }
+            let permit = self.limiter().acquire_within(endpoint.clone(), Some(left));
+            let permit = match (permit.await, &pace) {
+                (Ok(p), _) => p,
+                (Err(wait), Some(p)) => {
+                    p.wait(Instant::now() + wait).await?;
+                    continue;
                 }
-            }
+                (Err(wait), None) => return Err(Limited(wait).into()),
+            };
             if let Some(p) = &pace {
                 p.go()?;
             }
@@ -923,45 +994,25 @@ impl Discord {
                 self.limits.writes.fetch_add(1, SeqCst);
                 m.clear();
             }
-            let limited = res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
-            let h = res.headers();
-            // Finite only: "NaN" parses, and a NaN wait would panic in `from_secs_f64`.
-            let num = |k: &str| {
-                let n = h.get(k)?.to_str().ok()?.parse::<f64>().ok()?;
-                n.is_finite().then_some(n)
-            };
-            let wait = if limited {
-                Some(num("retry-after").unwrap_or(1.0))
-            } else if num("x-ratelimit-remaining") == Some(0.0) {
-                num("x-ratelimit-reset-after")
-            } else {
-                None
-            };
-            if limited {
-                // Which limit it was: "user" (this bot), "global" or "shared" (the resource's).
-                let scope = h.get("x-ratelimit-scope").and_then(|v| v.to_str().ok());
-                tracing::info!(%key, ?scope, ?wait, "Discord answered 429");
-            }
-            if let Some(wait) = wait {
-                let k = if h.contains_key("x-ratelimit-global") {
-                    "global"
-                } else {
-                    &key
-                };
-                let mut u = self.limits.until.lock().unwrap();
-                u.retain(|_, at| *at > Instant::now());
-                u.insert(
-                    k.into(),
-                    Instant::now() + Duration::from_secs_f64(wait.clamp(0.0, 172_800.0)),
-                );
-            }
-            if !limited || waited + wait.unwrap_or(0.0) > budget {
+            let answer = limits(&res);
+            let (wait, own) = (answer.wait(), answer.own_wait(&endpoint));
+            permit.answered(answer);
+            let Some(wait) = wait else {
                 return Ok(res);
+            };
+            // Which limit it was: "user" (this bot), "global" or "shared" (the resource's).
+            let scope = res.headers().get("x-ratelimit-scope");
+            tracing::info!(%method, path = path.split('?').next(), ?scope, ?wait, "Discord answered 429");
+            if pace.is_none() && (tried == tries || start.elapsed() + wait > budget) {
+                return Err(Limited(wait).into());
             }
-            if tries == max_tries && pace.is_none() {
-                return Ok(res);
+            match (own, &pace) {
+                (Some(own), Some(p)) => p.wait(Instant::now() + own).await?,
+                (Some(own), None) => tokio::time::sleep(own).await,
+                // The limiter holds the next try.
+                (None, _) => {}
             }
-            tries = tries.saturating_add(1);
+            tried = tried.saturating_add(1);
         }
     }
 
@@ -1190,7 +1241,13 @@ mod tests {
                 if HITS.fetch_add(1, Ordering::SeqCst) < 2 {
                     (
                         axum::http::StatusCode::TOO_MANY_REQUESTS,
-                        [("retry-after", "0")],
+                        [
+                            ("retry-after", "0"),
+                            ("x-ratelimit-bucket", "b"),
+                            ("x-ratelimit-limit", "5"),
+                            ("x-ratelimit-remaining", "0"),
+                            ("x-ratelimit-reset-after", "0.1"),
+                        ],
                     )
                         .into_response()
                 } else {
@@ -1216,8 +1273,8 @@ mod tests {
         assert!(res.status().is_success());
         assert_eq!(HITS.load(Ordering::SeqCst), 3);
         let at = std::time::Instant::now();
-        let res = d.send(reqwest::Method::GET, "/long", None).await.unwrap();
-        assert_eq!(res.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        let res = d.send(reqwest::Method::GET, "/long", None).await;
+        assert!(asked_to_wait(&res.unwrap_err()) > Some(Duration::from_secs(38)));
         assert!(at.elapsed() < Duration::from_secs(2));
     }
 
@@ -1233,7 +1290,14 @@ mod tests {
                     0 => r#"[{"id": "5"}]"#.into_response(),
                     _ => (
                         axum::http::StatusCode::TOO_MANY_REQUESTS,
-                        [("retry-after", "1"), ("x-ratelimit-scope", "shared")],
+                        [
+                            ("retry-after", "1"),
+                            ("x-ratelimit-scope", "user"),
+                            ("x-ratelimit-bucket", "b"),
+                            ("x-ratelimit-limit", "10"),
+                            ("x-ratelimit-remaining", "0"),
+                            ("x-ratelimit-reset-after", "20"),
+                        ],
                     )
                         .into_response(),
                 }
@@ -1258,7 +1322,76 @@ mod tests {
         assert_eq!(d.known(path).await.unwrap(), json!([{"id": "5"}]));
         assert_eq!(HITS.load(Ordering::SeqCst), 2);
         let e = d.call(reqwest::Method::GET, path, None).await.unwrap_err();
-        assert!(limited(&e), "{e:?}");
+        assert!(asked_to_wait(&e).is_some(), "{e:?}");
+    }
+
+    /// A wait that Discord has told is an answer with its seconds, and no call goes out for it. A
+    /// page that shows the last read says how old it is, and one that shows a new read does not.
+    #[tokio::test]
+    async fn a_known_wait_sends_no_call_and_an_old_read_says_its_age() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static HITS: AtomicU32 = AtomicU32::new(0);
+        let app = axum::Router::new().route(
+            "/guilds/1/channels",
+            axum::routing::get(|| async {
+                HITS.fetch_add(1, Ordering::SeqCst);
+                let limits = [
+                    ("x-ratelimit-bucket", "b"),
+                    ("x-ratelimit-limit", "10"),
+                    ("x-ratelimit-remaining", "0"),
+                    ("x-ratelimit-reset-after", "42"),
+                ];
+                (limits, r#"[{"id": "5"}]"#)
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let path = "/guilds/1/channels";
+        let d = Arc::new(mock(api));
+        let page = axum::Router::new()
+            .route(
+                "/",
+                axum::routing::get({
+                    let d = d.clone();
+                    move || async move { d.known(path).await.unwrap().to_string() }
+                }),
+            )
+            .layer(axum::middleware::from_fn(mark_known));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, page).await });
+        let age = || async {
+            let r = reqwest::get(&at).await.unwrap();
+            let age = r.headers().get(KNOWN_HEADER).cloned();
+            assert_eq!(r.text().await.unwrap(), r#"[{"id":"5"}]"#);
+            age.map(|a| a.to_str().unwrap().to_string())
+        };
+        assert_eq!(age().await, None);
+        tokio::time::sleep(GET_TTL + Duration::from_millis(1100)).await;
+        let said = age().await.unwrap();
+        let (age, wait) = said.split_once(' ').unwrap();
+        assert_eq!(age, "3");
+        assert!((36..=39).contains(&wait.parse::<u64>().unwrap()), "{said}");
+        let e = d.call(reqwest::Method::GET, path, None).await.unwrap_err();
+        assert_eq!(HITS.load(Ordering::SeqCst), 1);
+        let r = crate::ApiError::from(e).into_response();
+        assert_eq!(r.status(), 429);
+        let text = axum::body::to_bytes(r.into_body(), 500).await.unwrap();
+        let text = String::from_utf8(text.to_vec()).unwrap();
+        assert!(
+            text.contains("Discord asks Brim to wait. Try again in 3")
+                && text.contains(" seconds."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_wait_is_told_in_seconds_or_minutes() {
+        let t = |ms| wait_text(Duration::from_millis(ms));
+        assert!(t(200).ends_with("in 1 second."));
+        assert!(t(41_200).ends_with("in 42 seconds."));
+        assert!(t(121_000).ends_with("in 3 minutes."));
     }
 
     fn mock(api: String) -> Discord {
@@ -1316,6 +1449,8 @@ mod tests {
             axum::routing::post(|| async {
                 (
                     [
+                        ("x-ratelimit-bucket", "b"),
+                        ("x-ratelimit-limit", "5"),
                         ("x-ratelimit-remaining", "0"),
                         ("x-ratelimit-reset-after", "0.4"),
                     ],

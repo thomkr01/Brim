@@ -306,6 +306,8 @@ type Predicate = Box<dyn FnOnce(Option<Bucket>) -> bool + Send>;
 pub struct RateLimiter {
     /// Actor message sender.
     tx: mpsc::UnboundedSender<(actor::Message, Option<Predicate>)>,
+    /// Brim patch: what another program with the same token says, and who hears of the waits here.
+    notes: mpsc::UnboundedSender<pace::Note>,
 }
 
 impl RateLimiter {
@@ -318,11 +320,43 @@ impl RateLimiter {
     /// Panics if the global limit is 0.
     #[track_caller]
     pub fn new(global_limit: u16) -> Self {
+        // Brim patch: normal work leaves three in ten free.
+        Self::with_rules(global_limit, pace::Rules::free(global_limit * 3 / 10))
+    }
+
+    /// Brim patch: like [`new`][Self::new], with these rules.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the global limit is 0.
+    #[track_caller]
+    pub fn with_rules(global_limit: u16, rules: pace::Rules) -> Self {
         let global_limit = NonZero::new(global_limit).expect("global limit is non-zero");
         let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(actor::runner(global_limit, rx));
+        let (notes, heard) = mpsc::unbounded_channel();
+        tokio::spawn(actor::runner(global_limit, rules, rx, heard));
 
-        Self { tx }
+        Self { tx, notes }
+    }
+
+    /// Brim patch: the waits that Discord asks this program for, from now on.
+    pub fn watch(&self) -> mpsc::UnboundedReceiver<pace::Held> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        _ = self.notes.send(pace::Note::Watch(tx));
+        rx
+    }
+
+    /// Brim patch: how long Discord holds a request of this kind back now.
+    pub async fn wait(&self, endpoint: Endpoint) -> Duration {
+        let (tx, rx) = oneshot::channel();
+        _ = self.notes.send(pace::Note::Wait(endpoint, tx));
+        rx.await.unwrap_or_default()
+    }
+
+    /// Brim patch: Discord asked another program with the same token for this wait, so it holds
+    /// here too.
+    pub fn hear(&self, held: pace::Held) {
+        _ = self.notes.send(pace::Note::Heard(held));
     }
 
     /// Await a single permit for this endpoint.

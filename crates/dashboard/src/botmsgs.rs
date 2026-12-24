@@ -923,8 +923,11 @@ async fn test(
     .await;
     if let Err(e) = r {
         tracing::info!(?e, guild, "test bot message DM not sent");
-        return Err(ApiError::BadRequest(
-            "Brim could not DM you: allow DMs from this server's members and try again".into(),
+        return Err(ApiError::or_wait(
+            &e,
+            ApiError::BadRequest(
+                "Brim could not DM you: allow DMs from this server's members and try again".into(),
+            ),
         ));
     }
     Ok(Json(json!({"ok": true})))

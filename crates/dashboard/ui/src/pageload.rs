@@ -118,9 +118,18 @@ fn page_key(route: &[String]) -> String {
     format!("{}/{}", if server { "server" } else { "brim" }, parts.join("/"))
 }
 
+/// Whether the browser loaded the app again on the person's Refresh.
+fn reloaded() -> bool {
+    let p = web_sys::window().and_then(|w| w.performance());
+    p.is_some_and(|p| p.navigation().type_() == web_sys::PerformanceNavigation::TYPE_RELOAD)
+}
+
 /// A page opens: call it before the router builds the page at `route`, so every request of the page counts. The front
 /// page is not a page of the app and shows at once.
 pub fn begin(route: &[String]) {
+    thread_local!(static RELOAD: std::cell::Cell<bool> = std::cell::Cell::new(reloaded()));
+    // The browser's own Refresh asks for the first page only.
+    crate::common::forget_old(RELOAD.replace(false));
     drop_old();
     LOAD.with(|l| {
         let mut l = l.borrow_mut();

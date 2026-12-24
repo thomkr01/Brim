@@ -17,4 +17,5 @@ pub mod sites;
 pub mod store;
 pub mod strike;
 pub mod voice;
+pub mod waits;
 pub mod window;

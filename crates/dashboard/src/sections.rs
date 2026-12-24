@@ -810,6 +810,9 @@ async fn place_roles(
         .await;
     let e = sent.err()?;
     tracing::warn!(guild, ?e, "ordering the roles under the bot failed");
+    if let Some(wait) = crate::discord::asked_to_wait(&e) {
+        return Some(crate::discord::wait_text(wait));
+    }
     let status = e.downcast_ref::<reqwest::Error>().and_then(|e| e.status());
     Some(match status.map_or(500, |s| s.as_u16()) {
         403 => refused(brim_antinuke::reach::bot_base(&img, everyone, &mine)).into(),

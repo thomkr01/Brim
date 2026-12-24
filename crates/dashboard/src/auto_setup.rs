@@ -446,7 +446,8 @@ fn status(e: &ApiError) -> Option<u16> {
 /// Whether `e` can be gone in a moment: Discord is busy or down.
 fn passing(e: &ApiError) -> bool {
     match (e, status(e)) {
-        (_, Some(s)) => s == 429 || s >= 500,
+        (ApiError::Wait(_), _) => true,
+        (_, Some(s)) => s >= 500,
         (ApiError::Internal(e), None) => e.is::<reqwest::Error>(),
         _ => false,
     }

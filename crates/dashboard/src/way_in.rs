@@ -574,15 +574,16 @@ async fn hand_over(
     for (id, perms) in channel_access::carried(st, guild, config, &l.image.roles).await? {
         let body = Some(json!({"permissions": perms.to_string()}));
         let at = format!("/guilds/{guild}/roles/{id}");
-        if st.discord.call(Method::PATCH, &at, body).await.is_err() {
-            return Err(ApiError::BadRequest("Discord did not let Brim change the role that verification gives. In Discord, open Server Settings, then Roles, and drag Brim's role to the top. Then press this Fix again.".into()));
+        if let Err(e) = st.discord.call(Method::PATCH, &at, body).await {
+            return Err(ApiError::or_wait(&e, ApiError::BadRequest("Discord did not let Brim change the role that verification gives. In Discord, open Server Settings, then Roles, and drag Brim's role to the top. Then press this Fix again.".into())));
         }
     }
-    let (failed, open) = channel_access::hand_over(st, guild, config).await?;
+    let (failed, open, wait) = channel_access::hand_over(st, guild, config).await?;
     crate::auto_setup::opened(&st.db, guild, s.user_id, &open).await?;
-    match failed {
-        0 => Ok(()),
-        n => Err(ApiError::BadRequest(format!("Discord refused {n} of the channels. Give Brim's role Administrator in Discord, then press this Fix again."))),
+    match (failed, wait) {
+        (0, _) => Ok(()),
+        (_, Some(wait)) => Err(ApiError::Wait(wait)),
+        (n, None) => Err(ApiError::BadRequest(format!("Discord refused {n} of the channels. Give Brim's role Administrator in Discord, then press this Fix again."))),
     }
 }
 

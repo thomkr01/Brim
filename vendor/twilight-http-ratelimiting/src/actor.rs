@@ -136,9 +136,13 @@ const GC_INTERVAL: Duration = Duration::from_secs(60 * 60 * 6);
 #[allow(clippy::too_many_lines)]
 pub async fn runner(
     global_limit: NonZero<u16>,
+    rules: pace::Rules,
     mut rx: mpsc::UnboundedReceiver<(Message, Option<crate::Predicate>)>,
+    mut notes: mpsc::UnboundedReceiver<pace::Note>,
 ) {
     let global_limit = global_limit.get();
+    // Brim patch: who hears of the waits.
+    let mut watchers = Vec::<mpsc::UnboundedSender<pace::Held>>::new();
     // Brim patch: the times of the requests in the last period, oldest first. A count that starts
     // again each period lets twice the limit go around its end.
     let mut recent = VecDeque::<Instant>::new();
@@ -195,7 +199,7 @@ pub async fn runner(
         ($endpoint:expr) => {
             match &block {
                 Some(b) if b.all || !$endpoint.is_interaction() => false,
-                _ => $endpoint.is_interaction() || has_room!(pace::share(&$endpoint, global_limit)),
+                _ => $endpoint.is_interaction() || has_room!(rules.share(&$endpoint, global_limit)),
             }
         };
     }
@@ -309,9 +313,143 @@ pub async fn runner(
         };
     }
 
+    /// The first known bucket with room, else the one that has room first.
+    macro_rules! hash_of {
+        ($endpoint:expr) => {
+            buckets
+                .get($endpoint)
+                .into_iter()
+                .flatten()
+                .map(|bucket| hasher.bucket(bucket, $endpoint))
+                .min_by_key(|&hash| {
+                    let (_, queue) = queues.find(hash, |&(key, _)| key == hash)?;
+                    let key = queue.reset.filter(|_| queue.is_exhasted())?;
+                    Some(reset.deadline(&key))
+                })
+                .unwrap_or_else(|| hasher.endpoint($endpoint))
+        };
+    }
+
+    /// The time until the queue has room again.
+    macro_rules! exhausted {
+        ($hash:expr) => {
+            queues
+                .find($hash, |&(key, _)| key == $hash)
+                .and_then(|(_, queue)| queue.reset.filter(|_| queue.is_exhasted()))
+                .map_or(Duration::ZERO, |key| {
+                    reset.deadline(&key).saturating_duration_since(Instant::now())
+                })
+        };
+    }
+
+    /// The time until the whole bot may go on.
+    macro_rules! blocked {
+        ($endpoint:expr) => {
+            match &block {
+                Some(b) if b.waiting && (b.all || !$endpoint.is_interaction()) => {
+                    block_timer.deadline().saturating_duration_since(Instant::now())
+                }
+                _ => Duration::ZERO,
+            }
+        };
+    }
+
+    /// Tells the watchers of a wait.
+    macro_rules! tell {
+        ($held:expr) => {
+            let held: pace::Held = $held;
+            if held.worth_telling() {
+                watchers.retain(|w| w.send(held.clone()).is_ok());
+            }
+        };
+    }
+
+    /// Every request waits.
+    macro_rules! block {
+        ($wait:expr, $all:expr) => {{
+            let wait: Duration = $wait;
+            let until = Instant::now() + wait;
+            let b = block.get_or_insert(Block { all: $all, waiting: false, probe: None });
+            if !b.waiting || until > block_timer.deadline() {
+                block_timer.as_mut().reset(until);
+            }
+            b.all |= $all;
+            b.waiting = true;
+            let all = b.all;
+            if all {
+                answers = mem::take(&mut answers)
+                    .into_iter()
+                    .filter_map(|req| req.hand_back(wait))
+                    .collect();
+            }
+            for (_, queue) in queues.iter_mut() {
+                queue.pending = mem::take(&mut queue.pending)
+                    .into_iter()
+                    .filter_map(|req| match all || !req.endpoint.is_interaction() {
+                        true => req.hand_back(wait),
+                        false => Some(req),
+                    })
+                    .collect();
+            }
+        }};
+    }
+
     loop {
         tokio::select! {
             biased;
+            Some(note) = notes.recv() => match note {
+                pace::Note::Watch(tx) => watchers.push(tx),
+                pace::Note::Wait(endpoint, tx) => {
+                    let endpoint = pace::kind(endpoint);
+                    let hash = hash_of!(&endpoint);
+                    _ = tx.send(blocked!(endpoint).max(exhausted!(hash)));
+                }
+                pace::Note::Heard(pace::Held { kind: None, all, until }) => {
+                    let wait = until.saturating_duration_since(Instant::now().into());
+                    tracing::warn!(?wait, all, "every request waits: another program was told");
+                    block!(wait, all);
+                    // The answer to a request from before this does not end the wait.
+                    if let Some(b) = &mut block {
+                        b.probe = None;
+                    }
+                }
+                pace::Note::Heard(pace::Held { kind: Some((endpoint, bucket)), until, .. }) => {
+                    // Its path is the kind already.
+                    let hash = hasher.bucket(&bucket, &endpoint);
+                    let known = buckets.entry(endpoint.clone()).or_default();
+                    if !known.contains(&bucket) {
+                        known.push(bucket);
+                    }
+                    // Who waited for the first answer of this kind waits here now.
+                    let first = hasher.endpoint(&endpoint);
+                    let mut moved = VecDeque::new();
+                    if let Some((_, queue)) = queues.find_mut(first, |&(key, _)| key == first) {
+                        (moved, queue.pending) = mem::take(&mut queue.pending)
+                            .into_iter()
+                            .partition(|req| req.endpoint == endpoint);
+                    }
+                    let (_, queue) = queues
+                        .entry(hash, |&(key, _)| key == hash, |&(key, _)| key)
+                        .or_insert_with(|| (hash, Queue::default()))
+                        .into_mut();
+                    queue.pending.extend(moved);
+                    let wait = until.saturating_duration_since(Instant::now().into());
+                    let until = until.into();
+                    if let Some(key) = &queue.reset {
+                        // A longer wait that is known already stays.
+                        if !queue.is_exhasted() || reset.deadline(key) < until {
+                            reset.reset_at(key, until);
+                        }
+                    } else {
+                        queue.reset = Some(reset.insert_at(hash, until));
+                    }
+                    queue.remaining = 0;
+                    queue.pending = mem::take(&mut queue.pending)
+                        .into_iter()
+                        .filter_map(|req| req.hand_back(wait))
+                        .collect();
+                }
+            },
             () = &mut gc_interval => {
                 let _span = tracing::debug_span!("gc").entered();
                 queues.retain(|(_, queue)| {
@@ -357,32 +495,11 @@ pub async fn runner(
                 match answer {
                     Ok(Answer::Blocked { wait, all }) => {
                         tracing::warn!(?wait, all, "every request waits");
-                        let until = Instant::now() + wait;
-                        let b = block.get_or_insert(Block { all, waiting: false, probe: None });
-                        if !b.waiting || until > block_timer.deadline() {
-                            block_timer.as_mut().reset(until);
-                        }
-                        b.all |= all;
-                        b.waiting = true;
-                        if is_probe {
+                        block!(wait, all);
+                        if let Some(b) = block.as_mut().filter(|_| is_probe) {
                             b.probe = None;
                         }
-                        let all = b.all;
-                        if all {
-                            answers = mem::take(&mut answers)
-                                .into_iter()
-                                .filter_map(|req| req.hand_back(wait))
-                                .collect();
-                        }
-                        for (_, queue) in queues.iter_mut() {
-                            queue.pending = mem::take(&mut queue.pending)
-                                .into_iter()
-                                .filter_map(|req| match all || !req.endpoint.is_interaction() {
-                                    true => req.hand_back(wait),
-                                    false => Some(req),
-                                })
-                                .collect();
-                        }
+                        tell!(pace::Held { kind: None, all, until: (Instant::now() + wait).into() });
                     }
                     Ok(answer) => {
                         if is_probe {
@@ -411,8 +528,19 @@ pub async fn runner(
                 if let Some(origin) = origin {
                     let (_, queue) = queues.find_mut(origin, |&(key, _)| key == origin).unwrap();
                     queue.in_flight = false;
-                    if let Some(headers) = headers {
+                    if let Some(mut headers) = headers {
                         tracing::trace!(?headers);
+                        if headers.remaining == 0 {
+                            tell!(pace::Held {
+                                kind: Some((endpoint.clone(), headers.bucket.clone())),
+                                all: false,
+                                until: headers.reset_at,
+                            });
+                        }
+                        let leave = (rules.leave)(&endpoint);
+                        if leave < headers.limit && headers.remaining <= leave {
+                            headers.remaining = 0;
+                        }
                         let hash = hasher.bucket(&headers.bucket, &endpoint);
                         let mut moved = VecDeque::new();
                         if hash != origin {
@@ -474,12 +602,7 @@ pub async fn runner(
                 if !msg.endpoint.is_valid() {
                     tracing::warn!(path = msg.endpoint.path, "improperly formatted path");
                 }
-                let blocked = match &block {
-                    Some(b) if b.waiting && (b.all || !msg.endpoint.is_interaction()) => {
-                        block_timer.deadline().saturating_duration_since(Instant::now())
-                    }
-                    _ => Duration::ZERO,
-                };
+                let blocked = blocked!(msg.endpoint);
                 // Brim patch: each interaction has one answer, in a bucket of its own.
                 if msg.endpoint.path.starts_with("interactions/") {
                     if pred.is_some_and(|p| !p(None)) {
@@ -496,18 +619,8 @@ pub async fn runner(
 
                 msg.endpoint = pace::kind(msg.endpoint);
                 let endpoint = &msg.endpoint;
-                // The first known bucket with room, else the one that has room first.
-                let hash = buckets
-                    .get(endpoint)
-                    .into_iter()
-                    .flatten()
-                    .map(|bucket| hasher.bucket(bucket, endpoint))
-                    .min_by_key(|&hash| {
-                        let (_, queue) = queues.find(hash, |&(key, _)| key == hash)?;
-                        let key = queue.reset.filter(|_| queue.is_exhasted())?;
-                        Some(reset.deadline(&key))
-                    })
-                    .unwrap_or_else(|| hasher.endpoint(endpoint));
+                let hash = hash_of!(endpoint);
+                let exhausted = exhausted!(hash);
                 let (_, queue) = queues
                     .entry(hash, |&(key, _)| key == hash, |&(key, _)| key)
                     .or_insert_with(|| (hash, Queue::default()))
@@ -522,10 +635,6 @@ pub async fn runner(
                     continue;
                 }
 
-                let exhausted = queue.reset.filter(|_| queue.is_exhasted()).map_or(
-                    Duration::ZERO,
-                    |key| reset.deadline(&key).saturating_duration_since(Instant::now()),
-                );
                 let Some(msg) = msg.hand_back(blocked.max(exhausted)) else {
                     continue;
                 };

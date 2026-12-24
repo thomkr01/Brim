@@ -2,7 +2,10 @@ use crate::sortplan::{plan, Geo, Landing, Plan};
 use gloo_net::http::Request;
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
-use std::{cell::RefCell, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    time::Duration,
+};
 
 /// How long a closing bar, toast or dialog fades out; matches `--dur` in style.css.
 pub const OUT: Duration = Duration::from_millis(200);
@@ -789,6 +792,84 @@ async fn send(make: impl Fn() -> Result<gloo_net::http::Request, String>) -> Res
 #[derive(Clone, Copy)]
 pub struct Kept(pub Msg);
 
+thread_local! {
+    /// The toast that says the page shows an older read of the server.
+    static OLD_MSG: Cell<Option<Msg>> = const { Cell::new(None) };
+    /// The requests of the page whose answers are old: the age and Discord's wait, in seconds.
+    static OLD_OF: RefCell<Vec<(String, u64, u64)>> = const { RefCell::new(vec![]) };
+    /// The person asked for a new read: Refresh here, or the browser's own.
+    static ASKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// An older read is worth a word also when nobody asked for a new one.
+const OLD: u64 = 60;
+
+/// The app's own toast for [`say_old`].
+pub fn old_toast() -> Msg {
+    let msg = Msg::default();
+    OLD_MSG.set(Some(msg));
+    msg
+}
+
+/// Another page, or the same one again: what it shows is not known yet. `asked`: for a new read.
+pub fn forget_old(asked: bool) {
+    ASKED.set(asked);
+    OLD_OF.take();
+    if let Some(m) = OLD_MSG.get() {
+        m.clear();
+    }
+}
+
+/// Discord gave no new answer to `url`, so the page shows the server as Brim read it before. `said`:
+/// the age of that read and Discord's wait, in seconds (0: Discord is only slow).
+fn say_old(url: String, said: &str) {
+    let Some((secs, wait)) = said.split_once(' ').and_then(|(a, w)| Some((a.parse().ok()?, w.parse().ok()?))) else { return };
+    if secs < OLD && !ASKED.get() {
+        return new_answer(&url);
+    }
+    // Overview asks again by itself: one word is enough, also when the person closed it.
+    let known = OLD_OF.with_borrow_mut(|of| {
+        let known = of.iter().any(|(u, ..)| *u == url);
+        if !known {
+            of.push((url, secs, wait));
+        }
+        known
+    });
+    if known {
+        return;
+    }
+    // The oldest read of the page, and the longest wait.
+    let (secs, wait) = OLD_OF.with_borrow(|of| of.iter().fold((0, 0), |(s, w), o| (s.max(o.1), w.max(o.2))));
+    if let Some(m) = OLD_MSG.get() {
+        m.note(old_text(secs, wait));
+    }
+}
+
+fn old_text(secs: u64, wait: u64) -> String {
+    let time = |n: u64, minutes: u64| match n {
+        1 => "1 second".into(),
+        0..120 => format!("{n} seconds"),
+        _ => format!("{minutes} minutes"),
+    };
+    let age = time(secs, secs / 60);
+    match wait {
+        0 => format!("Discord gives Brim no new answer yet. This page shows the server as it was {age} ago. Refresh in a minute."),
+        _ => format!("Discord asks Brim to wait. This page shows the server as it was {age} ago. Refresh in {}.", time(wait, wait.div_ceil(60))),
+    }
+}
+
+/// A new answer to `url`: the last old one of the page takes the toast away.
+fn new_answer(url: &str) {
+    let last = OLD_OF.with_borrow_mut(|of| {
+        let had = of.len();
+        of.retain(|(u, ..)| u != url);
+        had > 0 && of.is_empty()
+    });
+    if let Some(m) = OLD_MSG.get().filter(|_| last) {
+        m.clear();
+    }
+}
+
 /// Where the browser keeps the server opened last.
 pub const LAST_GUILD: &str = "last_guild";
 /// What the names of the kept drafts of the Setup wizard start with, before the server ID.
@@ -866,11 +947,16 @@ pub async fn api_file(method: &str, path: &str, file: web_sys::Blob) -> Result<V
 
 async fn reply(req: gloo_net::http::Request) -> Result<Value, String> {
     // Logout itself may meet a dead session: that 401 must not send the person to sign-in again.
-    let own = !req.url().contains("/auth/");
+    let url = req.url();
+    let own = !url.contains("/auth/");
     let resp = req.send().await.map_err(|e| {
         format!("Could not reach the dashboard server. Check your connection and try again. ({e})")
     })?;
     let (ok, status, status_text) = (resp.ok(), resp.status(), resp.status_text());
+    match resp.headers().get("x-brim-known") {
+        Some(said) => say_old(url, &said),
+        None => new_answer(&url),
+    }
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     // A signed-in page whose session ended (expired, idle, deleted): back to sign-in and then to this
     // page, not an error under a shell that no longer works. Signed out, CSRF is empty and the page
@@ -1676,6 +1762,8 @@ fn run(
 pub struct Msg {
     text: RwSignal<String>,
     bad: RwSignal<bool>,
+    /// A word of care that is no failure: the strip is yellow.
+    notice: RwSignal<bool>,
     stay: RwSignal<bool>,
     /// Shown big, green and centred: "Saved!", "Imported!", "Done. ..." (owner decision 2026-11-13).
     big: RwSignal<bool>,
@@ -1685,8 +1773,15 @@ impl Msg {
     pub fn ok(self, t: impl Into<String>) {
         self.big.set(false);
         self.bad.set(false);
+        self.notice.set(false);
         self.stay.set(false);
         self.text.set(t.into())
+    }
+    /// Something to know that is no failure: it stays until clicked or replaced.
+    pub fn note(self, t: impl Into<String>) {
+        self.ok(t);
+        self.notice.set(true);
+        self.stay.set(true)
     }
     /// A finished save or fix: the big green toast.
     pub fn done(self, t: impl Into<String>) {
@@ -1697,6 +1792,7 @@ impl Msg {
     pub fn err(self, e: impl Into<String>) {
         self.big.set(false);
         self.bad.set(true);
+        self.notice.set(false);
         self.stay.set(true);
         self.text.set(e.into())
     }
@@ -1721,7 +1817,7 @@ fn toast_life(text: &str) -> Duration {
 }
 
 /// Message that closes itself after [`TOAST_LIFE`] (or on click), with a strip along the bottom (red
-/// for failures); keeps its last text while it fades out.
+/// for failures, yellow for a notice); keeps its last text while it fades out.
 #[component]
 pub fn Toast(msg: Msg) -> impl IntoView {
     let text = Memo::new(move |prev: Option<&String>| {
@@ -1761,7 +1857,7 @@ pub fn Toast(msg: Msg) -> impl IntoView {
             life,
         );
     });
-    view! { <Fade when=Signal::derive(move || !msg.get().is_empty())><p class="toast" class:bad=move || msg.bad.get() class:saved=move || saved.get() role=move || if msg.bad.get() { "alert" } else { "status" } title=move || msg.stay.get().then_some("Click to close") on:click=move |_| msg.clear()>{move || saved.get().then(|| view! { <Pose pose=Brim::ThumbsUp /> })}{move || text.get()}{move || { life.track(); view! { <span class="life" class:stay=move || msg.stay.get() style=move || format!("animation-duration:{}ms", text.with(|t| toast_life(t).as_millis()))></span> } }}</p></Fade> }
+    view! { <Fade when=Signal::derive(move || !msg.get().is_empty())><p class="toast" class:bad=move || msg.bad.get() class:notice=move || msg.notice.get() class:saved=move || saved.get() role=move || if msg.bad.get() { "alert" } else { "status" } title=move || msg.stay.get().then_some("Click to close") on:click=move |_| msg.clear()>{move || saved.get().then(|| view! { <Pose pose=Brim::ThumbsUp /> })}{move || text.get()}{move || { life.track(); view! { <span class="life" class:stay=move || msg.stay.get() style=move || format!("animation-duration:{}ms", text.with(|t| toast_life(t).as_millis()))></span> } }}</p></Fade> }
 }
 
 /// Runs a save, recording the new version.
@@ -2985,6 +3081,18 @@ pub fn Empty(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_old_read_names_its_age_and_the_wait() {
+        assert_eq!(
+            super::old_text(24, 42),
+            "Discord asks Brim to wait. This page shows the server as it was 24 seconds ago. Refresh in 42 seconds."
+        );
+        assert!(super::old_text(1, 1).ends_with("as it was 1 second ago. Refresh in 1 second."));
+        assert!(super::old_text(179, 121).ends_with("as it was 2 minutes ago. Refresh in 3 minutes."));
+        let slow = super::old_text(70, 0);
+        assert!(slow.starts_with("Discord gives Brim no new answer yet.") && slow.ends_with("Refresh in a minute."));
+    }
+
     #[test]
     fn plural_count_headings() {
         let got: Vec<String> = ["case_edit", "kick", "purge", "verify", "sanitize", "unquarantine"].iter().map(|w| super::plural(w)).collect();

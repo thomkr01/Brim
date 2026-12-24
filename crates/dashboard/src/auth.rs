@@ -573,11 +573,14 @@ pub async fn totp_enroll(
                 .downcast_ref::<reqwest::Error>()
                 .and_then(reqwest::Error::status)
                 == Some(StatusCode::FORBIDDEN);
-            ApiError::BadRequest(if closed {
-                "couldn't DM you; allow DMs from server members and try again".into()
-            } else {
-                "Discord did not accept the DM right now; try again in a minute".into()
-            })
+            ApiError::or_wait(
+                &e,
+                ApiError::BadRequest(if closed {
+                    "couldn't DM you; allow DMs from server members and try again".into()
+                } else {
+                    "Discord did not accept the DM right now; try again in a minute".into()
+                }),
+            )
         })?;
     // The check above ran before the slow DM: a confirm in between must not get its secret replaced.
     let wrote = sqlx::query("insert into dash_totp (user_id, secret, dm_code) values ($1,$2,$3) on conflict (user_id) do update set secret = $2, dm_code = $3 where not dash_totp.confirmed")

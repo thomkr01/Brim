@@ -176,4 +176,24 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert!(calls[1].at - calls[0].at >= 0.25, "{calls:?}");
     }
+
+    /// Channel Setup opens while Discord holds the channel list back: it shows the last read. With
+    /// none yet, the answer names the wait.
+    #[tokio::test]
+    async fn channel_setup_opens_with_the_last_read_while_discord_holds_it_back() {
+        let s = Strict::start("used", 4_100_000_002, 7).await;
+        let Some((st, _)) = crate::speed_tests::state(s.api.clone()).await else {
+            return;
+        };
+        let list = json!([{"routes": ["GET /guilds/*/channels"], "limit": 0, "per": 60}]);
+        let open = || crate::ops::live_keep(&st, s.guild, &Value::Null);
+        let first = open().await.unwrap().image.channels.len();
+        assert!(first > 0);
+        s.limit(list).await;
+        st.discord.memo.lock().unwrap().clear();
+        assert_eq!(open().await.unwrap().image.channels.len(), first);
+        crate::ops::forget_reads(&st, s.guild);
+        let e = open().await.err().unwrap();
+        assert!(matches!(e, crate::ApiError::Wait(_)), "{e:?}");
+    }
 }

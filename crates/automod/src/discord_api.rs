@@ -275,7 +275,7 @@ fn endpoint(req: &reqwest::RequestBuilder) -> Option<Endpoint> {
 }
 
 /// What an answer says about Discord's limits, as the twilight client reads it.
-fn limits(r: &reqwest::Response) -> Answer {
+pub fn limits(r: &reqwest::Response) -> Answer {
     Answer::read(r.status().as_u16(), |name| {
         r.headers().get(name)?.to_str().ok()
     })

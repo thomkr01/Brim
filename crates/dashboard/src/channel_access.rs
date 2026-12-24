@@ -17,7 +17,10 @@ use brim_antinuke::{
 use brim_core::make::{self, Access};
 use reqwest::Method;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
 
 pub(crate) use brim_core::push::access::{
     live_staff, staff_access_check, staff_plan, with_allow, HISTORY, SEND, STAFF_ACCESS,
@@ -171,6 +174,9 @@ async fn put(st: &AppState, channel: u64, o: &OverwriteImg) -> Result<(), ApiErr
     let Err(e) = st.discord.call(Method::PUT, &path, body).await else {
         return Ok(());
     };
+    if crate::discord::asked_to_wait(&e).is_some() {
+        return Err(e.into());
+    }
     tracing::warn!(
         ?e,
         channel,
@@ -183,7 +189,6 @@ async fn put(st: &AppState, channel: u64, o: &OverwriteImg) -> Result<(), ApiErr
             "that channel or role no longer exists in Discord. Reload the page and try again".into()
         }
         Some(403) => "Brim lacks Manage Roles in that channel, or a permission it would give that Brim does not have itself".into(),
-        Some(429) => "Discord is limiting changes right now. Try again in a minute".into(),
         Some(s) => format!("Discord answered with error {s}"),
         None => "Discord did not answer. Try again in a minute".into(),
     };
@@ -250,8 +255,7 @@ pub(crate) async fn strip_role(
     role: u64,
     keep: &[u64],
 ) -> Result<usize, ApiError> {
-    let mut failed = 0;
-    let mut done = 0;
+    let (mut failed, mut done, mut wait) = (0, 0, None);
     for c in channels(st, guild).await? {
         let Some(o) = c.overwrites.iter().find(|o| o.is_role && o.target == role) else {
             continue;
@@ -261,6 +265,9 @@ pub(crate) async fn strip_role(
                 if let Err(e) = put(st, c.id, &o).await {
                     tracing::warn!(?e, guild, channel = c.id, "letting a staff role in failed");
                     failed += 1;
+                    if let ApiError::Wait(w) = e {
+                        wait = Some(w);
+                    }
                 }
             }
             if failed > 0 {
@@ -278,8 +285,12 @@ pub(crate) async fn strip_role(
                     "taking the Staff role off a channel failed"
                 );
                 failed += 1;
+                wait = crate::discord::asked_to_wait(&e).or(wait);
             }
         }
+    }
+    if let Some(wait) = wait {
+        return Err(ApiError::Wait(wait));
     }
     if failed > 0 {
         return Err(ApiError::BadRequest(format!(
@@ -1535,18 +1546,23 @@ pub(crate) async fn hand_over(
     st: &AppState,
     guild: i64,
     config: &Value,
-) -> Result<(usize, BTreeMap<u64, (u64, u64)>), ApiError> {
+) -> Result<(usize, BTreeMap<u64, (u64, u64)>, Option<Duration>), ApiError> {
     let (roles, chans) = (roles(st, guild).await?, channels(st, guild).await?);
-    let (mut failed, mut open) = (0, BTreeMap::new());
+    let (mut failed, mut open, mut wait) = (0, BTreeMap::new(), None);
     for (c, o) in to_hand_over(st, guild, config, &roles, &chans).await? {
         match put(st, c, &o).await {
             Ok(()) => drop(open.insert(c, (o.target, o.deny))),
-            Err(_) => failed += 1,
+            Err(e) => {
+                failed += 1;
+                if let ApiError::Wait(w) = e {
+                    wait = Some(w);
+                }
+            }
         }
     }
     let mut moves = vec![];
     move_catch(st, guild, config, &mut moves).await?;
-    Ok((failed, open))
+    Ok((failed, open, wait))
 }
 
 /// The permissions a main role of now needs where a setup emptied @everyone and gave them to a role

@@ -3559,7 +3559,14 @@ pub(crate) mod g3_handler_tests {
                         0 => Json(json!([{"id": "323456789012345678", "type": 2}])).into_response(),
                         _ => (
                             axum::http::StatusCode::TOO_MANY_REQUESTS,
-                            [("retry-after", "40")],
+                            [
+                                ("retry-after", "40"),
+                                ("x-ratelimit-scope", "user"),
+                                ("x-ratelimit-bucket", "b"),
+                                ("x-ratelimit-limit", "10"),
+                                ("x-ratelimit-remaining", "0"),
+                                ("x-ratelimit-reset-after", "40"),
+                            ],
                         )
                             .into_response(),
                     }

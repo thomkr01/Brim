@@ -207,7 +207,8 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     // One rate limiter for every client: Discord counts the token's requests together.
-    let limiter = twilight_http_ratelimiting::RateLimiter::default();
+    let limiter = brim_automod::waits::bot();
+    stop::spawn(brim_automod::waits::share(pool.clone(), limiter.clone()));
     let client = || {
         twilight_http::Client::builder()
             .token(cfg.discord_token.clone())

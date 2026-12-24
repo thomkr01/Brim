@@ -89,6 +89,10 @@ pub(crate) async fn prune_rows(pool: &sqlx::PgPool) -> Vec<&'static str> {
             "pruning old verification records",
             "DELETE FROM verify_actions WHERE created_at < now() - interval '30 days'",
         ),
+        (
+            "pruning Discord's old waits",
+            "DELETE FROM discord_waits WHERE until < now()",
+        ),
         // Wrong entry codes only matter while a giveaway runs.
         (
             "pruning old giveaway code tries",

@@ -3,6 +3,7 @@
 //! wait of the whole bot, and when a long wait goes back to the caller.
 
 use crate::{Endpoint, Method, RateLimitHeaders};
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
 use std::{
     future::Future,
     sync::OnceLock,
@@ -170,13 +171,63 @@ fn age(id: &str) -> &'static str {
     }
 }
 
-/// How many requests can have gone in the last period when this one goes: normal work leaves three
-/// in ten free for people who wait and for what protects a server.
-pub(crate) fn share(endpoint: &Endpoint, limit: u16) -> u16 {
-    match turn(endpoint) {
-        2 => limit - limit * 3 / 10,
-        _ => limit,
+/// What one program leaves of Discord's limits.
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    /// Requests of the global limit that normal work leaves free for people who wait and for what
+    /// protects a server.
+    pub free: u16,
+    /// Requests of this kind that this program leaves to another one with the same token.
+    pub leave: fn(&Endpoint) -> u16,
+}
+
+impl Rules {
+    /// Leaves this many requests of the global limit to protection, and nothing to others.
+    pub fn free(free: u16) -> Self {
+        Self {
+            free,
+            leave: |_| 0,
+        }
     }
+
+    /// How many requests can have gone in the last period when this one goes.
+    pub(crate) fn share(&self, endpoint: &Endpoint, limit: u16) -> u16 {
+        match turn(endpoint) {
+            2 => limit.saturating_sub(self.free).max(1),
+            _ => limit,
+        }
+    }
+}
+
+/// A wait that Discord asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+    /// The kind of request and Discord's name of its limit. `None`: every request.
+    pub kind: Option<(Endpoint, Vec<u8>)>,
+    /// Interaction answers wait too: the address is blocked, not only the bot.
+    pub all: bool,
+    /// When it ends.
+    pub until: Instant,
+}
+
+/// A shorter wait is over before another program can use it.
+const WORTH_TELLING: Duration = Duration::from_secs(2);
+
+impl Held {
+    /// Whether another program should know: not the short ones, and not a webhook, whose path
+    /// holds its secret.
+    pub(crate) fn worth_telling(&self) -> bool {
+        let secret = |e: &Endpoint| e.path.starts_with("webhooks") || e.is_interaction();
+        self.until > Instant::now() + WORTH_TELLING && !self.kind.as_ref().is_some_and(|(e, _)| secret(e))
+    }
+}
+
+/// A message to the limiter that asks for no request.
+#[derive(Debug)]
+pub(crate) enum Note {
+    Heard(Held),
+    Watch(UnboundedSender<Held>),
+    Wait(Endpoint, oneshot::Sender<Duration>),
 }
 
 /// Order when the whole bot has to wait: people who wait for an answer, then what protects a

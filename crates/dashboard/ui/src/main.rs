@@ -1006,6 +1006,7 @@ fn App() -> impl IntoView {
     // The sidebar module switch: its toast and busy flag outlive the nav, which is rebuilt when the config changes.
     let (switch_msg, switch_busy) = (Msg::default(), RwSignal::new(false));
     provide_context(Kept(switch_msg));
+    let old_msg = old_toast();
     let (last, set_last) = signal(stored_last());
     Effect::new(move |_| {
         if let Some(g) = guild.get() {
@@ -1099,6 +1100,7 @@ fn App() -> impl IntoView {
                     Some(main) => pageload::begin_again(&main, &route.get_untracked()),
                     None => pageload::begin(&route.get_untracked()),
                 }
+                common::forget_old(true);
                 page_tick.update(|n| *n += 1);
                 refreshing.set(false);
             })
@@ -1186,7 +1188,7 @@ fn App() -> impl IntoView {
                     <div><a href="#/">"Servers"</a><a class="m-only" href="#/commands">"Commands"</a><Show when=move || me.get().is_some_and(|m| m["bot_owner"] == true)><a class="m-only" href="#/update">"Update"</a><a href="#/mcp-tokens">"MCP tokens"</a><a href="#/bot-stats">"Bot statistics"</a><a href="#/raiders">"Raider List review"</a><a href="#/data-requests">"Data requests"</a><a href="#/secure-account">"Secure my account"</a></Show><a href="#/raider-appeal">"Raider List status"</a><a href="#/my-forms">"Forms while banned"</a><button title="Lets you make protected changes in Discord for 10 minutes" on:click=move |_| two_fa.set(true)>"Confirm 2FA"</button><motion::MotionPick /><button on:click=move |_| spawn_local(async { let _ = api("POST", "/auth/logout", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); })>"Logout"</button><button on:click=move |_| ask(Ask::new("Log out everywhere?").text("This ends your Brim logins on every device, this one too.").yes("Log out everywhere"), |_| spawn_local(async { let _ = api("POST", "/auth/logout-all", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); }))>"Log out everywhere"</button></div>
                 </details>
             </header>
-            <Toast msg=switch_msg /><StepUp enrolled /><Dialog /><RescuePrompt guild page=Signal::derive(move || route.get().get(1).cloned()) />
+            <Toast msg=switch_msg /><div class="oldread"><Toast msg=old_msg /></div><StepUp enrolled /><Dialog /><RescuePrompt guild page=Signal::derive(move || route.get().get(1).cloned()) />
             {move || guild.get().filter(|_| !route.get().is_empty() && !focus()).map(|g| view! { <div class="m-srv">{srv_row(g)}</div> })}
             <div class="shell">
                 <Show when=move || nav_open.get()><div class="scrim" on:click=move |_| set_nav_open.set(false)></div></Show>

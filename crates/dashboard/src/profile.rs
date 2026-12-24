@@ -319,7 +319,6 @@ fn refusal(code: reqwest::StatusCode, f: Field, b: &Value) -> String {
         403 if f == Field::Nick => {
             "Brim needs the Change Nickname permission in this server".into()
         }
-        429 => "Discord is limiting profile changes right now; try again in a minute".into(),
         _ => {
             let detail = b["errors"][f.key()]["_errors"][0]["message"]
                 .as_str()
@@ -405,6 +404,9 @@ async fn apply(
         let body = json!({ f.key(): payload });
         let r = st.discord.send(Method::PATCH, &path, Some(body)).await;
         let (status, error): (&str, Option<String>) = match r {
+            Err(e) if crate::discord::asked_to_wait(&e).is_some() => {
+                ("rejected", Some(ApiError::from(e).said()))
+            }
             Err(e) => {
                 tracing::warn!(guild, field = f.key(), error = %e, "bot profile change got no answer");
                 ("unknown", Some(NO_ANSWER.into()))

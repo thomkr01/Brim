@@ -116,6 +116,8 @@ pub enum ApiError {
     /// 429 with its own message: says which limit was hit and for how long.
     TooMany(String),
     Conflict(i32),
+    /// Discord holds Brim's calls back for this long.
+    Wait(std::time::Duration),
     /// 409 with its own message.
     Busy(&'static str),
     BadRequest(String),
@@ -124,11 +126,20 @@ pub enum ApiError {
 
 impl<E: Into<anyhow::Error>> From<E> for ApiError {
     fn from(e: E) -> Self {
-        ApiError::Internal(e.into())
+        let e = e.into();
+        match discord::asked_to_wait(&e) {
+            Some(wait) => ApiError::Wait(wait),
+            None => ApiError::Internal(e),
+        }
     }
 }
 
 impl ApiError {
+    /// `other` for a failed call to Discord, but a wait stays a wait.
+    pub fn or_wait(e: &anyhow::Error, other: ApiError) -> Self {
+        discord::asked_to_wait(e).map_or(other, ApiError::Wait)
+    }
+
     /// A failed send of the shared send path (`brim_core::msgsend`): a reason staff can act on is
     /// shown as it is.
     pub fn of(e: brim_core::msgsend::Fail) -> Self {
@@ -136,7 +147,7 @@ impl ApiError {
         match e {
             Fail::Refused(t) => ApiError::BadRequest(t),
             Fail::NotFound => ApiError::NotFound,
-            Fail::Other(e) => ApiError::Internal(e),
+            Fail::Other(e) => e.into(),
         }
     }
 }
@@ -151,6 +162,10 @@ impl IntoResponse for ApiError {
             ApiError::StepUp => (StatusCode::FORBIDDEN, json!({"error": "step_up_required"})),
             ApiError::NotFound => (StatusCode::NOT_FOUND, json!({"error": "not found"})),
             ApiError::TooMany(m) => (StatusCode::TOO_MANY_REQUESTS, json!({"error": m})),
+            ApiError::Wait(wait) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({"error": discord::wait_text(wait)}),
+            ),
             ApiError::Conflict(v) => (
                 StatusCode::CONFLICT,
                 json!({"error": "config changed, reload", "current_version": v}),
@@ -179,6 +194,7 @@ impl ApiError {
         match self {
             ApiError::Forbidden(m) | ApiError::Busy(m) => m.into(),
             ApiError::TooMany(m) | ApiError::BadRequest(m) => m,
+            ApiError::Wait(wait) => discord::wait_text(wait),
             ApiError::Conflict(_) => "the settings changed meanwhile; run it again".into(),
             ApiError::Internal(e) => {
                 let id = error_id();
@@ -382,6 +398,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .merge(layout_file::routes())
         // Only routes, not the static UI: one page load fetches many assets.
         .route_layer(middleware::from_fn_with_state(st.clone(), auth::rate_limit))
+        .route_layer(middleware::from_fn(discord::mark_known))
         // Outside the limiter, which keys on the address this leaves.
         .layer(middleware::from_fn(auth::edge_only))
         // Hash routing means the server never needs an index.html fallback; one would also hide
@@ -512,6 +529,11 @@ async fn main() -> anyhow::Result<()> {
             limits: Default::default(),
         },
     };
+    // Before the first call to Discord: a wait of the bot counts here too.
+    tokio::spawn(brim_automod::waits::share(
+        st.db.clone(),
+        st.discord.limiter().clone(),
+    ));
     let ips = st.ips.clone();
     tokio::spawn(async move {
         let mut failures = 0;
