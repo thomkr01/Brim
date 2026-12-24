@@ -259,14 +259,14 @@ const run = async (browser, gid, { shots, only } = {}) => {
       if (!(await shows(p.locator('.setup [role=status]', { hasText: /Discord asked Brim to wait\. Setup goes on by itself in \d+ seconds/ })))) failed.push('setup: a wait for Discord is not named');
     }
     await shot(page, 'wait');
-    // Closed while it goes on, opened again after its end: the result.
-    await page.goto(`${base}/#/${gid}/overview`);
+    // Closed while it goes on, opened again after its end: the result. A blank page closes the app, so
+    // one load reads the ended run: a second load after a shown result starts at the first screen.
+    await page.goto('about:blank');
     Object.assign(s, { state: 'done', step: 7, wait: null });
     // Only the Owner can turn some parts on, so for a Trusted Admin the server is not "protected".
     await head(other, / is set up$/, 'the result for a Trusted Admin');
     if (!(await shows(other.locator('.setup', { hasText: 'Only the Owner and Extra Owners can turn on Raider List, Anti Nuke, Panic mode and Backups.' })))) failed.push('setup: the result does not name what only the Owner can turn on');
     await page.goto(`${base}/#/${gid}/wizard`);
-    await page.reload();
     await head(page, / is protected$/, 'a page opened again after the end');
   });
 

@@ -28,7 +28,7 @@ const BOT_SAW_RAID: u8 = 9;
 async fn bot(st: AppState, g: i64, how: std::sync::Weak<AtomicU8>) {
     use brim_core::verify_pass::{note, whole, KIND};
     let run = |q: &'static str| sqlx::query(q).bind(g);
-    while let Some(how) = how.upgrade().map(|h| h.load(SeqCst)) {
+    while how.strong_count() > 0 {
         *way_in::TURNS.lock().unwrap().entry(g).or_insert(0) += 1;
         tokio::time::sleep(Duration::from_millis(30)).await;
         let q = "select kind from scheduled_jobs where guild_id = $1";
@@ -37,6 +37,10 @@ async fn bot(st: AppState, g: i64, how: std::sync::Weak<AtomicU8>) {
             .fetch_all(&st.db)
             .await
             .unwrap();
+        // Read after the jobs: a job asked for under a new order is never done by the old one.
+        let Some(how) = how.upgrade().map(|h| h.load(SeqCst)) else {
+            break;
+        };
         for kind in [setup_run::FOLLOW, KIND] {
             if how == BOT_AWAY
                 || (how == BOT_BUSY && kind == KIND)
