@@ -349,7 +349,7 @@ jobs:
             echo '## Browser sweep fails'
             echo '```'
             grep -A150 -x FAIL "$E2E_OUT/run.log" | grep -v -E ' (INFO|WARN|DEBUG) ' | head -100
-            cat "$E2E_OUT/result.txt" "$E2E_OUT/matrix/result.txt" "$E2E_OUT/pages/result.txt" "$E2E_OUT/widths/result.txt" 2>/dev/null | grep '^FAIL' | head -150
+            cat "$E2E_OUT/result.txt" "$E2E_OUT/matrix/result.txt" "$E2E_OUT/extras/result.txt" "$E2E_OUT/pages/result.txt" "$E2E_OUT/widths/result.txt" 2>/dev/null | grep '^FAIL' | head -150
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

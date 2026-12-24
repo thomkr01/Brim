@@ -41,7 +41,7 @@ fi
 # deep.js after dashboard.js on one database, as before.
 matrix_db=${DATABASE_URL%/*}/matrix_$db_name
 # A third stack shows every page as every level and at three window widths (the pages and widths
-# parts of deep.js), after a 1-click setup, at the same time as the two above.
+# parts of deep.js), after a real 1-click setup (the extras part), at the same time as the two above.
 view_db=${DATABASE_URL%/*}/view_$db_name
 python3 tests/e2e/mock_discord.py & mock=$!
 python3 tests/e2e/mock_discord.py 9101 & mock2=$!
@@ -99,7 +99,7 @@ DATABASE_URL=$matrix_db DISCORD_API_BASE=http://127.0.0.1:9101 DASHBOARD_URL=htt
 view() { DATABASE_URL=$view_db DISCORD_API_BASE=http://127.0.0.1:9102 DASHBOARD_URL=http://127.0.0.1:8082 "$@"; }
 out=${E2E_OUT:-/tmp/e2e}
 psql "$view_db" -q -f tests/e2e/levels.sql
-( view node tests/e2e/setup.js && { view env E2E_OUT=$out/pages DEEP_ONLY=pages node tests/e2e/deep.js & p=$!; view env E2E_OUT=$out/widths DEEP_ONLY=overflow node tests/e2e/deep.js; o=$?; wait $p && [ $o -eq 0 ]; } ) > /tmp/e2e-view.log 2>&1 & pages=$!
+( view node tests/e2e/setup.js && view env E2E_OUT=$out/extras DEEP_ONLY=extras node tests/e2e/deep.js && { view env E2E_OUT=$out/pages DEEP_ONLY=pages node tests/e2e/deep.js & p=$!; view env E2E_OUT=$out/widths DEEP_ONLY=overflow node tests/e2e/deep.js; o=$?; wait $p && [ $o -eq 0 ]; } ) > /tmp/e2e-view.log 2>&1 & pages=$!
 sweep=0; node tests/e2e/dashboard.js || sweep=$?
 node tests/e2e/update_bar.js || sweep=$?
 node tests/e2e/replay.js || sweep=$?
@@ -109,5 +109,5 @@ deep=0; wait $matrix || deep=$?
 cat /tmp/e2e-matrix.log
 view_rc=0; wait $pages || view_rc=$?
 cat /tmp/e2e-view.log
-echo "The pages: exit $sweep. Matrix, proofs and Fix all: exit $deep. Setup, every page as every level and the widths: exit $view_rc."
+echo "The pages: exit $sweep. Matrix, proofs and Fix all: exit $deep. Setup, the real 1-click setup, every page as every level and the widths: exit $view_rc."
 [ "$sweep" -eq 0 ] && [ "$deep" -eq 0 ] && [ "$view_rc" -eq 0 ]
