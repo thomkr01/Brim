@@ -365,6 +365,7 @@ async fn main() -> Result<()> {
         }
     });
     stop::spawn(scheduler::run_restore(app.clone()));
+    stop::spawn(scheduler::run_protect(app.clone()));
     stop::spawn(scheduler::run_urgent(app.clone()));
     if let Ok(addr) = std::env::var("METRICS_ADDR") {
         stop::spawn({

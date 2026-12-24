@@ -659,6 +659,8 @@ const ONE_TARGET: [&str; 7] = [
 /// How many servers' light jobs run at the same time. A light job waits on Discord and holds a
 /// database connection only while it reads or writes; the pool has 10.
 const LIGHT_PARALLEL: usize = 8;
+/// How many servers' protection jobs run at the same time.
+const PROTECT_PARALLEL: usize = 8;
 /// How many servers' heavy jobs run at the same time. The pool has 10 connections and the light
 /// and urgent workers need theirs. (8 places with a pool of 16 were tried: scans under Discord's
 /// limit ended 25 % sooner, but the busy mix was no faster and a little slower.)
@@ -668,7 +670,7 @@ const HEAVY_PARALLEL: usize = 4;
 /// see [`Overran`].
 fn job_max(lane: jobs::Lane) -> Duration {
     Duration::from_secs(match lane {
-        jobs::Lane::Light => 15 * 60,
+        jobs::Lane::Light | jobs::Lane::Protect => 15 * 60,
         jobs::Lane::Urgent => 30 * 60,
         jobs::Lane::Heavy => 60 * 60,
     })
@@ -713,12 +715,14 @@ static SIDE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(SIDE_TAS
 struct Wakes {
     light: tokio::sync::Notify,
     heavy: tokio::sync::Notify,
+    protect: tokio::sync::Notify,
     urgent: tokio::sync::Notify,
 }
 
 static WAKES: Wakes = Wakes {
     light: tokio::sync::Notify::const_new(),
     heavy: tokio::sync::Notify::const_new(),
+    protect: tokio::sync::Notify::const_new(),
     urgent: tokio::sync::Notify::const_new(),
 };
 
@@ -726,6 +730,7 @@ fn wake_of(lane: jobs::Lane) -> &'static tokio::sync::Notify {
     match lane {
         jobs::Lane::Light => &WAKES.light,
         jobs::Lane::Heavy => &WAKES.heavy,
+        jobs::Lane::Protect => &WAKES.protect,
         jobs::Lane::Urgent => &WAKES.urgent,
     }
 }
@@ -747,9 +752,12 @@ async fn listen_once(pool: &sqlx::PgPool) -> Result<()> {
         match l.try_recv().await? {
             Some(n) => wake_of(jobs::Lane::of(n.payload())).notify_one(),
             // The connection dropped and came back: a signal may have been lost.
-            None => [jobs::Lane::Light, jobs::Lane::Heavy, jobs::Lane::Urgent]
-                .into_iter()
-                .for_each(|l| wake_of(l).notify_one()),
+            None => {
+                use jobs::Lane::{Heavy, Light, Protect, Urgent};
+                for lane in [Light, Heavy, Protect, Urgent] {
+                    wake_of(lane).notify_one();
+                }
+            }
         }
     }
 }
@@ -782,11 +790,11 @@ impl Drop for Forget {
     }
 }
 
-/// One claim of a light or heavy lane. It skips the servers that still have jobs of the lane
-/// running, so a long job of one server never holds the work of the others, and it starts at most
-/// as many servers as there are free places out of `parallel`; rows of more servers go back. Each
-/// server's jobs run one after the other in the order claimed (important kinds first, see
-/// [`jobs::LAST`]) on a task of their own, so servers use more than one core.
+/// One claim of the light, heavy or protection lane. It skips the servers that still have jobs of
+/// the lane running, so a long job of one server never holds the work of the others, and it starts
+/// at most as many servers as there are free places out of `parallel`; rows of more servers go
+/// back. Each server's jobs run one after the other in the order claimed (see [`jobs::LAST`]) on a
+/// task of their own, so servers use more than one core.
 async fn server_round(app: &Arc<App>, lane: jobs::Lane, busy: &Busy, parallel: usize) {
     let (skip, free): (Vec<i64>, usize) = {
         let b = busy.lock().unwrap_or_else(|e| e.into_inner());
@@ -961,7 +969,7 @@ async fn ended(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job, ran: Result<()>
             metrics::JOBS_FAILED.fetch_add(1, Relaxed);
             // Urgent work is not dropped for an outage, and a walk that saved a new place is not
             // dropped while it moves on: neither counts as a try, within a time budget (P11).
-            let over = lane == jobs::Lane::Light && e.is::<Overran>();
+            let over = matches!(lane, jobs::Lane::Light | jobs::Lane::Protect) && e.is::<Overran>();
             // Staff have to change something first: a new try only fails again. Protection still tries,
             // as they may be changing it right now.
             let stands = lane != jobs::Lane::Urgent
@@ -1222,7 +1230,21 @@ pub async fn run_restore(app: Arc<App>) {
     }
 }
 
-/// The protection worker: panic starts and nuke reverts, so no server's backup load or member
+/// The worker of [`jobs::PROTECT`]: locks, unlocks and raid punishments of a server go in their
+/// order, and not behind its other jobs.
+pub async fn run_protect(app: Arc<App>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    let busy = Busy::default();
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = WAKES.protect.notified() => {}
+        }
+        server_round(&app, jobs::Lane::Protect, &busy, PROTECT_PARALLEL).await;
+    }
+}
+
+/// The urgent worker: panic starts and nuke reverts, so no server's backup load or member
 /// scan delays another server's protection.
 pub async fn run_urgent(app: Arc<App>) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));

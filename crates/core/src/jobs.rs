@@ -123,9 +123,9 @@ pub const HEAVY: [&str; 23] = [
     // Pages every member once "Remove dangerous roles" is turned on.
     "enforce_permits_sweep",
 ];
-/// Light kinds that protect the server. The claim takes them before every other light kind, so a
-/// lock, a timed unlock, the end of panic mode or a raid punishment never waits behind a server's
-/// other light jobs (owner rule 2026-12-05: protection goes first).
+/// Kinds that protect the server. They have their own worker, so a lock, a timed unlock, the end of
+/// panic mode or a raid punishment never waits behind the server's other jobs, also not behind the
+/// ones that were claimed before it (owner rule 2026-12-05: protection goes first).
 pub const PROTECT: [&str; 6] = [
     "lock",
     "unlock",
@@ -134,10 +134,10 @@ pub const PROTECT: [&str; 6] = [
     "raid_punish",
     "raid_lock",
 ];
-/// Heavy kinds that come in floods (one row per form answer). The claim takes them after every other
-/// kind, so a backup load or a giveaway end never waits behind them. They
-/// still run when nothing else is due.
-pub const LAST: [&str; 3] = ["form_response", "form_roles", "form_ticket"];
+/// Kinds that come in floods (one row per form answer or raider). The claim takes them after every
+/// other kind of their lane, so a backup load, a giveaway end or a lock never waits behind them.
+/// They still run when nothing else is due.
+pub const LAST: [&str; 4] = ["form_response", "form_roles", "form_ticket", "raid_punish"];
 /// Protection that must start at once: its own worker, so no other server's heavy job delays it
 /// (security review-11-17, s02:t-cap-job-fifo). Can run for minutes too.
 /// `panic_resume` finishes a panic start a restart cut off. `temp_voice_disconnect` is the part of a
@@ -155,6 +155,7 @@ pub const URGENT: [&str; 4] = [
 pub enum Lane {
     Light,
     Heavy,
+    Protect,
     Urgent,
 }
 
@@ -165,6 +166,8 @@ impl Lane {
             Lane::Urgent
         } else if HEAVY.contains(&kind) {
             Lane::Heavy
+        } else if PROTECT.contains(&kind) {
+            Lane::Protect
         } else {
             Lane::Light
         }
@@ -361,9 +364,8 @@ pub async fn replace(
         .map(drop)
 }
 
-/// Leases due jobs of one [`Lane`] ([`URGENT`], [`HEAVY`] or all others) and returns them, the
-/// [`PROTECT`] kinds first, the [`LAST`] kinds after the others and each group oldest first; call
-/// [`finish`] when done.
+/// Leases due jobs of one [`Lane`] ([`URGENT`], [`HEAVY`], [`PROTECT`] or all others) and returns
+/// them, the [`LAST`] kinds after the others and each group oldest first; call [`finish`] when done.
 /// SKIP LOCKED keeps two instances from claiming the same row, and a crashed claimer's jobs
 /// return after the lease.
 pub async fn claim_due(pool: &PgPool, limit: i64, lane: Lane) -> Result<Vec<Job>> {
@@ -396,7 +398,11 @@ async fn claim_in(
     let (kinds, light): (Vec<&str>, bool) = match lane {
         Lane::Urgent => (URGENT.to_vec(), false),
         Lane::Heavy => (HEAVY.to_vec(), false),
-        Lane::Light => ([HEAVY.as_slice(), URGENT.as_slice()].concat(), true),
+        Lane::Protect => (PROTECT.to_vec(), false),
+        Lane::Light => (
+            [HEAVY.as_slice(), PROTECT.as_slice(), URGENT.as_slice()].concat(),
+            true,
+        ),
     };
     let due: Vec<Job> = sqlx::query_as(
         "WITH gone AS (
@@ -413,11 +419,11 @@ async fn claim_in(
                    AND NOT (guild_id = ANY($7))
                    -- The work of a server Brim left waits: it runs if Brim comes back.
                    AND guild_id NOT IN (SELECT guild_id FROM guild_left)
-                 ORDER BY NOT (kind = ANY($8)), (kind = ANY($5)), run_at
+                 ORDER BY (kind = ANY($5)), run_at
                  FOR UPDATE SKIP LOCKED LIMIT $1)
              RETURNING id, guild_id, kind, payload, run_at, attempts)
          SELECT id, guild_id, kind, payload, attempts FROM c
-         ORDER BY NOT (kind = ANY($8)), (kind = ANY($5)), run_at",
+         ORDER BY (kind = ANY($5)), run_at",
     )
     .bind(limit)
     .bind(LEASE_SECS)
@@ -426,7 +432,6 @@ async fn claim_in(
     .bind(LAST.to_vec())
     .bind(guild)
     .bind(skip)
-    .bind(PROTECT.to_vec())
     .fetch_all(pool)
     .await?;
     let ids: Vec<i64> = due.iter().map(|j| j.id).collect();
@@ -654,7 +659,7 @@ mod tests {
         each_lane_claims_only_its_kinds(&pool, gid).await;
         lease_expiry_and_replace(&pool, gid).await;
         form_kinds_go_last(&pool, gid).await;
-        protection_goes_first(&pool, gid).await;
+        protection_has_its_own_lane(&pool, gid).await;
         an_outage_retry_is_not_counted_until_the_cap(&pool, gid).await;
         a_left_servers_jobs_wait(&pool, gid).await;
         busy_servers_are_skipped(&pool, gid).await;
@@ -764,6 +769,7 @@ mod tests {
         assert_eq!(Lane::of("panic_start"), Lane::Urgent);
         assert_eq!(Lane::of("backup_load"), Lane::Heavy);
         assert_eq!(Lane::of("unban"), Lane::Light);
+        assert_eq!(Lane::of("lock"), Lane::Protect);
         // A lockdown's disconnect waits for no member walk.
         assert_eq!(Lane::of("temp_voice_disconnect"), Lane::Urgent);
     }
@@ -904,29 +910,27 @@ mod tests {
         clean(pool, gid).await;
     }
 
-    /// Called from the claim test. A lock, unlock, panic end or raid punishment is claimed before
-    /// older light rows of the same server (P11).
-    async fn protection_goes_first(pool: &PgPool, gid: i64) {
+    /// Called from the claim test. A lock, unlock, panic end or raid punishment is claimed by a worker
+    /// of its own, not after older light rows of the same server (P11).
+    async fn protection_has_its_own_lane(pool: &PgPool, gid: i64) {
         for k in ["unban", "case_log"] {
             enqueue(pool, gid, k, Value::Null, oldest(1)).await.unwrap();
         }
         for k in PROTECT {
             enqueue(pool, gid, k, Value::Null, oldest(5)).await.unwrap();
         }
-        let n = PROTECT.len();
-        let mut got: Vec<String> = claim_in(pool, n as i64 + 2, Lane::Light, Some(gid), &[])
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|j| j.kind)
-            .collect();
-        // Rows of one time come in any order.
-        got[..n].sort();
-        got[n..].sort();
-        let mut first = PROTECT.map(String::from);
-        first.sort();
-        assert_eq!(got[..n], first);
-        assert_eq!(got[n..], ["case_log", "unban"].map(String::from));
+        for (lane, want) in [
+            (Lane::Light, ["unban", "case_log"].as_slice()),
+            (Lane::Protect, &PROTECT),
+        ] {
+            let got = claim_in(pool, 20, lane, Some(gid), &[]).await.unwrap();
+            // Rows of one time come in any order.
+            let (mut got, mut want): (Vec<_>, Vec<_>) =
+                (got.into_iter().map(|j| j.kind).collect(), want.to_vec());
+            got.sort();
+            want.sort();
+            assert_eq!(got, want);
+        }
         clean(pool, gid).await;
     }
 

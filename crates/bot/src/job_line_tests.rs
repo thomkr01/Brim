@@ -86,6 +86,7 @@ async fn second_try(n: u64, kind: &str, lane: &str) -> Duration {
     let workers = [
         tokio::spawn(scheduler::run(t.app.clone())),
         tokio::spawn(scheduler::run_restore(t.app.clone())),
+        tokio::spawn(scheduler::run_protect(t.app.clone())),
         tokio::spawn(scheduler::run_urgent(t.app.clone())),
     ];
     let id = jobs::enqueue(
@@ -121,6 +122,12 @@ async fn a_failed_light_job_is_tried_again_in_seconds() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_heavy_job_is_tried_again_in_seconds() {
     let gap = second_try(972, "staff_role_off", "heavy").await;
+    assert!(gap < Duration::from_secs(15), "{gap:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_protection_job_is_tried_again_in_seconds() {
+    let gap = second_try(27, "raid_punish", "protection").await;
     assert!(gap < Duration::from_secs(15), "{gap:?}");
 }
 
@@ -376,6 +383,7 @@ async fn the_whole_line_with_many_servers_ends_fast() {
     let workers = [
         tokio::spawn(scheduler::run(t.app.clone())),
         tokio::spawn(scheduler::run_restore(t.app.clone())),
+        tokio::spawn(scheduler::run_protect(t.app.clone())),
         tokio::spawn(scheduler::run_urgent(t.app.clone())),
         tokio::spawn(scheduler::listen(t.app.pool.clone())),
     ];
