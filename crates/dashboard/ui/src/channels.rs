@@ -1012,7 +1012,8 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 }>
                 {if drag_ok { view! { <Grip sorter /> }.into_any() } else { view! { <span class="h" style:visibility="hidden">{icon("menu")}</span> }.into_any() }}
                 {icon(kind_icon(n["kind"].as_u64().unwrap_or(0)))}
-                <span class="nmw">{name}
+                // The name and its badges: one line on a wide screen; on a phone the badges wrap under the name, and the menu stays at the side.
+                <span class="nmline"><span class="nmw">{name}
                 // A row the running push sends shows "Pushing" in place of "New", so the name keeps its room.
                 {let (k, new) = (id.clone(), n["new"] == true); move || match data.with(|d| crate::pushbar::sending(&d["push"], "items", &k)) {
                     true => Some(view! { <span class="chip">"Pushing"</span> }.into_any()),
@@ -1022,7 +1023,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 {(!issues.is_empty()).then(|| view! { <span class="risk-i"><Tip icon="warning" text=risk /></span> })}</span>
                 <span class="sp"></span>
                 {temp.map(|k| view! { <span class="mini" title=temp_note(&k)>{k.clone()}</span> })}
-                {chips(&n)}
+                {chips(&n)}</span>
                 <span class="acts">{(!ticket).then(|| acts(i5, deleted, false))}</span>
                 {menu}
             </div>
