@@ -152,6 +152,8 @@ for (const [re, name, [disp, ai, jc]] of REQUIRED) {
   const ok = hit.some((r) => /flex|grid/.test(r.decls.display || '') && /center/.test(r.decls['align-items'] || r.decls['place-items'] || '') && (!jc || /center/.test(r.decls['justify-content'] || r.decls['place-items'] || '')));
   if (!ok) fail('shared part not centred by layout', 'style.css', `${name}: needs display:flex, align-items:center${jc ? ', justify-content:center' : ''}`);
 }
+// A row of buttons (class `acts`, the foot of a window) has a gap: without the rule its buttons touch.
+if (!rules.some((r) => r.sel.split(/,(?![^()]*\))/).some((s) => s.trim() === '.acts') && /flex/.test(r.decls.display || '') && (r.decls.gap || r.decls['column-gap']))) fail('buttons touching', 'style.css', '.acts: needs display:flex and a gap');
 
 // --- page code -------------------------------------------------------------------------------------------------------
 const SRC = new URL('src/', UI);

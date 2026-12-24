@@ -373,13 +373,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                 && draft.try_get_untracked().map(as_set) != start.try_get_value().map(as_set)
         },
         move || busy.try_get_untracked() == Some(true),
-        move || {
-            // Its address to copy shows once, right after it is added: a leave would miss it.
-            let v = draft.try_get_untracked()?;
-            (v["id"].is_null() && webhook_of(&v)).then(|| {
-                "A webhook feed is added with its button, so that you see its address.".to_string()
-            })
-        },
+        || None,
         move || {
             let mut v = draft.get_untracked();
             let link = s(&v["target"]);
@@ -389,6 +383,12 @@ pub fn Feeds(guild: String) -> impl IntoView {
             save_dialog(v, link)
         },
     )
+    // Its address to copy shows once, right after it is added: a leave would miss it.
+    .unsent_as("Not added yet", "The feed is not added. Discard it?", move || {
+        draft
+            .try_get_untracked()
+            .is_some_and(|v| v["id"].is_null() && webhook_of(&v))
+    })
     .discard(move || {
         dialog.try_set(None);
     })

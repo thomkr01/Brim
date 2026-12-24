@@ -313,7 +313,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         save_form,
     )
     // Save on a new giveaway starts it, so leaving never offers it.
-    .unsent_when(move || {
+    .unsent_as("Not started yet", "The giveaway is not started. Discard it?", move || {
         draft.try_get_untracked().flatten().is_some_and(|o| {
             o["id"].is_null() && !matches!(o["kind"].as_str(), Some("plan" | "template"))
         })

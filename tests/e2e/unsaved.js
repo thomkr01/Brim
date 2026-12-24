@@ -23,17 +23,29 @@ const run = async (browser) => {
   await page.goto(`${base}/auth/callback?code=x&state=s`);
   const open = async (hash) => { await page.goto(`${base}/#/${hash}`); await settle(page); };
   const button = (name) => page.getByRole('button', { name, exact: true });
-  const question = page.locator('.modal .card.ask', { hasText: 'Unsaved changes' });
+  const question = page.locator('.modal .card.ask', { hasText: /Unsaved changes|Not (sent|started|added) yet/ });
   const asks = async (what) => check(await shows(question, 3000), `${what} did not ask`);
   const quiet = async (what) => { await settle(page); check(await gone(question, 1000), `${what} asked with nothing changed`); };
   const answer = async (name) => { await question.getByRole('button', { name, exact: true }).click(); await settle(page); };
   const shot = async (name) => { if (out) { await settle(page); await page.screenshot({ path: `${out}/${name}.png` }); } };
+  // Buttons side by side in the open window keep a gap between them.
+  const apart = async (what) => {
+    await settle(page);
+    const touching = await page.evaluate(() => [...document.querySelectorAll('.modal button')].flatMap((a) => {
+      const b = a.nextElementSibling;
+      if (!b?.matches('button') || a.closest('.seg, .tabs')) return [];
+      const x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
+      const side = y.top < x.bottom && x.top < y.bottom;
+      return (side ? y.left - x.right : y.top - x.bottom) < 1 ? [`${a.textContent} | ${b.textContent}`] : [];
+    }));
+    check(!touching.length, `${what}: buttons touch: ${touching.join('; ')}`);
+  };
   const part = async (name, f) => {
     try { await f(); } catch (e) { failed.push(`unsaved: ${name}: ${e.message.split('\n').slice(0, 3).join(' ')}`); }
     // A question left open would fail the next part too.
     await page.goto(`${base}/#/${G}`);
     await settle(page);
-    if (await question.count()) await answer('Discard changes');
+    if (await question.count()) await answer(await question.getByRole('button', { name: 'Discard changes' }).count() ? 'Discard changes' : 'Discard');
   };
 
   // A window: the settings of one command.
@@ -47,6 +59,7 @@ const run = async (browser) => {
     const reply = () => win.locator('input[aria-label="Answer as a reply"]');
     await gear.click();
     await win.waitFor();
+    await apart('the command window');
     await button('Cancel').click();
     await quiet('Cancel of an untouched window');
     check(await gone(win), 'an untouched window did not close');
@@ -155,6 +168,23 @@ const run = async (browser) => {
     await answer('Discard changes');
   });
 
+  // A new giveaway: its Save starts it, so the question offers no save.
+  await part('a new giveaway', async () => {
+    await open(`${G}/giveaways`);
+    // Start is off while giveaways are off; a new plan opens the same window.
+    const start = button('Start a giveaway');
+    const win = page.locator('.modal', { has: page.locator('#gw-prize') });
+    if (await start.isDisabled()) return;
+    await start.click();
+    await apart('the giveaway window');
+    await win.locator('#gw-prize').fill('e2e prize');
+    await page.keyboard.press('Escape');
+    check(await shows(question.filter({ hasText: 'Not started yet' }), 3000), 'a typed giveaway closed with no question');
+    check(await gone(question.getByRole('button', { name: 'Save changes' })), 'the question offers to start the giveaway');
+    await answer('Discard');
+    check(await gone(win), 'Discard left the giveaway window open');
+  });
+
   // Text that only Send sends: the question offers no send.
   await part('text to send', async () => {
     psql('delete from raider_appeals where user_id = 200000000000000001');
@@ -170,7 +200,7 @@ const run = async (browser) => {
       await answer('Cancel');
       check(await page.locator('#raider-appeal').inputValue() === 'e2e unsaved appeal', 'Cancel lost the typed appeal');
       await page.goto(`${base}/#/commands`);
-      await answer('Discard changes');
+      await answer('Discard');
       check(!writes.length, `the appeal was sent: ${writes}`);
     } finally {
       psql("delete from raiders where user_id = 200000000000000001 and public_note = 'e2e unsaved'");

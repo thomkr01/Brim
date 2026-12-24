@@ -13,8 +13,8 @@ struct G {
     id: usize,
     /// A window or card inside a page: another tab of the page drops it.
     inner: Cell<bool>,
-    /// True while the edits can only be sent by their own button: leaving cannot save them.
-    unsent: RefCell<Option<Box<dyn Fn() -> bool>>>,
+    /// Set for edits that only their own button may send: leaving cannot save them.
+    unsent: RefCell<Option<Unsent>>,
     dirty: Box<dyn Fn() -> bool>,
     /// True while a save runs.
     busy: Box<dyn Fn() -> bool>,
@@ -31,6 +31,13 @@ struct G {
 
 type Lines = Box<dyn Fn() -> Vec<String>>;
 type Act = Box<dyn Fn()>;
+
+/// The question for what leaving cannot save, asked while `when` holds.
+struct Unsent {
+    title: &'static str,
+    text: &'static str,
+    when: Box<dyn Fn() -> bool>,
+}
 
 /// What a page can add to its guard.
 pub struct Guarded(Rc<G>);
@@ -50,11 +57,25 @@ impl Guarded {
     }
     /// Sending cannot be undone, so the question offers no send: discard the text or stay.
     pub fn unsent(self) -> Self {
-        self.unsent_when(|| true)
+        self.unsent_as(
+            "Not sent yet",
+            "What you typed is not sent. Discard it?",
+            || true,
+        )
     }
-    /// [`Guarded::unsent`] only while `when` holds, such as a new item that its Save would post.
-    pub fn unsent_when(self, when: impl Fn() -> bool + 'static) -> Self {
-        *self.0.unsent.borrow_mut() = Some(Box::new(when));
+    /// [`Guarded::unsent`] in its own words and only while `when` holds, such as a new item that
+    /// its Save would post.
+    pub fn unsent_as(
+        self,
+        title: &'static str,
+        text: &'static str,
+        when: impl Fn() -> bool + 'static,
+    ) -> Self {
+        *self.0.unsent.borrow_mut() = Some(Unsent {
+            title,
+            text,
+            when: Box::new(when),
+        });
         self
     }
     /// For a window or card with its own Cancel: close it through the handle.
@@ -158,11 +179,15 @@ fn ask_first(live: Vec<Rc<G>>, page: bool, then: impl FnOnce() + 'static) {
         .iter()
         .flat_map(|g| g.lines.borrow().as_ref().map(|f| f()).unwrap_or_default())
         .collect();
-    let a = Ask::new("Unsaved changes").lines(lines);
+    // Nothing here can be saved: the question is Discard or Cancel, in the first one's words.
+    let only_unsent = live
+        .iter()
+        .all(|g| unsent(g))
+        .then(|| live[0].unsent.borrow().as_ref().map(|u| (u.title, u.text)))
+        .flatten();
+    let a = Ask::new(only_unsent.map_or("Unsaved changes", |u| u.0)).lines(lines);
     let a = match &stuck {
-        _ if live.iter().all(|g| unsent(g)) => a
-            .text("What you typed is not sent yet. Discard it, or cancel and send it.")
-            .yes(""),
+        _ if only_unsent.is_some() => a.text(only_unsent.map_or("", |u| u.1)).yes(""),
         Some((p, _)) => match fix {
             Some(button) => a.text(format!("{p} Or discard your changes.")).yes(button),
             None => a
@@ -175,7 +200,12 @@ fn ask_first(live: Vec<Rc<G>>, page: bool, then: impl FnOnce() + 'static) {
             .text("Save your changes before you leave, or discard them.")
             .yes("Save changes"),
     };
-    ask(a.alt("Discard changes"), move |answer| {
+    let discard = if only_unsent.is_some() {
+        "Discard"
+    } else {
+        "Discard changes"
+    };
+    ask(a.alt(discard), move |answer| {
         if answer == ALT {
             for g in &live {
                 if let Some(f) = g.discard.borrow().as_ref() {
@@ -198,7 +228,7 @@ fn ask_first(live: Vec<Rc<G>>, page: bool, then: impl FnOnce() + 'static) {
 }
 
 fn unsent(g: &G) -> bool {
-    g.unsent.borrow().as_ref().is_some_and(|f| f())
+    g.unsent.borrow().as_ref().is_some_and(|u| (u.when)())
 }
 
 /// Waits for the saves to end (up to 10 s), then leaves if nothing is left to save. A save that
