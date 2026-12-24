@@ -19,7 +19,6 @@ use brim_logging::{
     embed::{duration, ALERT, ARROW, DONE, NO, ORANGE, RED, YES},
     Log, LogKind,
 };
-use twilight_http::request::AuditLogReason;
 use twilight_model::{
     gateway::payload::incoming::{MemberAdd, MemberUpdate},
     id::{
@@ -1472,16 +1471,11 @@ async fn act(
                     .map(drop)
                     .map_err(Into::into),
                 // The reason tells a Raider List ban apart when the list lifts its bans.
-                _ => app
-                    .http
-                    .create_ban(gid, uid)
-                    .reason(why)
-                    .await
-                    .map(drop)
-                    .map_err(Into::into),
+                _ => crate::bans::ban(app, gid, uid, why).await,
             };
             if let Err(e) = done {
-                if crate::discord_health::note(gid.get(), action, &e) {
+                // `bans::ban` counts its own.
+                if action != Action::Ban && crate::discord_health::note(gid.get(), action, &e) {
                     crate::discord_health::tell(app, gid.get()).await;
                 }
                 // Logged like a success, so a refused kick still shows up in the Join Gate log.

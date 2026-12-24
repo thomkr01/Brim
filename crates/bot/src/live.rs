@@ -455,6 +455,19 @@ pub(crate) async fn info(
     }
 }
 
+/// Whether Brim's own roles hold all of `perms` in the server. False when that is not known.
+pub(crate) fn may(app: &App, gid: Id<GuildMarker>, perms: Permissions) -> bool {
+    let all = app.live.0.lock().unwrap();
+    let Some(c) = all.get(&gid).and_then(|s| s.copy.as_ref()) else {
+        return false;
+    };
+    let mine = c.mine.iter().flatten().copied().chain([gid.cast()]);
+    let has = mine
+        .filter_map(|r| c.roles.get(&r))
+        .fold(Permissions::empty(), |a, r| a | r.permissions);
+    has.contains(Permissions::ADMINISTRATOR) || has.contains(perms)
+}
+
 /// Every channel but threads, as `GET /guilds/{id}/channels` lists them, with what a [`Room`]
 /// keeps. At once from the copy. `need`: channels that were made a moment ago, so their events may
 /// still be on their way.
@@ -594,6 +607,23 @@ pub(crate) async fn drop_overwrite(
     };
     app.live.answered(gid, own, answer.is_ok());
     answer.map(drop)
+}
+
+/// Tests: a copy of a server where Brim's role holds `perms`.
+#[cfg(test)]
+pub(crate) fn seed(app: &App, gid: Id<GuildMarker>, perms: Permissions) {
+    let role = |id: u64, p: Permissions| -> Role {
+        serde_json::from_value(serde_json::json!({
+            "id": id.to_string(), "name": "r", "color": 0, "hoist": false, "managed": false,
+            "colors": {"primary_color": 0, "secondary_color": null, "tertiary_color": null},
+            "mentionable": false, "flags": 0, "position": 1,
+            "permissions": p.bits().to_string(),
+        }))
+        .unwrap()
+    };
+    let roles = [role(gid.get(), Permissions::empty()), role(520, perms)];
+    let copy = Copy::new(Id::new(1), &roles, &[], Some(vec![Id::new(520)]));
+    app.live.put(gid, Some(copy));
 }
 
 #[cfg(test)]

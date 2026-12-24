@@ -899,7 +899,9 @@ pub async fn handle(app: Arc<App>, ev: Event, extra: Extra) {
     let _done = InFlight::new();
     // Every log line from the handler carries the server id, so a failed Discord call can be traced to it.
     let span = tracing::info_span!("event", guild = ev.guild_id().map(|g| g.get()));
-    if let Err(e) = tracing::Instrument::instrument(run(&app, &ev, extra), span).await {
+    // Boxed: it is large, and each layer around it would hold a copy.
+    let work = Box::pin(run(&app, &ev, extra));
+    if let Err(e) = with_turn(tracing::Instrument::instrument(work, span)).await {
         tracing::warn!(?e, kind = ?ev.kind(), guild = ev.guild_id().map(|g| g.get()), "event handler failed");
         metrics::EVENT_ERRORS.fetch_add(1, Relaxed);
     }
@@ -941,6 +943,33 @@ static TURNS: std::sync::Mutex<
     Option<std::collections::HashMap<u64, Arc<tokio::sync::Semaphore>>>,
 > = std::sync::Mutex::new(None);
 
+tokio::task_local! {
+    /// The turn that the running work holds.
+    static HELD: std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>;
+}
+
+/// Runs `f`, work that can [`hold`] a turn until it ends.
+pub(crate) async fn with_turn<F: std::future::Future>(f: F) -> F::Output {
+    HELD.scope(Default::default(), f).await
+}
+
+/// The running work has this turn from now on.
+pub(crate) fn hold(turn: Option<tokio::sync::OwnedSemaphorePermit>) {
+    let _ = HELD.try_with(|h| *h.lock().unwrap() = turn);
+}
+
+/// Runs `f`, a wait on others that needs no database, with no turn, so more events of the server
+/// come in meanwhile. The work goes on when it has a turn again.
+pub(crate) async fn off_turn<F: std::future::Future>(f: F) -> F::Output {
+    let turn = HELD.try_with(|h| h.lock().unwrap().take()).ok().flatten();
+    let turns = turn.map(|t| t.semaphore().clone());
+    let out = f.await;
+    if let Some(turns) = turns {
+        hold(turns.acquire_owned().await.ok());
+    }
+    out
+}
+
 /// Waits for a turn of the event's server; None for an event that takes no turn.
 async fn turn(ev: &Event) -> Option<tokio::sync::OwnedSemaphorePermit> {
     if matches!(
@@ -949,7 +978,11 @@ async fn turn(ev: &Event) -> Option<tokio::sync::OwnedSemaphorePermit> {
     ) {
         return None;
     }
-    let guild = ev.guild_id()?.get();
+    turn_in(ev.guild_id()?.get()).await
+}
+
+/// Waits for a turn of this server.
+pub(crate) async fn turn_in(guild: u64) -> Option<tokio::sync::OwnedSemaphorePermit> {
     let s = {
         let mut m = TURNS.lock().unwrap_or_else(|e| e.into_inner());
         let m = m.get_or_insert_with(std::collections::HashMap::new);
@@ -1027,7 +1060,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         _ => None,
     };
     let voice_old = voice.and_then(|v| v.1 .0);
-    let _turn = turn(ev).await;
+    hold(turn(ev).await);
     if let Some(guild) = guild_of(ev) {
         // A failed config read skips only the logs, never the protection below.
         match app.cfg(guild).await {

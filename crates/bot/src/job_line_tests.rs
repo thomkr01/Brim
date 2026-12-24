@@ -12,6 +12,7 @@ use crate::{
     test_support::T,
 };
 use brim_core::jobs;
+use twilight_model::guild::Permissions;
 
 /// Polls until the job row is gone (the job ended) and returns the time it took.
 async fn ended(pool: &PgPool, id: i64) -> Duration {
@@ -129,6 +130,59 @@ async fn a_failed_heavy_job_is_tried_again_in_seconds() {
 async fn a_failed_protection_job_is_tried_again_in_seconds() {
     let gap = second_try(27, "raid_punish", "protection").await;
     assert!(gap < Duration::from_secs(15), "{gap:?}");
+}
+
+/// A server's light jobs that Discord answers slowly were claimed first. Its unlock ends before
+/// them, and 60 raid punishments of the same server hold up neither it nor each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn protection_does_not_wait_for_the_servers_other_jobs() {
+    let _turn = WORKERS.lock().await;
+    let Some(t) = T::on_own_shard(28).await else {
+        return;
+    };
+    let both = Permissions::BAN_MEMBERS | Permissions::MANAGE_GUILD;
+    crate::live::seed(&t.app, t.g(0), both);
+    t.server_config(0, t.owner(), json!({})).await;
+    t.set(|m| {
+        m.delay_ms = 50;
+        m.slow = vec![("/messages/".into(), 1000)];
+    });
+    let (g, now) = (t.g(0).get() as i64, crate::app::now_secs());
+    for i in 0..10 {
+        let job = json!({"channel": 5, "message": 100 + i});
+        jobs::enqueue(&t.app.pool, g, "delete_message", job, now - 5)
+            .await
+            .unwrap();
+    }
+    let workers = [
+        tokio::spawn(scheduler::run(t.app.clone())),
+        tokio::spawn(scheduler::run_protect(t.app.clone())),
+        tokio::spawn(scheduler::listen(t.app.pool.clone())),
+    ];
+    wait(|| t.calls("DELETE /channels/") >= 1).await;
+    for user in 700..760u64 {
+        let job = json!({"user": user, "action": "Ban", "why": "Join Raid"});
+        jobs::enqueue(&t.app.pool, g, "raid_punish", job, now - 5)
+            .await
+            .unwrap();
+    }
+    let unlock = jobs::enqueue(&t.app.pool, g, "unlock", json!({}), now)
+        .await
+        .unwrap();
+    let took = ended(&t.app.pool, unlock).await;
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    assert!(t.calls("DELETE /channels/") < 10);
+    let start = Instant::now();
+    wait(|| (700..760).all(|u| t.banned(0, u).is_some())).await;
+    let bans = t.calls(&format!("PUT /guilds/{g}/bans/"));
+    eprintln!(
+        "unlock after {took:?}; 60 bans after {:?} more, {bans} of them alone",
+        start.elapsed()
+    );
+    assert!(t.calls(&format!("POST /guilds/{g}/bulk-ban")) >= 1);
+    assert!(bans < 40, "{bans}");
+    workers.iter().for_each(|w| w.abort());
+    t.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

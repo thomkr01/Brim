@@ -3078,12 +3078,17 @@ impl Client {
         if let Some(i) = path.find('?') {
             path.truncate(i);
         }
+        // Brim patch: a ban of up to 200 people takes Discord longer than other calls.
+        let timeout = match path.ends_with("/bulk-ban") {
+            true => self.timeout.max(Duration::from_secs(60)),
+            false => self.timeout,
+        };
         let response = ResponseFuture::new(
             self.http.clone(),
             invalid_token,
             http_request,
             tracing::info_span!("request", method = method.name(), path),
-            self.timeout,
+            timeout,
             self.ratelimiter.clone(),
             Endpoint { method, path },
         );

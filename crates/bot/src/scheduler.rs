@@ -23,7 +23,7 @@ use twilight_model::id::{
 use crate::{
     app::{now_secs, App},
     backup, commands,
-    events::{send_log, send_log_link},
+    events::{self, send_log, send_log_link},
     http_err,
     joingate::RAID_REPORT,
     lockdown, metrics, panic, verify,
@@ -846,7 +846,7 @@ async fn share_out(
         // server's rows wait in order.
         let (side, list): (Vec<_>, Vec<_>) = list
             .into_iter()
-            .partition(|j| SPAWNED.contains(&j.kind.as_str()));
+            .partition(|j| j.kind == RAID_PUNISH || SPAWNED.contains(&j.kind.as_str()));
         for job in side {
             run_one(app, lane, job).await;
         }
@@ -913,6 +913,16 @@ async fn run_one(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
             let _turn = SIDE.acquire().await;
             settle(&app, lane, job).await;
         });
+        return;
+    }
+    // Each is about one person, and together they are banned in few calls. A lock never waits for
+    // them. Each takes a turn of its server, as a join does.
+    if job.kind == RAID_PUNISH {
+        let app = app.clone();
+        crate::stop::spawn(events::with_turn(async move {
+            events::hold(events::turn_in(job.guild_id as u64).await);
+            settle(&app, lane, job).await;
+        }));
         return;
     }
     settle(app, lane, job).await;
@@ -1053,6 +1063,9 @@ fn wake_after(lane: jobs::Lane, secs: i32) {
         wake_of(lane).notify_one();
     });
 }
+
+/// The kind of [`crate::joingate::queue_retry`].
+const RAID_PUNISH: &str = "raid_punish";
 
 const SPAWNED: [&str; 7] = [
     // A DM can wait up to 3 s, as the giveaway DMs.

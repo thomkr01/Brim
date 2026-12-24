@@ -790,6 +790,44 @@ async fn a_join_raid_skips_a_joiner_made_staff_since() {
     t.cleanup().await;
 }
 
+/// 300 accounts join at once: they are banned in few calls, though only 16 joins of a server work at
+/// the same time, and each has its own record.
+#[test]
+fn a_wave_of_joins_is_banned_together() {
+    crate::scale_tests::rt().block_on(async {
+    use twilight_model::guild::Permissions;
+    let Some(t) = T::on_own_shard(29).await else {
+        return;
+    };
+    t.server_config(0, t.owner(), raid_cfg()).await;
+    let both = Permissions::BAN_MEMBERS | Permissions::MANAGE_GUILD;
+    crate::live::seed(&t.app, t.g(0), both);
+    t.set(|m| m.delay_ms = 100);
+    let events = (2000..2300u64).map(|u| {
+        let ev = json!({"op": 0, "s": 1, "t": "GUILD_MEMBER_ADD", "d": {
+            "guild_id": t.g(0).to_string(), "roles": [], "deaf": false, "mute": false, "flags": 0,
+            "joined_at": "2026-01-01T00:00:00.000000+00:00",
+            "user": {"id": u.to_string(), "username": "raider", "discriminator": "0", "avatar": null},
+        }});
+        let ev = twilight_gateway::parse(ev.to_string(), twilight_gateway::EventTypeFlags::all());
+        let ev = ev.unwrap().unwrap().into();
+        tokio::spawn(crate::events::handle(t.app.clone(), ev, Default::default()))
+    });
+    for join in events.collect::<Vec<_>>() {
+        join.await.unwrap();
+    }
+    let g = t.g(0);
+    assert!((2000..2300).all(|u| t.banned(0, u).is_some()));
+    let together = t.calls(&format!("POST /guilds/{g}/bulk-ban"));
+    let alone = t.calls(&format!("PUT /guilds/{g}/bans/"));
+    eprintln!("300 joins: {together} calls for many, {alone} single bans");
+    assert!(together >= 1 && together + alone < 60);
+    let records = "SELECT count(DISTINCT user_id) FROM joingate_actions WHERE guild_id = $1 AND ok";
+    assert_eq!(t.count(records).await, 300);
+    t.cleanup().await;
+    });
+}
+
 /// D64: a raid ban that fails with a 5xx is retried from a job; a refused one is not.
 #[tokio::test]
 async fn a_raid_ban_discord_did_not_answer_is_retried() {

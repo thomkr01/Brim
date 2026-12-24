@@ -8,6 +8,7 @@ mod appeals;
 mod audit_catchup;
 mod automod;
 mod backup;
+mod bans;
 mod caps;
 mod catch;
 mod channel_push;

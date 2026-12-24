@@ -22,6 +22,8 @@ pub(crate) static GUILD_LEFT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const
 #[derive(Default)]
 pub(crate) struct Mock {
     pub(crate) bans: HashMap<(u64, u64), String>,
+    /// The status of every ban of many people in one call; 0: it works.
+    pub(crate) fail_bulk: u16,
     /// Messages a read answers in full, by message id (else only the id and channel).
     pub(crate) messages: HashMap<String, Value>,
     /// Members who joined a moment ago (the member reply says so).
@@ -656,6 +658,21 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
         }
         ("PUT", ["guilds", _, "bans", _]) if m.fail_put => err(403, 50013),
         ("PUT", ["guilds", _, "bans", _]) if m.fail_put_5xx => err(502, 0),
+        // Discord answers 400 when it banned none of them; who is banned already counts as failed.
+        ("POST", ["guilds", _, "bulk-ban"]) if m.fail_bulk != 0 => err(m.fail_bulk, 0),
+        ("POST", ["guilds", g, "bulk-ban"]) => {
+            let ids: Value = serde_json::from_str(body).unwrap();
+            let ids = ids["user_ids"].as_array().unwrap().clone();
+            let (old, new): (Vec<Value>, Vec<Value>) = (ids.into_iter())
+                .partition(|u| m.bans.contains_key(&(n(g), n(u.as_str().unwrap()))));
+            for u in &new {
+                m.bans.insert((n(g), n(u.as_str().unwrap())), reason.clone());
+            }
+            match new.is_empty() {
+                true => err(400, 500000),
+                false => (200, json!({"banned_users": new, "failed_users": old}).to_string()),
+            }
+        }
         // Discord keeps the first ban's reason when a banned user is banned again (live 11-13).
         ("PUT", ["guilds", g, "bans", u]) => {
             m.bans.entry((n(g), n(u))).or_insert(reason);

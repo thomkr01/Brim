@@ -34,6 +34,11 @@ pub fn status(e: &Error) -> Option<u16> {
     status_code(e).map(|s| s.0)
 }
 
+/// [`status`] for an error that went through `?`.
+pub fn status_any(e: &anyhow::Error) -> Option<u16> {
+    e.downcast_ref::<Error>().and_then(status)
+}
+
 /// Discord's JSON error code of a request error.
 pub fn api_code(e: &Error) -> Option<u64> {
     status_code(e).and_then(|(_, c)| c)

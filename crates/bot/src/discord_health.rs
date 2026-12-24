@@ -18,7 +18,7 @@ const WINDOW_SECS: i64 = 600;
 /// Half of Discord's limit: past it Brim skips what can wait (DMs).
 const SOFT_LIMIT: u64 = 5_000;
 /// Refused calls in one server within the window before Brim stops sending them there.
-const SERVER_LIMIT: u64 = 100;
+pub(crate) const SERVER_LIMIT: u64 = 100;
 
 #[derive(Default)]
 struct Window {
