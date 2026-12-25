@@ -38,9 +38,12 @@ Lock one channel or the whole server. A lock takes writing from your main roles 
 - **Staff keep writing.** Roles with a staff permit write on during a lock of the server or of one channel, where they could write before it, also when they wrote through the members' role. A staff role above Brim's role is the exception: Brim cannot change it, so the server log and the lockdown check name it. While the channels are hidden, they see what they saw before. The unlock takes back what the lock gave them.
 - **New members can verify.** The verification channel stays visible to @everyone, also while the other channels are hidden.
 - **One channel.** The Lockdown page lists each locked channel with its own Unlock. The lock of a deleted channel ends by itself.
+- **A channel you locked before stays visible.** When you lock one channel and then hide the whole server, members can still read that channel, but not write there. The server log names it. To hide it too, unlock the server and that channel, then lock again.
 - **What Brim cannot give back stays.** Discord lets Brim give only a permission that Brim's own role has. The lock leaves the others, and the server log says which ones ("Lock Incomplete"). The Overview names them before a lock too. Give Brim's role Administrator to lock everything.
 - **One refused role stops nothing.** Brim locks the rest, and the server log names each role and channel it could not lock. When Discord does not answer, Brim finishes the lock later. When you unlock before that, the server stays unlocked. This also holds for a lock that Auto Mod or a Discord AutoMod rule starts.
 - **An unlock that Discord refuses is tried again.** Brim tries for about 15 minutes, and the log asks you to fix by hand what is left after that. The Lockdown page shows "Unlock not finished" meanwhile. When Discord does not answer at all, Brim goes on until it does, also at the end of a timed lock. New members are let in meanwhile, and you can start a new lock.
+- **An unlock that stops halfway goes on.** Brim notes each part it has put back, so it does nothing twice. What you change in a locked channel in that time stays.
+- **Discord pauses invites for 24 hours at most.** The kick lock goes on after that. The Lockdown page shows the pause only while it lasts.
 
 ## Verification
 

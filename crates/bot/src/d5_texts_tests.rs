@@ -11,6 +11,7 @@ fn every_d5_log_default_reads_as_the_code_builds_it() {
     check("server", lockdown::incomplete_log(3), true);
     check("server", lockdown::kept_log(1 << 11), true);
     check("server", lockdown::above_log(&[5, 6]), true);
+    check("server", lockdown::visible_log(&[5, 6]), true);
     check(
         "server",
         lockdown::refused_log(&["<@&5>".into(), "<#6>".into()]),

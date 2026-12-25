@@ -490,6 +490,9 @@ pub struct Plan {
     /// The staff roles above Brim's role that write only through the members' roles: the lock
     /// takes that, and Brim cannot give them writing of their own.
     pub above: Vec<u64>,
+    /// The channels that members go on seeing during a blind lock, because another lock holds the
+    /// overwrite that shows them.
+    pub visible: Vec<u64>,
 }
 
 /// The roles a lock takes writing from: the main roles and @everyone, whose role id is the guild
@@ -740,6 +743,16 @@ pub fn hide_allowed(p: &mut Plan, door: Option<u64>, there: There) {
         _ => 2,
     };
     for &(channel, role, allow, _) in there.overwrites {
+        let shows = main.contains(&role) && allow & VIEW_CHANNEL != 0;
+        if shows && Some(channel) != door && there.held.contains(&(channel, role)) {
+            // A main role that may not see the channel is hidden from it whatever @everyone may.
+            let mut roles = there.main.iter().filter(|&&r| r != guild);
+            let hidden =
+                role == guild && roles.any(|&r| there.bits(channel, r).1 & VIEW_CHANNEL != 0);
+            if !hidden && !p.visible.contains(&channel) {
+                p.visible.push(channel);
+            }
+        }
         if !main.contains(&role)
             || allow & VIEW_CHANNEL == 0
             || there.taken(p, (channel, role))

@@ -59,12 +59,14 @@ fn now() -> i64 {
 }
 
 /// A lock for the page. `parts`: the kinds of [`kind_from`] it covers, each a line there; `until`:
-/// the end of its own timer; `channels`: Discord's channel list.
+/// the end of its own timer; `channels`: Discord's channel list; `paused`: whether Discord lets
+/// nobody in by an invite now.
 fn lock_row(
     snap: &Snapshot,
     since: chrono::DateTime<chrono::Utc>,
     until: Option<chrono::DateTime<chrono::Utc>>,
     channels: &Value,
+    paused: bool,
 ) -> Value {
     let kind = snap.kind.as_ref();
     let (server, roles, join) = kind.map(LockKind::covers).unwrap_or_default();
@@ -94,7 +96,14 @@ fn lock_row(
     json!({"parts": parts, "join": join.map(|j| format!("{j:?}")), "left": snap.is_left(),
            "channel": channel, "name": name, "since": since, "until": until,
            "hidden": matches!(kind, Some(LockKind::Blind)),
-           "invites_paused": snap.invites_paused})
+           "invites_paused": snap.invites_paused && paused})
+}
+
+/// Whether the invites of `server`, as Discord gives it, are paused at `now`.
+fn invites_paused(server: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let end = server["incidents_data"]["invites_disabled_until"].as_str();
+    end.and_then(|e| chrono::DateTime::parse_from_rfc3339(e).ok())
+        .is_some_and(|e| e > now)
 }
 
 async fn status(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
@@ -126,12 +135,20 @@ async fn status(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> 
         }
         false => Value::Null,
     };
+    // Discord ends a pause after 24 hours, while the lock goes on. No answer: nothing is said.
+    let paused = match rows.iter().any(|(s, _)| s.invites_paused) {
+        true => {
+            let server = st.discord.known(&format!("/guilds/{guild}")).await;
+            server.is_ok_and(|g| invites_paused(&g, chrono::Utc::now()))
+        }
+        false => false,
+    };
     let locks: Vec<Value> = rows
         .iter()
         .map(|(snap, at)| {
             let timer = timers.iter().find(|t| t.0 == json!(snap.kind));
             let until = timer.filter(|_| !snap.is_left()).map(|t| t.1);
-            lock_row(&snap.0, *at, until, &channels)
+            lock_row(&snap.0, *at, until, &channels, paused)
         })
         .collect();
     Ok(Json(json!({ "locks": locks })))
@@ -1248,12 +1265,34 @@ mod tests {
                 tries,
                 ..Default::default()
             };
-            lock_row(&snap, Default::default(), None, &Value::Null)
+            lock_row(&snap, Default::default(), None, &Value::Null, false)
         };
         let (on, left) = (row(0), row(1));
         assert_eq!((&on["join"], &left["join"]), (&json!("Ban"), &Value::Null));
         assert_eq!((&on["left"], &left["left"]), (&json!(false), &json!(true)));
         assert_eq!(left["parts"], json!(["server", "role", "ban"]));
+    }
+
+    /// Discord ends an invite pause after 24 hours, and staff can end it: the lock then says nothing.
+    #[test]
+    fn a_lock_shows_the_invite_pause_only_while_it_lasts() {
+        let now = chrono::Utc::now();
+        let at = |hours| {
+            let end = (now + chrono::Duration::hours(hours)).to_rfc3339();
+            json!({"incidents_data": {"invites_disabled_until": end}})
+        };
+        let ended = json!({ "incidents_data": null });
+        assert!(invites_paused(&at(1), now));
+        assert!(!invites_paused(&at(-1), now) && !invites_paused(&ended, now));
+        let snap = Snapshot {
+            kind: Some(LockKind::Join(JoinLock::Kick)),
+            invites_paused: true,
+            ..Default::default()
+        };
+        for paused in [true, false] {
+            let row = lock_row(&snap, now, None, &Value::Null, paused);
+            assert_eq!(row["invites_paused"], paused);
+        }
     }
 
     /// Runs only when DATABASE_URL points at a scratch Postgres. Each lock shows its own end, one

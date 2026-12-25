@@ -311,6 +311,7 @@ pub(crate) async fn lock_marked(
     }
     let done = apply(app, gid, plan.snapshot, ops).await;
     tell_above(app, gid, &plan.above).await;
+    tell_visible(app, gid, &plan.visible).await;
     if done.is_err() {
         tell_kept(app, gid, plan.kept, &[]).await;
         finish_later(app, gid, &kind).await?;
@@ -406,6 +407,16 @@ async fn tell_above(app: &App, gid: Id<GuildMarker>, above: &[u64]) {
     }
     if let Err(e) = send_log(app, gid.get(), LogKind::Server, above_log(above)).await {
         tracing::warn!(?e, "could not log the staff roles above Brim");
+    }
+}
+
+/// Logs the channels that members go on seeing (`Plan::visible`).
+async fn tell_visible(app: &App, gid: Id<GuildMarker>, channels: &[u64]) {
+    if channels.is_empty() {
+        return;
+    }
+    if let Err(e) = send_log(app, gid.get(), LogKind::Server, visible_log(channels)).await {
+        tracing::warn!(?e, "could not log the channels a lock left visible");
     }
 }
 
@@ -1272,13 +1283,29 @@ pub(crate) fn above_log(roles: &[u64]) -> Log {
         .var("roles", &names)
 }
 
+/// The channels that a lock that hides the server leaves visible (`Plan::visible`).
+pub(crate) fn visible_log(channels: &[u64]) -> Log {
+    let names: Vec<String> = channels.iter().map(|c| format!("<#{c}>")).collect();
+    let names = first_names(&names);
+    Log::new("Lock Incomplete", ALERT)
+        .entry("log.server.lock_still_visible")
+        .text(&format!("Members still see {names}. Each of these was locked by itself before, so this lock left it as it was: members can read there but not write. To hide it too, unlock the server and that channel, then lock again."))
+        .var("channels", &names)
+}
+
+/// `names` as a list for a log, the first 20.
+fn first_names(names: &[String]) -> String {
+    const SHOWN: usize = 20;
+    let mut list = names[..names.len().min(SHOWN)].join(", ");
+    if names.len() > SHOWN {
+        list.push_str(&format!(" and {} more", names.len() - SHOWN));
+    }
+    list
+}
+
 /// The roles and channels Discord did not let a lock change.
 pub(crate) fn refused_log(refused: &[String]) -> Log {
-    const SHOWN: usize = 20;
-    let mut names = refused[..refused.len().min(SHOWN)].join(", ");
-    if refused.len() > SHOWN {
-        names.push_str(&format!(" and {} more", refused.len() - SHOWN));
-    }
+    let names = first_names(refused);
     Log::new("Lock Incomplete", ALERT)
         .entry("log.server.lock_refused")
         .text(&format!("Brim could not lock {names}. The rest is locked. Move Brim's role above every role it must lock and check its permissions there, then unlock and lock again."))

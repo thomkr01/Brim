@@ -1458,6 +1458,28 @@ async fn a_lost_answer_leaves_no_second_notice() {
     end(&t).await;
 }
 
+/// A channel that was locked by itself stays visible when staff hide the server, and a log says so.
+#[tokio::test]
+async fn a_lock_names_the_channels_it_leaves_visible() {
+    let Some(t) = T::new(14).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let said = || {
+        let m = t.mock.lock().unwrap();
+        let mut logs = m.log.iter();
+        logs.any(|l| l.contains("Members still see") && l.contains(&format!("<#{INFO}>")))
+    };
+    lock(&t.app, gid, LockKind::Channel(PLAIN)).await.unwrap();
+    lock(&t.app, gid, LockKind::Blind).await.unwrap();
+    assert!(!said(), "members do not see a plain channel");
+    unlock(&t.app, gid, None).await.unwrap();
+    lock(&t.app, gid, LockKind::Channel(INFO)).await.unwrap();
+    lock(&t.app, gid, LockKind::Blind).await.unwrap();
+    assert_eq!(may(&t, gid, &[MEMBER], INFO) & (VIEW | SEND), VIEW);
+    assert!(said());
+    unlock(&t.app, gid, None).await.unwrap();
+    end(&t).await;
+}
+
 /// A lock against spam that Discord did not answer is made by its job, once, and not after staff
 /// unlocked the server.
 #[tokio::test]
