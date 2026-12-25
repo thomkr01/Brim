@@ -217,3 +217,13 @@ async fn a_return_drops_what_nobody_expects_any_more() {
     assert_eq!(state(2).await, same, "an outage");
     t.drop_database().await;
 }
+
+/// Every migration runs in each new database, and the database roles are for all of them.
+#[tokio::test]
+async fn two_new_databases_at_once() {
+    let new = |name| T::in_own_database(name);
+    let made = tokio::join!(new("left_a"), new("left_b"), new("left_c"));
+    for t in [made.0, made.1, made.2].into_iter().flatten() {
+        t.drop_database().await;
+    }
+}

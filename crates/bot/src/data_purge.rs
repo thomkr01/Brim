@@ -355,9 +355,7 @@ mod tests {
                 .expect("the DB tests need a login that may create a database");
         }
         let (base, _) = url.split('?').next().unwrap().rsplit_once('/').unwrap();
-        let owner = brim_core::db::connect(&format!("{base}/{name}"))
-            .await
-            .unwrap();
+        let owner = crate::test_support::connect_alone(&format!("{base}/{name}")).await;
         // The password of the role test in brim-core; cargo runs the test binaries one at a time.
         brim_core::db::set_bot_role(&owner, "bottest1")
             .await

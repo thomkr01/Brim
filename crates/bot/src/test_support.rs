@@ -1196,6 +1196,14 @@ async fn answer(mut s: TcpStream, mock: Arc<StdMutex<Mock>>) {
     let _ = s.shutdown().await;
 }
 
+/// [`brim_core::db::connect`], one at a time: a new database runs every migration, and those change
+/// the database roles, which all databases of the server share.
+pub(crate) async fn connect_alone(url: &str) -> sqlx::PgPool {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    brim_core::db::connect(url).await.unwrap()
+}
+
 pub(crate) struct T {
     pub(crate) app: Arc<App>,
     pub(crate) mock: Arc<StdMutex<Mock>>,
@@ -1285,7 +1293,7 @@ impl T {
     }
 
     async fn at(base: u64, limited: bool, url: &str) -> Option<T> {
-        let pool = brim_core::db::connect(url).await.unwrap();
+        let pool = connect_alone(url).await;
         let mock = Arc::new(StdMutex::new(Mock::default()));
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap().to_string();
