@@ -125,13 +125,16 @@ pub(super) async fn later(pool: &PgPool, g: i64, user: u64, secs: i64) -> sqlx::
     Ok(())
 }
 
-/// Verification is off: nobody has a limit. Who is here then gets the role when it is on again.
+/// Verification is off: nobody has a limit. Who is here then gets the role when it is on again, but
+/// not who waits for staff.
 pub(super) async fn drop_all(pool: &PgPool, g: i64) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2")
-        .bind(g)
-        .bind(DEADLINE)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2 AND payload->>'staff' IS NULL",
+    )
+    .bind(g)
+    .bind(DEADLINE)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -314,7 +317,7 @@ pub(super) async fn judge(app: &App, gid: Id<GuildMarker>, job: &jobs::Job) -> R
         return Ok(Next::Done);
     };
     let verified = member.roles.iter().any(|r| v.roles.contains(r));
-    if !v.enabled || v.verify.on_fail == FailAction::Nothing || member.user.bot || verified {
+    if member.user.bot || verified {
         return Ok(Next::Done);
     }
     // Anyone with a permit is staff, and staff are never removed for not verifying (permits, not
@@ -323,8 +326,12 @@ pub(super) async fn judge(app: &App, gid: Id<GuildMarker>, job: &jobs::Job) -> R
     if app.level(gid, owner, user).await? != Level::None {
         return Ok(Next::Done);
     }
+    // Before the switches: a hold has no time limit, so it does not end with the limits.
     if job.payload["staff"] == true {
         return Ok(Next::Staff);
+    }
+    if !v.enabled || v.verify.on_fail == FailAction::Nothing {
+        return Ok(Next::Done);
     }
     let now = now_secs();
     let limit = v.verify.time_limit_ms / 1000;

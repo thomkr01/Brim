@@ -933,3 +933,69 @@ async fn the_button_is_there_before_verification_goes_on() {
     assert_eq!((posts(), said().await), (1, None));
     end(&t).await;
 }
+
+/// A member on hold waits until staff decide: also when nobody is removed for not verifying, and
+/// after verification was off for a while. No later give to everyone lets them in.
+#[tokio::test]
+async fn a_hold_for_staff_ends_only_with_staff() {
+    let Some(t) = T::new(651).await else { return };
+    let g = server(&t, 0, 1, &[851, 852]).await;
+    let save = async |enabled: bool| {
+        let mut c = cfg();
+        c["verification"]["enabled"] = json!(enabled);
+        c["verification"]["on_fail"] = json!("Nothing");
+        sqlx::query("UPDATE guild_config SET config = $2 WHERE guild_id = $1")
+            .bind(g as i64)
+            .bind(c)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        t.app.forget_cfg(g);
+    };
+    // The daily look at who waits.
+    let look = async || {
+        let q =
+            "UPDATE scheduled_jobs SET run_at = now(), locked_until = now() + interval '1 minute'
+                 WHERE guild_id = $1 AND payload->>'user' = '851' RETURNING id, payload";
+        let q = sqlx::query_as(q).bind(g as i64);
+        let (id, payload) = q.fetch_one(&t.app.pool).await.unwrap();
+        let kind = super::limit::DEADLINE.into();
+        let job = Job {
+            id,
+            kind,
+            payload,
+            ..grant(g)
+        };
+        crate::scheduler::run_claimed(&t.app, vec![job]).await;
+    };
+    save(true).await;
+    super::limit::wait_for_staff(&t.app.pool, g as i64, Id::new(851))
+        .await
+        .unwrap();
+    look().await;
+    let waits = async || super::limit::waits_for_staff(&t.app.pool, g as i64, 851).await;
+    assert!(waits().await.unwrap(), "forgotten after a day");
+    save(false).await;
+    super::no_way_in(&t.app, t.g(0)).await.unwrap();
+    assert!(
+        waits().await.unwrap(),
+        "forgotten when verification went off"
+    );
+    look().await;
+    assert!(waits().await.unwrap(), "forgotten with verification off");
+    save(true).await;
+    run(
+        &t,
+        g,
+        "INSERT INTO verify_started (guild_id, on_at) VALUES ($1, now())",
+    )
+    .await;
+    super::grant_all(&t.app, t.g(0), &grant(g)).await.unwrap();
+    let has = |u: u64| t.mock.lock().unwrap().members[&(g, u)].contains(&503);
+    assert!(has(852) && !has(851));
+    // Staff give the role: the note goes.
+    t.set(|m| m.members.get_mut(&(g, 851)).unwrap().push(503));
+    look().await;
+    assert!(!waits().await.unwrap());
+    end(&t).await;
+}
