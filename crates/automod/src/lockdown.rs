@@ -205,6 +205,10 @@ pub struct Snapshot {
     /// The blind lock's `#server-locked` channel, deleted on unlock.
     #[serde(default)]
     pub locked_channel: Option<u64>,
+    /// Set before the notice channel is made, and kept while Discord may have made one that Brim got
+    /// no answer about: the newest channel id from before. A later `#server-locked` is the lock's own.
+    #[serde(default)]
+    pub notice_since: Option<u64>,
     /// The channel lock took voice perms too.
     #[serde(default)]
     pub voice: bool,
@@ -357,6 +361,8 @@ impl Snapshot {
         }
         if all {
             self.locked_channel = self.locked_channel.or(left.locked_channel.take());
+            let since = left.notice_since.take();
+            self.notice_since = self.notice_since.into_iter().chain(since).min();
         }
     }
 
@@ -367,6 +373,54 @@ impl Snapshot {
             && self.channel_denies.is_empty()
             && !self.invites_paused
             && self.locked_channel.is_none()
+            && self.notice_since.is_none()
+    }
+
+    /// An unlock put `role` back: it is no part of what is left.
+    pub fn role_done(&mut self, role: u64) {
+        for all in [&mut self.role_perms, &mut self.masks, &mut self.given] {
+            all.retain(|r| r.0 != role);
+        }
+    }
+
+    /// An unlock put this overwrite (channel, role) back.
+    pub fn overwrite_done(&mut self, at: (u64, u64)) {
+        self.channel_denies.retain(|o| *o != at);
+        self.prior.retain(|o| (o.0, o.1) != at);
+        self.shown.retain(|o| (o.0, o.1) != at);
+        self.denied.retain(|o| (o.0, o.1) != at);
+    }
+
+    /// For an unlock that goes on after a stop, with the overwrites as they are `now` (channel, role,
+    /// allow, deny): keeps those the lock still holds, and changes only the lock's own bits in them,
+    /// so what somebody else changed there since stays. A deny counts as the lock's while all it took
+    /// is still denied. An overwrite with nothing of the lock in it is left as it is.
+    pub fn keep_locked(&mut self, now: &[(u64, u64, u64, u64)]) {
+        for at in self.channel_denies.clone() {
+            let find = |all: &[(u64, u64, u64, u64)]| {
+                let o = all.iter().find(|o| (o.0, o.1) == at);
+                o.map(|o| (o.2, o.3))
+            };
+            let had = find(&self.prior);
+            let (before, locked) = (had.unwrap_or_default(), self.locked_overwrite(at.0, at.1));
+            let live = find(now).unwrap_or_default();
+            let took = locked.1 & !before.1;
+            let gave = locked.0 & !before.0;
+            let shown = self.shown_in(at.0, at.1).is_some();
+            let ours = shown || (live.1 & took == took && live.0 & took == 0);
+            let back = match shown {
+                true => (live.0 & !gave, live.1 | (before.1 & !locked.1 & live.0)),
+                false => (live.0 | (before.0 & !locked.0), live.1 & !took),
+            };
+            if !ours || back == live {
+                self.overwrite_done(at);
+                continue;
+            }
+            self.prior.retain(|o| (o.0, o.1) != at);
+            if had.is_some() || back != (0, 0) {
+                self.prior.push((at.0, at.1, back.0, back.1));
+            }
+        }
     }
 }
 
@@ -1406,6 +1460,41 @@ mod tests {
             role(11, (1 << 2) | VIEW_CHANNEL, 2), // can ban
             role(12, 1 << 3, 9),                  // admin, above bot
         ]
+    }
+
+    /// The rest of a stopped unlock keeps the lock's bits only, and drops what is no lock any more.
+    #[test]
+    fn a_stopped_unlock_takes_back_only_its_own_bits() {
+        let shut = SILENCE | VIEW_CHANNEL;
+        let ows = [1, 2, 3, 4, 5].map(|c| (c, 9));
+        let snap = Snapshot {
+            kind: Some(LockKind::Blind),
+            channel_denies: ows.to_vec(),
+            // Members saw 1 and 2, staff 4; 3 was shut before; 5 is staff's own later.
+            prior: vec![
+                (1, 9, VIEW_CHANNEL, 0),
+                (2, 9, VIEW_CHANNEL, 0),
+                (3, 9, 0, shut),
+            ],
+            shown: vec![(4, 9, VIEW_CHANNEL)],
+            denied: [1, 2, 3, 5].map(|c| (c, 9, shut)).to_vec(),
+            ..Default::default()
+        };
+        let mut rest = snap.clone();
+        let attach = 1 << 15;
+        rest.keep_locked(&[
+            (1, 9, 0, shut | attach),
+            // Put back already.
+            (2, 9, VIEW_CHANNEL, 0),
+            (3, 9, 0, shut | attach),
+            (4, 9, VIEW_CHANNEL | attach, 0),
+            (5, 9, 0, VIEW_CHANNEL | SEND_MESSAGES),
+        ]);
+        assert_eq!(rest.channel_denies, [(1, 9), (4, 9)]);
+        assert_eq!(
+            rest.prior,
+            [(1, 9, VIEW_CHANNEL, attach), (4, 9, attach, 0)]
+        );
     }
 
     #[test]

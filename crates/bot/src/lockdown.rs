@@ -11,7 +11,7 @@ use brim_automod::{
 use serde_json::json;
 use twilight_model::{
     channel::ChannelType,
-    guild::Permissions,
+    guild::{audit_log::AuditLogEventType, Permissions},
     http::permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
     id::{
         marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker},
@@ -55,19 +55,38 @@ async fn exec(app: &App, gid: Id<GuildMarker>, op: &Op, snap: &mut Snapshot) -> 
                 allow: Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY,
                 deny: Permissions::SEND_MESSAGES,
             };
-            let ch = crate::make::channel(
-                app,
-                gid,
-                "server-locked",
-                ChannelType::GuildText,
-                crate::make::own(&[everyone]),
-                json!({}),
-            )
-            .await?;
+            // An earlier try that got no answer may have made it.
+            let (first, made) = match snap.notice_since {
+                Some(since) => match notices(app, gid, since).await {
+                    Ok(all) => (false, all.first().copied()),
+                    // Brim may not read who made it: a second one does less harm than none.
+                    Err(e) if crate::http_err::refused(&e) => (false, None),
+                    Err(e) => return Err(e),
+                },
+                None => {
+                    let all = crate::live::channels(app, gid, &[]).await?;
+                    let newest = all.iter().map(|c| c.id.get()).max();
+                    snap.notice_since = Some(newest.unwrap_or_default());
+                    if let Err(e) = save_snapshot(app, gid, snap).await {
+                        snap.notice_since = None;
+                        return Err(e);
+                    }
+                    (true, None)
+                }
+            };
+            let ch = match made {
+                Some(id) => Id::new(id),
+                None => {
+                    let access = crate::make::own(&[everyone]);
+                    let kind = ChannelType::GuildText;
+                    crate::make::channel(app, gid, NOTICE_NAME, kind, access, json!({})).await?
+                }
+            };
             snap.locked_channel = Some(ch.get());
-            let r = store::update_lock(&app.pool, gid.get(), snap).await;
-            forget_locks(gid.get());
-            r?;
+            if first {
+                snap.notice_since = None;
+            }
+            save_snapshot(app, gid, snap).await?;
             crate::http_err::best_effort(
                 app.http
                     .create_message(ch)
@@ -84,6 +103,43 @@ async fn exec(app: &App, gid: Id<GuildMarker>, op: &Op, snap: &mut Snapshot) -> 
         }
     }
     Ok(())
+}
+
+/// The name of the blind lock's channel, where @everyone reads why the server went quiet.
+const NOTICE_NAME: &str = "server-locked";
+
+/// The blind lock's channels that Discord has and that are newer than the channel `since`. The audit
+/// log must name Brim as the maker: staff may have a channel with that name too.
+async fn notices(app: &App, gid: Id<GuildMarker>, since: u64) -> Result<Vec<u64>> {
+    let all = app.http.guild_channels(gid).await?.models().await?;
+    let named = |c: &&Channel| {
+        c.kind == ChannelType::GuildText
+            && c.id.get() > since
+            && c.name.as_deref() == Some(NOTICE_NAME)
+    };
+    let mut found: Vec<u64> = all.iter().filter(named).map(|c| c.id.get()).collect();
+    if found.is_empty() {
+        return Ok(found);
+    }
+    let made = AuditLogEventType::ChannelCreate;
+    let log = app.http.audit_log(gid).action_type(made).user_id(app.me);
+    let log = log.limit(100).await?.model().await?.entries;
+    found.retain(|c| {
+        let mut all = log.iter();
+        all.any(|e| {
+            e.action_type == made
+                && e.user_id == Some(app.me)
+                && e.target_id.is_some_and(|t| t.get() == *c)
+        })
+    });
+    Ok(found)
+}
+
+/// Saves what changed in the snapshot of a lock.
+async fn save_snapshot(app: &App, gid: Id<GuildMarker>, snap: &Snapshot) -> Result<()> {
+    let r = store::update_lock(&app.pool, gid.get(), snap).await;
+    forget_locks(gid.get());
+    Ok(r?)
 }
 
 async fn put_overwrite(
@@ -333,14 +389,12 @@ pub(crate) fn count(app: &App, gid: Id<GuildMarker>, what: &'static str, cause: 
 /// Lock and unlock of one guild run one at a time. The dashboard only queues jobs and this bot
 /// runs one process, so an in-process lock covers every writer of `lock_snapshots`.
 pub(crate) async fn exclusive(app: &App, gid: Id<GuildMarker>) -> tokio::sync::OwnedMutexGuard<()> {
-    let m = app
-        .lock_ops
-        .lock()
-        .unwrap()
-        .entry(gid.get())
-        .or_default()
-        .clone();
-    m.lock_owned().await
+    lock_of(app, gid).lock_owned().await
+}
+
+fn lock_of(app: &App, gid: Id<GuildMarker>) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let mut all = app.lock_ops.lock().unwrap();
+    all.entry(gid.get()).or_default().clone()
 }
 
 /// The roles a lock reads: each with its live permissions.
@@ -745,43 +799,64 @@ async fn run_ops(
 /// else ends them, and a setup waits for their end.
 pub async fn resume_stopped(app: &App) -> Result<()> {
     for guild in store::stopped_unlocks(&app.pool).await? {
-        let gid = Id::new(guild);
-        let _one = exclusive(app, gid).await;
-        if let Err(e) = keep_stopped(app, gid).await {
+        if let Err(e) = resume_stopped_in(app, Id::new(guild)).await {
             tracing::warn!(?e, guild, "going on with a stopped unlock failed");
         }
     }
     Ok(())
 }
 
+/// [`resume_stopped`] in one guild. Nothing while a lock or unlock runs there: the next time does it.
+pub(crate) async fn resume_stopped_in(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    match lock_of(app, gid).try_lock_owned() {
+        Ok(_one) => keep_stopped(app, gid).await,
+        Err(_) => Ok(()),
+    }
+}
+
+/// What an unlock still had to put back when the database did not take its last write, so newer
+/// than the row there. [`keep_stopped`] uses it.
+static UNSAVED: std::sync::Mutex<Vec<(u64, Snapshot)>> = std::sync::Mutex::new(vec![]);
+
+fn unsaved(guild: u64, kind: &Option<LockKind>) -> Option<Snapshot> {
+    let all = UNSAVED.lock().unwrap();
+    let one = all.iter().find(|u| u.0 == guild && u.1.kind == *kind);
+    one.map(|u| u.1.clone())
+}
+
+fn set_unsaved(guild: u64, kind: &Option<LockKind>, rest: Option<Snapshot>) {
+    let mut all = UNSAVED.lock().unwrap();
+    all.retain(|u| u.0 != guild || u.1.kind != *kind);
+    all.extend(rest.map(|r| (guild, r)));
+}
+
 /// Makes each unlock of the guild that stopped halfway one with a part left ([`Snapshot::is_left`]),
-/// with the job that tries it again. A lock or unlock takes it over as any other. An overwrite that
-/// is not what the lock wrote is not in it: it was put back already, or somebody changed it since.
-/// Run under [`exclusive`], where no other unlock runs.
+/// with the job that tries it again. A lock or unlock takes it over as any other. The unlock noted
+/// each step it had done ([`lift`]); an overwrite keeps what somebody changed since
+/// ([`Snapshot::keep_locked`]). Run under [`exclusive`], where no other unlock runs.
 async fn keep_stopped(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let stopped = store::unlocking(&app.pool, gid.get()).await?;
-    if stopped.is_empty() {
-        return Ok(());
-    }
-    let channels = app.http.guild_channels(gid).await?.models().await?;
-    let live = role_overwrites(&channels);
-    for mut snap in stopped {
-        let mut rest = std::mem::take(&mut snap.channel_denies);
-        rest.retain(|&(channel, role)| {
-            let (allow, deny) = snap.locked_overwrite(channel, role);
-            live.contains(&(channel, role, allow, deny))
-        });
-        snap.channel_denies = rest;
-        snap.tries = snap.tries.max(1);
+    for row in stopped {
+        let mut snap = unsaved(gid.get(), &row.kind).unwrap_or(row);
+        if !snap.channel_denies.is_empty() {
+            let channels = app.http.guild_channels(gid).await?.models().await?;
+            snap.keep_locked(&role_overwrites(&channels));
+        }
         if let Some(k) = &snap.kind {
-            forget_timers(app, gid, k).await;
+            // As in `lift`: the timers of a rest are a newer lock's.
+            if !snap.is_left() {
+                forget_timers(app, gid, k).await;
+            }
             let job = json!({ "lock": k, "left": true });
             brim_core::jobs::enqueue(&app.pool, gid.get() as i64, "unlock", job, now_secs())
                 .await?;
         }
-        store::keep_lock(&app.pool, gid.get(), &snap).await?;
+        snap.tries = snap.tries.max(1);
+        let r = store::keep_lock(&app.pool, gid.get(), &snap).await;
+        forget_locks(gid.get());
+        r?;
+        set_unsaved(gid.get(), &snap.kind, None);
     }
-    forget_locks(gid.get());
     Ok(())
 }
 
@@ -1477,37 +1552,6 @@ pub async fn unlock(app: &App, gid: Id<GuildMarker>, which: Option<&LockKind>) -
 const UNLOCK_TRIES: u8 = 4;
 const UNLOCK_AGAIN: i64 = 300;
 
-/// The part of `snap` its unlock could not put back: these roles and channel overwrites, the invite
-/// pause when `invites`, and its notice channel while it is there.
-fn left_of(
-    snap: &Snapshot,
-    roles: &[u64],
-    channels: Vec<(u64, u64)>,
-    invites: bool,
-    tries: u8,
-) -> Snapshot {
-    let of = |all: &[(u64, u64)]| {
-        let left = all.iter().filter(|r| roles.contains(&r.0));
-        left.copied().collect()
-    };
-    Snapshot {
-        kind: snap.kind.clone(),
-        voice: snap.voice,
-        role_perms: of(&snap.role_perms),
-        masks: of(&snap.masks),
-        given: of(&snap.given),
-        shown: snap.shown.clone(),
-        denied: snap.denied.clone(),
-        prior: snap.prior.clone(),
-        channel_denies: channels,
-        invites_paused: invites,
-        prior_pauses: snap.prior_pauses,
-        locked_channel: snap.locked_channel,
-        tries,
-        ..Default::default()
-    }
-}
-
 /// Tries again what Discord refused of an unlock of `kind`. Never lifts a lock that is on: a new
 /// one of the same part may have been made since.
 pub(crate) async fn unlock_left(
@@ -1604,19 +1648,51 @@ pub(crate) async fn channel_gone(app: &App, gid: Id<GuildMarker>, kind: &LockKin
     Ok(())
 }
 
+/// What an unlock still has to put back.
+struct Rest {
+    guild: Id<GuildMarker>,
+    of: Snapshot,
+    /// The database takes the notes.
+    noted: bool,
+}
+
+impl Rest {
+    fn new(guild: Id<GuildMarker>, snap: &Snapshot) -> Self {
+        let of = snap.clone();
+        Rest {
+            guild,
+            of,
+            noted: true,
+        }
+    }
+
+    /// Saves it in the database. Not again after a write that failed: the unlock does not wait for a
+    /// database that is away, and its end saves the whole rest.
+    async fn note(&mut self, app: &App) {
+        if !self.noted {
+            return;
+        }
+        if let Err(e) = store::update_lock(&app.pool, self.guild.get(), &self.of).await {
+            tracing::warn!(?e, "noting a step of an unlock failed");
+            self.noted = false;
+        }
+    }
+}
+
 /// Undoes these locks. Run under [`exclusive`].
 async fn lift(
     app: &App,
     gid: Id<GuildMarker>,
     locks: Vec<Snapshot>,
 ) -> Result<(usize, Vec<LockKind>)> {
-    // `failed`: what Discord refused of a lock that was on; `rest`: whether anything is left.
-    let (mut lifted, mut failed, mut rest) = (0, 0, false);
+    // `failed`: what Discord refused of a lock that was on.
+    let (mut lifted, mut failed, mut some_left) = (0, 0, false);
     let mut kinds = vec![];
     let later = locks.iter().all(|s| s.is_left());
     for mut snap in locks {
         // Read before the snapshot is taken, so a failed read leaves the lock to retry.
         let current = role_perms(app, gid).await?;
+        set_unsaved(gid.get(), &snap.kind, None);
         let took = store::take_lock(&app.pool, gid.get(), &snap).await;
         forget_locks(gid.get());
         if !took? {
@@ -1636,32 +1712,48 @@ async fn lift(
             }
             _ => true,
         };
-        // What was not put back is kept for the next try.
-        let (mut roles, mut channels, mut invites) = (vec![], vec![], false);
-        for op in unlock_ops(&snap, &current) {
-            if !step(exec(app, gid, &op, &mut snap).await) {
+        // What is still to put back. Each step that is done leaves it, and the database notes that at
+        // once: an unlock that stops here never does a step twice, over what staff changed since.
+        let mut rest = Rest::new(gid, &snap);
+        let ops = unlock_ops(&snap, &current);
+        let changed = |role: u64| {
+            let mut all = ops.iter();
+            all.any(|o| matches!(o, Op::SetRolePerms { role: r, .. } if *r == role))
+        };
+        for (role, _) in snap.role_perms.iter().chain(&snap.given) {
+            if !changed(*role) {
+                rest.of.role_done(*role);
+            }
+        }
+        if rest.of != snap {
+            rest.note(app).await;
+        }
+        for op in ops {
+            if step(exec(app, gid, &op, &mut snap).await) {
                 if let Op::SetRolePerms { role, .. } = op {
-                    roles.push(role);
+                    rest.of.role_done(role);
+                    rest.note(app).await;
                 }
             }
         }
         if snap.invites_paused {
             let now = now_secs() * 1000;
-            invites = !step(app.api.set_pauses(gid.get(), now, snap.prior_pauses).await);
+            if step(app.api.set_pauses(gid.get(), now, snap.prior_pauses).await) {
+                rest.of.invites_paused = false;
+                rest.note(app).await;
+            }
         }
         // In each channel the denies first: Brim may see it only by an allow of the lock's own. That
         // allow stays for the next try when a deny stayed.
         let mut overwrites = snap.channel_denies.clone();
         overwrites.sort_by_key(|o| (o.0, snap.shown_in(o.0, o.1).is_some()));
         for (channel, role) in overwrites {
-            let stuck = channels
-                .iter()
-                .any(|&(c, r)| c == channel && snap.shown_in(c, r).is_none());
+            let at = (channel, role);
+            let mut left = rest.of.channel_denies.iter();
+            let stuck = left.any(|&(c, r)| c == channel && snap.shown_in(c, r).is_none());
             if stuck && snap.shown_in(channel, role).is_some() {
-                channels.push((channel, role));
                 continue;
             }
-            let at = (channel, role);
             let r = match snap.prior.iter().find(|p| (p.0, p.1) == at) {
                 Some(&(_, _, allow, deny)) => put_overwrite(app, gid, at, allow, deny).await,
                 None => {
@@ -1672,43 +1764,62 @@ async fn lift(
                         .map_err(Into::into)
                 }
             };
-            if !step(r) {
-                channels.push(at);
+            if step(r) {
+                rest.of.overwrite_done(at);
+                rest.note(app).await;
             }
         }
-        if let Some(c) = snap.locked_channel {
+        // The notice channel, and one that Discord made without an answer to Brim.
+        let mut notice: Vec<u64> = snap.locked_channel.into_iter().collect();
+        let mut gone = true;
+        if let Some(since) = snap.notice_since {
+            let found = notices(app, gid, since).await;
+            gone = step(found.map(|all| {
+                notice.extend(all.into_iter().filter(|c| Some(*c) != snap.locked_channel))
+            }));
+        }
+        for c in notice {
             let r = app.http.delete_channel(Id::new(c)).await;
-            if step(r.map(drop).map_err(Into::into)) {
-                snap.locked_channel = None;
-            }
+            gone &= step(r.map(drop).map_err(Into::into));
+        }
+        if gone {
+            (rest.of.locked_channel, rest.of.notice_since) = (None, None);
         }
         // At least 1, so what is left never counts as a lock.
         let tries = snap.tries.saturating_add(u8::from(refused > 0)).max(1);
-        rest |= refused + unanswered > 0;
+        some_left |= refused + unanswered > 0;
         if !snap.is_left() {
             failed += refused;
         }
         let retry =
             snap.kind.is_some() && (unanswered > 0 || (refused > 0 && tries < UNLOCK_TRIES));
-        if let Some(k) = &snap.kind {
-            // The timers of a lock went with its first unlock: later ones are a newer lock's.
-            if !snap.is_left() {
-                forget_timers(app, gid, k).await;
+        let r = async {
+            if let Some(k) = &snap.kind {
+                // The timers of a lock went with its first unlock: later ones are a newer lock's.
+                if !snap.is_left() {
+                    forget_timers(app, gid, k).await;
+                }
+                if retry {
+                    // Queued first: a restart before the next line finds the unlock cut off.
+                    let job = json!({ "lock": k, "left": true });
+                    let at = now_secs() + UNLOCK_AGAIN;
+                    brim_core::jobs::enqueue(&app.pool, gid.get() as i64, "unlock", job, at)
+                        .await?;
+                }
             }
-            if retry {
-                // Queued first: a restart before the next line finds the unlock cut off.
-                let job = serde_json::json!({ "lock": k, "left": true });
-                let at = now_secs() + UNLOCK_AGAIN;
-                brim_core::jobs::enqueue(&app.pool, gid.get() as i64, "unlock", job, at).await?;
+            match retry {
+                true => {
+                    let mut left = rest.of.clone();
+                    (left.tries, left.join_lock) = (tries, false);
+                    store::keep_lock(&app.pool, gid.get(), &left).await?;
+                }
+                false => store::drop_lock(&app.pool, gid.get(), &snap).await?,
             }
-        }
-        let r = match retry {
-            true => {
-                let left = left_of(&snap, &roles, channels, invites, tries);
-                store::keep_lock(&app.pool, gid.get(), &left).await
-            }
-            false => store::drop_lock(&app.pool, gid.get(), &snap).await,
+            anyhow::Ok(())
         };
+        let r = r.await;
+        // The database went away: this knows better than the row there what is left.
+        set_unsaved(gid.get(), &snap.kind, r.is_err().then_some(rest.of));
         forget_locks(gid.get());
         r?;
         kinds.extend(snap.kind.clone());
@@ -1728,7 +1839,7 @@ async fn lift(
                 .await?;
         }
         // A later try unlocks the server when nothing is left and no new lock is on.
-        if !later || (!rest && holding(app, gid).await?.is_empty()) {
+        if !later || (!some_left && holding(app, gid).await?.is_empty()) {
             announce(app, gid, state_log(true)).await;
         }
     }

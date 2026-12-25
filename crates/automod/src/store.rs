@@ -263,13 +263,12 @@ pub async fn unlocking(db: &PgPool, guild: u64) -> Result<Vec<Snapshot>> {
     Ok(rows.into_iter().map(|s| s.0).collect())
 }
 
-/// Guilds with an unlock that stopped halfway without a restart, as when the database went away:
-/// claimed more than an hour ago, after which `brim_core::protect::why` counts it no more.
+/// Guilds with an unlock that has not ended. One that no task runs any more stopped halfway without
+/// a restart, as when the database went away.
 pub async fn stopped_unlocks(db: &PgPool) -> Result<Vec<u64>> {
     let rows: Vec<i64> = sqlx::query_scalar(
         "SELECT DISTINCT guild_id FROM lock_snapshots WHERE state='unlocking'
-           AND guild_id NOT IN (SELECT guild_id FROM guild_left)
-           AND to_timestamp((snapshot->>'unlocking_at')::float8) < now() - interval '1 hour'",
+           AND guild_id NOT IN (SELECT guild_id FROM guild_left)",
     )
     .fetch_all(db)
     .await?;

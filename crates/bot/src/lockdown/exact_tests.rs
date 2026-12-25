@@ -561,8 +561,8 @@ async fn a_cut_lock_or_unlock_is_exact_without_administrator() {
     end(&t).await;
 }
 
-/// An unlock lost the database halfway and Brim did not restart: it goes on after an hour, not
-/// before, so nothing waits for its end for ever. A lock or unlock in between takes it over, one of
+/// An unlock lost the database halfway and Brim did not restart: it goes on at the next look, but
+/// not while it still runs, so nothing waits for its end for ever. A lock or unlock in between takes it over, one of
 /// another part leaves it to its job, and what staff changed meanwhile stays as they left it.
 #[tokio::test]
 async fn an_unlock_that_stopped_halfway_goes_on() {
@@ -615,12 +615,12 @@ async fn an_unlock_that_stopped_halfway_goes_on() {
         set(&shut);
         if by_tick {
             let hidden = state(&t, gid);
-            resume_stopped(&t.app).await.unwrap();
+            let runs = exclusive(&t.app, gid).await;
+            resume_stopped_in(&t.app, gid).await.unwrap();
             jobs().await;
-            assert_eq!(state(&t, gid), hidden, "it can still run");
-            t.exec("UPDATE lock_snapshots SET snapshot = snapshot || jsonb_build_object('unlocking_at', extract(epoch FROM now()) - 3700) WHERE guild_id = $1")
-                .await;
-            resume_stopped(&t.app).await.unwrap();
+            assert_eq!(state(&t, gid), hidden, "it still runs");
+            drop(runs);
+            resume_stopped_in(&t.app, gid).await.unwrap();
         } else {
             unlock(&t.app, gid, None).await.unwrap();
         }
@@ -1242,5 +1242,218 @@ async fn panic_tries_a_lock_again_that_discord_did_not_answer() {
     assert!(t.take("panic_lock").await.is_empty());
     assert_eq!(said(), logs);
     stop().await;
+    end(&t).await;
+}
+
+/// Runs the jobs that try the rest of an unlock again, as the worker does.
+async fn left_jobs(t: &T, gid: Id<GuildMarker>) {
+    for (_, p, _) in t.take("unlock").await {
+        assert_eq!(p["left"], true, "{p}");
+        let k: LockKind = serde_json::from_value(p["lock"].clone()).unwrap();
+        unlock_left(&t.app, gid, Some(&k)).await.unwrap();
+    }
+}
+
+fn set_perms(t: &T, gid: Id<GuildMarker>, role: u64, perms: u64) {
+    t.set(|m| {
+        let l = m.live.get_mut(&gid.get()).unwrap();
+        let mut all = l.roles.iter_mut();
+        all.find(|r| bits(&r["id"]) == role).unwrap()["permissions"] = json!(perms.to_string());
+    })
+}
+
+/// The database goes away after any step of an unlock. Discord's part goes on to its end, and what
+/// staff change after that is not put back when the database is there again.
+#[tokio::test]
+async fn an_unlock_without_its_database_puts_nothing_back_twice() {
+    let Some(t) = T::new(1).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let before = state(&t, gid);
+    let writes = || t.calls("PATCH /") + t.calls("PUT /") + t.calls("DELETE /");
+    t.set(|m| m.delay_ms = 4);
+    for n in [1, 2, 3, 6, 9] {
+        lock(&t.app, gid, LockKind::Blind).await.unwrap();
+        let gone = t.second_app().await;
+        let start = writes();
+        let away = async {
+            while writes() < start + n {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            gone.pool.close().await;
+        };
+        let (r, ()) = tokio::join!(unlock_now(&gone, gid, None), away);
+        r.unwrap_err();
+        assert_eq!(state(&t, gid), before, "away after {n}");
+        // Staff take writing from the members for good.
+        set_perms(&t, gid, MEMBER, VIEW);
+        let taken = state(&t, gid);
+        resume_stopped_in(&t.app, gid).await.unwrap();
+        left_jobs(&t, gid).await;
+        assert_eq!(state(&t, gid), taken, "away after {n}");
+        assert!(active(&t.app, gid).await.unwrap().is_empty());
+        let going = store::unlocking(&t.app.pool, gid.get()).await.unwrap();
+        assert!(going.is_empty(), "{going:?}");
+        set_perms(&t, gid, MEMBER, VIEW | SEND | THREADS);
+    }
+    end(&t).await;
+}
+
+/// An unlock whose task died: what the database noted as done is not done again.
+#[tokio::test]
+async fn a_dead_unlock_does_no_noted_step_again() {
+    let Some(t) = T::new(2).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let before = state(&t, gid);
+    lock(&t.app, gid, LockKind::Blind).await.unwrap();
+    t.set(|m| m.delay_ms = 4);
+    let noted = async {
+        loop {
+            let all = store::unlocking(&t.app.pool, gid.get()).await.unwrap();
+            if all.iter().any(|s| s.role_perms.is_empty()) {
+                break;
+            }
+        }
+    };
+    tokio::select! { _ = unlock(&t.app, gid, None) => panic!("too fast"), _ = noted => {} };
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    set_perms(&t, gid, MEMBER, VIEW);
+    resume_stopped_in(&t.app, gid).await.unwrap();
+    left_jobs(&t, gid).await;
+    let now = state(&t, gid);
+    assert_eq!(now.0.iter().find(|r| r.0 == MEMBER), Some(&(MEMBER, VIEW)));
+    assert_eq!(now.1, before.1);
+    end(&t).await;
+}
+
+/// Staff change another permission of a locked channel while its unlock is stopped: the channel
+/// opens and the change stays. One they closed further, that was closed before the lock, stays so.
+#[tokio::test]
+async fn a_stopped_unlock_keeps_what_staff_changed() {
+    let Some(t) = T::new(3).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let attach = 1 << 15;
+    let shut = |deny: u64| json!([{"id": MEMBER.to_string(), "type": 0, "allow": "0", "deny": deny.to_string()}]);
+    let of = |channel: u64, new: Option<Value>| {
+        let mut m = t.mock.lock().unwrap();
+        let l = &mut m.live.get_mut(&gid.get()).unwrap().channels;
+        let c = l.iter_mut().find(|c| bits(&c["id"]) == channel).unwrap();
+        if let Some(new) = new {
+            c["permission_overwrites"] = new;
+        }
+        c["permission_overwrites"].clone()
+    };
+    for (channel, was, want) in [
+        // Open before; staff also take the files.
+        (PLAIN, json!([]), shut(attach)),
+        // Closed before for all that the lock takes; staff hide it too.
+        (RULES, shut(SILENCE), shut(SILENCE | VIEW)),
+    ] {
+        of(channel, Some(was));
+        let kind = LockKind::Channel(channel);
+        lock(&t.app, gid, kind).await.unwrap();
+        let all = store::locks(&t.app.pool, gid.get()).await.unwrap();
+        store::take_lock(&t.app.pool, gid.get(), &all[0])
+            .await
+            .unwrap();
+        forget_locks(gid.get());
+        let mut now = of(channel, None);
+        let mut roles = now.as_array_mut().unwrap().iter_mut();
+        let member = roles.find(|o| bits(&o["id"]) == MEMBER).unwrap();
+        let more = if channel == PLAIN { attach } else { VIEW };
+        member["deny"] = json!((bits(&member["deny"]) | more).to_string());
+        of(channel, Some(now));
+        resume_stopped_in(&t.app, gid).await.unwrap();
+        left_jobs(&t, gid).await;
+        assert_eq!(of(channel, None), want);
+    }
+    end(&t).await;
+}
+
+/// The rest of an older unlock that stopped takes nothing from panic's own lock.
+#[tokio::test]
+async fn a_stopped_rest_leaves_panic_its_lock() {
+    let Some(t) = T::new(4).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let old = Snapshot {
+        kind: Some(LockKind::Blind),
+        tries: 1,
+        ..Default::default()
+    };
+    store::save_lock(&t.app.pool, gid.get(), &old)
+        .await
+        .unwrap();
+    store::take_lock(&t.app.pool, gid.get(), &old)
+        .await
+        .unwrap();
+    let job = json!({"locked_server": true, "exempt": []});
+    let at = now_secs() + 600;
+    brim_core::jobs::enqueue(&t.app.pool, gid.get() as i64, "panic_end", job, at)
+        .await
+        .unwrap();
+    resume_stopped_in(&t.app, gid).await.unwrap();
+    assert_eq!(t.take("panic_end").await[0].1["locked_server"], true);
+    left_jobs(&t, gid).await;
+    end(&t).await;
+}
+
+/// Discord makes #server-locked but its answer is lost: the retry takes that channel, and the
+/// unlock leaves none.
+#[tokio::test]
+async fn a_lost_answer_leaves_no_second_notice() {
+    let Some(t) = T::new(13).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let notices = || {
+        let m = t.mock.lock().unwrap();
+        let all = m.live[&gid.get()].channels.iter();
+        all.filter(|c| c["name"] == "server-locked").count()
+    };
+    let make = format!("POST /guilds/{gid}/channels");
+    t.set(|m| m.lose_at = Some(make.clone()));
+    assert!(lock(&t.app, gid, LockKind::Blind).await.unwrap());
+    assert_eq!((t.calls(&make), notices()), (1, 1));
+    unlock(&t.app, gid, None).await.unwrap();
+    assert_eq!(notices(), 0);
+    // Discord does not list it yet when Brim looks, so a second one is made: both go.
+    let hide = |on: bool| {
+        t.set(|m| {
+            let all = &mut m.live.get_mut(&gid.get()).unwrap().channels;
+            let (from, to) = match on {
+                true => ("server-locked", "late"),
+                false => ("late", "server-locked"),
+            };
+            for c in all.iter_mut().filter(|c| c["name"] == from) {
+                c["name"] = json!(to);
+            }
+        })
+    };
+    t.set(|m| m.lose_at = Some(make.clone()));
+    t.set(|m| m.slow = vec![(format!("GET /guilds/{gid}/channels"), 150)]);
+    let late = async {
+        while notices() == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        hide(true);
+    };
+    let (r, ()) = tokio::join!(lock(&t.app, gid, LockKind::Blind), late);
+    assert!(r.unwrap());
+    t.set(|m| m.slow.clear());
+    hide(false);
+    assert_eq!(notices(), 2);
+    // Staff make one with the same name and the same look: it is not Brim's.
+    let own = t.base + 700;
+    t.set(|m| {
+        let l = m.live.get_mut(&gid.get()).unwrap();
+        let mut all = l.channels.iter();
+        let mut same = all.find(|c| c["name"] == "server-locked").unwrap().clone();
+        same["id"] = json!(own.to_string());
+        l.channels.push(same);
+        let entry = json!({"id": "1", "action_type": 10, "user_id": "61",
+            "target_id": own.to_string(), "changes": []});
+        let log = m.audit_by_guild.get_mut(&gid.get()).unwrap();
+        log.push(entry);
+    });
+    unlock(&t.app, gid, None).await.unwrap();
+    assert_eq!(notices(), 1, "only the channel of staff stays");
+    assert_eq!(t.calls(&format!("DELETE /channels/{own}")), 0);
     end(&t).await;
 }

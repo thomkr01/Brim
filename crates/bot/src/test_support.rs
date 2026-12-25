@@ -32,6 +32,8 @@ pub(crate) struct Mock {
     pub(crate) joined: HashMap<(u64, u64), i64>,
     /// Requests that begin with this text ("GET /guilds/5/roles") fail with 502.
     pub(crate) fail_at: Option<String>,
+    /// The next request that begins with this text is done, but its answer is lost (502).
+    pub(crate) lose_at: Option<String>,
     pub(crate) owners: HashMap<u64, u64>,
     /// Guild -> its system channel.
     pub(crate) system_channels: HashMap<u64, u64>,
@@ -620,6 +622,22 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
     if m.fail_at.as_ref().is_some_and(fails) {
         return (502, String::new());
     }
+    if m.lose_at.as_ref().is_some_and(fails) {
+        m.lose_at = None;
+        // `route` notes it again.
+        m.log.pop();
+        m.at.pop();
+        let (_, made) = route(m, method, target, reason, body);
+        // The audit log has a channel that was made this way.
+        if let ("POST", ["guilds", g, "channels"]) = (method, parts.as_slice()) {
+            let made: Value = serde_json::from_str(&made).unwrap();
+            let entry = json!({"id": made["id"], "action_type": 10, "user_id": ME.to_string(),
+                "target_id": made["id"], "changes": []});
+            let g = g.parse().unwrap();
+            m.audit_by_guild.entry(g).or_default().push(entry);
+        }
+        return (502, String::new());
+    }
     if let Some(answer) = live_route(m, method, &parts, body) {
         return answer;
     }
@@ -1182,6 +1200,30 @@ pub(crate) struct T {
     pub(crate) app: Arc<App>,
     pub(crate) mock: Arc<StdMutex<Mock>>,
     pub(crate) base: u64,
+    addr: String,
+}
+
+fn app_at(
+    addr: &str,
+    pool: sqlx::PgPool,
+    limiter: Option<twilight_http_ratelimiting::RateLimiter>,
+) -> App {
+    let http = || {
+        twilight_http::Client::builder()
+            .proxy(addr.to_string(), true)
+            .token("Bot test".into())
+            .ratelimiter(limiter.clone())
+            .build()
+    };
+    let mut app = App::new(
+        http(),
+        http(),
+        pool,
+        brim_automod::discord_api::Api::new("").with_base(&format!("http://{addr}/api/v10")),
+        Id::new(ME),
+    );
+    app.bot_owner = Some(Id::new(BOT_OWNER));
+    app
 }
 
 impl T {
@@ -1255,31 +1297,24 @@ impl T {
         });
         // As the bot: one real limiter (Discord's 50 requests a second) for both clients.
         let limiter = limited.then(twilight_http_ratelimiting::RateLimiter::default);
-        let http = || {
-            twilight_http::Client::builder()
-                .proxy(addr.clone(), true)
-                .token("Bot test".into())
-                .ratelimiter(limiter.clone())
-                .build()
-        };
-        let mut app = App::new(
-            http(),
-            http(),
-            pool,
-            brim_automod::discord_api::Api::new("").with_base(&format!("http://{addr}/api/v10")),
-            Id::new(ME),
-        );
-        app.bot_owner = Some(Id::new(BOT_OWNER));
         let t = T {
-            app: Arc::new(app),
+            app: Arc::new(app_at(&addr, pool, limiter)),
             mock,
             base,
+            addr,
         };
         // A channel the mock makes gets an id of this test's own, so two tests that open a ticket at
         // the same time never save the same channel id.
         t.mock.lock().unwrap().next_channel = t.base + 610;
         t.cleanup().await;
         Some(t)
+    }
+
+    /// A second Brim against the same mock and database, with connections of its own: closing its
+    /// pool is a database that goes away.
+    pub(crate) async fn second_app(&self) -> App {
+        let url = brim_core::db::test_url().unwrap();
+        app_at(&self.addr, sqlx::PgPool::connect(&url).await.unwrap(), None)
     }
 
     /// Opens every database connection the pool may have. A new one hashes the password in hundreds of

@@ -109,7 +109,10 @@ async fn no_round_works_for_a_left_server() {
     clear();
     t.exec(locks).await;
     crate::lockdown::resume_stopped(&t.app).await.unwrap();
-    worked.push(("stopped unlocks", asked(guild())));
+    let went_on = "SELECT guild_id FROM scheduled_jobs WHERE kind = 'unlock'";
+    let g: Vec<i64> = sqlx::query_scalar(went_on).fetch_all(db).await.unwrap();
+    let g = g.iter().map(|g| *g as u64 - t.base).collect();
+    worked.push(("stopped unlocks", g));
     clear();
     t.exec("DELETE FROM lock_snapshots WHERE $1 > 0").await;
     t.exec(locks).await;
