@@ -330,7 +330,9 @@ pub fn Commands() -> impl IntoView {
             };
             // Compared as saved: a setting put back to its default is no change.
             let as_saved = |d: &Value| with_entry(json!({}), &name, d);
-            draft.try_with_untracked(|d| as_saved(d)) != start_draft.try_with_value(|d| as_saved(d))
+            draft.try_with_untracked(|d| {
+                start_draft.try_with_value(|s| !crate::same::same(&as_saved(d), &as_saved(s)))
+            }) == Some(Some(true))
                 || alias.try_with_untracked(|a| !a.trim().is_empty()) == Some(true)
         },
         move || busy.try_get_untracked() == Some(true),

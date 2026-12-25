@@ -1,4 +1,4 @@
-use crate::common::*;
+use crate::{common::*, same::same};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
@@ -635,6 +635,26 @@ fn RoutePick(
 #[derive(Clone, Copy)]
 pub struct Saved(pub RwSignal<Value>);
 
+/// The values a change is measured from: a [`Field`] set back to one holds it again (`same::write`).
+#[derive(Clone, Copy)]
+pub struct Start(pub Signal<Value>);
+
+/// Writes `x` at `path` of `val`, measured from `start`.
+fn write_from(
+    val: RwSignal<Value>,
+    start: Option<Start>,
+    path: &str,
+    kind: &str,
+    default: &Value,
+    x: Value,
+) {
+    let from = start.and_then(|s| s.0.try_get_untracked());
+    val.update(|v| match &from {
+        Some(from) => crate::same::write(v, from, path, kind, default, x),
+        None => set_path(v, path, x),
+    })
+}
+
 #[component]
 pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoView {
     let path = f["path"].as_str().unwrap_or("").to_string();
@@ -653,6 +673,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
     // and the save was refused with "invalid type: null".
     let numeric = matches!(kind.as_str(), "int" | "float" | "pct");
     let text = kind == "text";
+    let (start, kind_of) = (use_context::<Start>(), StoredValue::new(kind.clone()));
     // A list emptied goes back to its default too, when Brim has one (the appeal question).
     let set = move |x: Value| {
         let emptied_list = x.as_array().is_some_and(Vec::is_empty)
@@ -662,7 +683,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         } else {
             x
         };
-        val.update(|v| set_path(v, &p.get_value(), x))
+        default.with_value(|d| write_from(val, start, &p.get_value(), &kind_of.get_value(), d, x))
     };
     let tail = path.rsplit('.').next().unwrap_or("").to_string();
     // The grey hint inside an empty text or number field: what Brim does then (schema `empty`).
@@ -1367,9 +1388,12 @@ pub fn Section(
     let switch_default = RwSignal::new(None::<bool>);
     let orig = RwSignal::new(json!({}));
     provide_context(Saved(orig));
+    provide_context(Start(orig.into()));
+    // The one answer to "is anything unsaved", for the save bar, the leave guard and the page.
+    let changed = Memo::new(move |_| val.with(|v| orig.with(|o| !same(v, o))));
     let failed = RwSignal::new(false);
     if let Some(d) = dirty {
-        Effect::new(move |_| d.set(val.with(|v| orig.with(|o| v != o))));
+        Effect::new(move |_| d.set(changed.get()));
     }
     // The bot could not read the saved section and runs it on its defaults.
     let unread = RwSignal::new(false);
@@ -1534,7 +1558,7 @@ pub fn Section(
             }
             let (mut cur, mut before) = (val.get_untracked(), orig.get_untracked());
             for (k, now) in c["config"].as_object().into_iter().flatten() {
-                if cur[k.as_str()] == before[k.as_str()] {
+                if same(&cur[k.as_str()], &before[k.as_str()]) {
                     cur[k.as_str()] = now.clone();
                     before[k.as_str()] = now.clone();
                 } else if cur[k.as_str()]["enabled"] == before[k.as_str()]["enabled"] && !now["enabled"].is_null() {
@@ -1584,7 +1608,7 @@ pub fn Section(
                     let mut done: Vec<String> = vec![];
                     for s in names
                         .iter()
-                        .filter(|s| cur[s.as_str()] != before[s.as_str()])
+                        .filter(|s| !same(&cur[s.as_str()], &before[s.as_str()]))
                     {
                         let body =
                             json!({"expected_version": last["version"], "value": cur[s.as_str()]});
@@ -1669,7 +1693,7 @@ pub fn Section(
     {
         let save = save.clone();
         crate::guard::guard(
-            move || val.try_with(|v| orig.with(|o| v != o)).unwrap_or(false),
+            move || changed.try_get().unwrap_or(false),
             move || saving.try_get().unwrap_or(false),
             || None,
             move || save(()),
@@ -1750,22 +1774,42 @@ pub fn Section(
                 }}
             </div>
         </Show>
-        <Fade when=Signal::derive(move || val.get() != orig.get())>
+        <Fade when=changed>
             <div class="bar"><b>"Unsaved changes"</b><button class="ghost" on:click=move |_| val.set(orig.get_untracked())>"Cancel"</button><button disabled=move || saving.get() || failed.get() on:click={ let save = save.clone(); move |_| save(()) }>{busy_label(move || saving.get(), "Save")}</button></div>
         </Fade>
         <Toast msg />
     }
 }
 
+/// Changes the create channels, with the leftovers of a set back list put away as [`Field`] does.
+fn edit_creators(val: RwSignal<Value>, start: Option<Start>, f: impl FnOnce(&mut Vec<Value>)) {
+    let mut a = val.with_untracked(|v| {
+        v["voice"]["creators"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    });
+    f(&mut a);
+    write_from(
+        val,
+        start,
+        "voice.creators",
+        "creators",
+        &Value::Null,
+        json!(a),
+    );
+}
+
 /// One create channel of Temporary voice channels, as a box of its own.
 #[component]
 fn CreatorBox(i: usize, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoView {
     let text = move |k: &'static str| val.with(|v| v["voice"]["creators"][i][k].as_str().unwrap_or("").to_string());
-    let put = move |k: &'static str, x: Value| val.update(|v| v["voice"]["creators"][i][k] = x);
+    let start = use_context::<Start>();
+    let put = move |k: &'static str, x: Value| edit_creators(val, start, |a| a[i][k] = x);
     view! { <div class="card fq">
         <div class="row fqh">
             <b class="fqt">{format!("Join-to-create channel {}", i + 1)}</b>
-            <button class="ghost" on:click=move |_| val.update(|v| { if let Some(a) = v["voice"]["creators"].as_array_mut() { a.remove(i); } })>"Remove"</button>
+            <button class="ghost" on:click=move |_| edit_creators(val, start, |a| { a.remove(i); })>"Remove"</button>
         </div>
         <div class="fqb">
             <div class="row"><label>"Voice channel members join"</label>
@@ -1783,12 +1827,10 @@ fn CreatorBox(i: usize, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoV
 /// The small box after the last create channel.
 #[component]
 fn AddCreatorBox(val: RwSignal<Value>) -> impl IntoView {
+    let start = use_context::<Start>();
     let full = move || val.with(|v| v["voice"]["creators"].as_array().map_or(0, Vec::len)) >= 10;
     view! { <div class="card">
-        <AddButton label="Create a voice channel" attr:disabled=full on:click=move |_| val.update(|v| {
-            if !v["voice"]["creators"].is_array() { v["voice"]["creators"] = json!([]); }
-            if let Some(a) = v["voice"]["creators"].as_array_mut() { a.push(json!({"channel": null, "name": "{member.display_name}'s channel", "limit": 0})); }
-        }) />
+        <AddButton label="Create a voice channel" attr:disabled=full on:click=move |_| edit_creators(val, start, |a| a.push(json!({"channel": null, "name": "{member.display_name}'s channel", "limit": 0}))) />
     </div> }
 }
 

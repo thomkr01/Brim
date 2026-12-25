@@ -213,7 +213,10 @@ pub fn FormEditor(
         })
     };
     crate::guard::guard(
-        move || d.try_with(|v| orig.with(|o| v != o)).unwrap_or(false),
+        move || {
+            d.try_with(|v| orig.with(|o| !crate::same::same_draft(v, o)))
+                .unwrap_or(false)
+        },
         move || busy.try_get().unwrap_or(false),
         move || why().map(String::from),
         save,

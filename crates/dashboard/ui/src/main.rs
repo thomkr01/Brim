@@ -58,6 +58,7 @@ mod recovery;
 mod give_role;
 mod roles;
 mod rollback;
+mod same;
 mod search;
 mod settings_import;
 mod secure;

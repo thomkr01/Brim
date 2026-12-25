@@ -304,7 +304,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         move || {
             draft.try_with_untracked(|o| {
                 o.as_ref().is_some_and(|o| {
-                    d.try_with_untracked(|v| v != o) == Some(true)
+                    d.try_with_untracked(|v| !crate::same::same_draft(v, o)) == Some(true)
                         || start_side.try_get_value().flatten() != Some(side())
                 })
             }) == Some(true)

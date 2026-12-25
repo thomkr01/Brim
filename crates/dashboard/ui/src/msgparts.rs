@@ -1233,7 +1233,7 @@ impl RuleList {
             move || {
                 self.editing.try_with(Option::is_some) == Some(true)
                     && (typed()
-                        || self.draft.try_with(|d| self.start.try_with_value(|s| s != d))
+                        || self.draft.try_with(|d| self.start.try_with_value(|s| !crate::same::same_draft(d, s)))
                             == Some(Some(true)))
             },
             move || self.busy.try_get_untracked() == Some(true),

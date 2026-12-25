@@ -1,0 +1,284 @@
+// A setting put back to its saved value leaves nothing to save: on every settings page each field is
+// changed and set back, and the save bar must come and go. It runs twice: on a server with nothing
+// saved, and on one where every list has saved entries in an order that is not the page's own.
+// `node tests/e2e/putback.js` runs it alone; PUTBACK_PAGES=raider_list,misc runs only those pages.
+const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
+const { context, settle, shows, gone } = require('./settle');
+const G = '100000000000000002';
+const psql = (q) => require('child_process').execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-qAt'], { input: q }).toString().trim();
+
+const FILTERS = ['spam_text', 'spam_mentions', 'spam_attach', 'invites', 'malicious', 'nsfw', 'words', 'links'].map((f) => `filters/${f}`);
+const PAGES = ['raider_list', 'automod', ...FILTERS, 'antinuke', 'antinuke_filters', 'joingate', 'joinraid', 'verification', 'panic', 'lockdown_settings', 'catch', 'whitelist', 'whitelist/invites', 'whitelist/mentions', 'whitelist/everyone', 'tickets', 'appeals', 'mod_settings', 'misc', 'backups', 'logging/brim', 'logging/discord', 'voice', 'greetings', 'giveaways', 'reaction_roles'];
+
+// Runs in the page. Changes each field of the kind `kind` and sets it back; gives what went wrong.
+const sweep = async () => {
+  const later = window.__e2eRawTimeout || setTimeout;
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const draw = async () => { await frame(); await frame(); };
+  const bar = () => [...document.querySelectorAll('main .bar')].some((b) => /Unsaved changes/.test(b.textContent) && !b.closest('.fade-wrap.out'));
+  // Up to half a second for the bar to come or go: the page draws it a moment after the change.
+  const until = async (want) => { for (let i = 0; i < 25; i++) { await draw(); if (bar() === want) return true; } return false; };
+  // Parts that hold no setting: an export's own ticks, a panel to post, a preview to type in.
+  const noSetting = (e) => /Server layout|Publish panels/.test(e.closest('.card')?.querySelector('h2')?.textContent) || e.getAttribute('aria-label') === 'Export custom messages too' || /^Preview/.test(e.closest('details')?.querySelector('summary')?.textContent);
+  const all = (sel) => [...document.querySelectorAll(sel.split(', ').map((s) => `main ${s}`).join(', '))].filter((e) => !e.disabled && !e.closest('fieldset[disabled]') && !noSetting(e));
+  const fire = (el, type) => el.dispatchEvent(new Event(type, { bubbles: true }));
+  const type = (el, v) => { el.value = v; fire(el, 'input'); fire(el, 'change'); };
+  const name = (el) => { const r = el.closest('[role="group"][aria-label]'), c = el.closest('.card'); return [c?.querySelector('h2,h3,summary')?.textContent, r?.getAttribute('aria-label'), el.getAttribute('aria-label') || el.textContent.trim().slice(0, 30)].filter(Boolean).join(' > '); };
+  const yes = async () => { await draw(); const b = document.querySelector('.modal .card.ask .acts button:last-child'); if (b) { b.click(); await draw(); } };
+  const pick = async (lp, want) => {
+    const input = lp.querySelector('input');
+    input.click();
+    await draw();
+    const li = [...lp.querySelectorAll('.lpl li[role="option"]')].find(want);
+    if (li) li.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); else fire(input, 'blur');
+    input.blur();
+    await draw();
+    return li?.textContent;
+  };
+  const cancel = async () => { [...document.querySelectorAll('main .bar button')].find((b) => b.textContent === 'Cancel')?.click(); return until(false); };
+  document.querySelectorAll('main details').forEach((d) => { d.open = true; });
+  await draw();
+  const bad = [];
+  let done = 0;
+  // `flip` changes the field, or gives false when it cannot; `back` sets it back.
+  const check = async (what, flip, back) => {
+    try { await tried(what, flip, back); } catch (e) { bad.push(`${what}: ${e.message}`); }
+  };
+  const tried = async (what, flip, back) => {
+    if (await flip() === false) return;
+    if (!(await until(true))) { bad.push(`${what}: a change shows no save bar`); return; }
+    // `back` gives false when the field shows another value than before (a + and a - in another unit).
+    const set = await back();
+    if (set !== false) done += 1;
+    if (await until(false) || set === false && await cancel()) return;
+    bad.push(`${what}: set back, but the save bar stays`);
+    await cancel();
+  };
+  // The nth element of a list, read again each time: a change can draw the field again.
+  const each = async (sel, f) => {
+    // A field that closes with its switch is still there while it slides.
+    await Promise.all(document.getAnimations().filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime)).map((a) => a.finished.catch(() => {})));
+    await draw();
+    for (let i = 0; i < all(sel).length; i++) await f(all(sel)[i], () => all(sel)[i], i);
+  };
+  await each('input[type="checkbox"]', async (el, now) => {
+    // A tick that only picks rows for a button changes no setting.
+    if (/^select /.test(el.getAttribute('aria-label') || '')) return;
+    const n = name(el);
+    await check(n, async () => { el.click(); await yes(); }, async () => { now().click(); await yes(); });
+  });
+  await each('select', async (el, now) => {
+    if (el.getAttribute('aria-label') === 'unit') return;
+    const was = el.value, other = [...el.options].find((o) => o.value !== was);
+    await check(name(el), async () => { if (!other) return false; type(el, other.value); }, async () => type(now(), was));
+  });
+  await each('.step', async (el, now) => {
+    const input = el.querySelector('input'), was = input.value, unit = el.querySelector('select')?.value;
+    const n = `${name(el).slice(0, 80)} number`;
+    // The unit follows the value; it is set back too.
+    const same = () => { const s = now().querySelector('select'); if (s && s.value !== unit) type(s, unit); };
+    await check(`${n} typed`, async () => type(input, `${(Number(was) || 0) + 1}`), async () => { same(); type(now().querySelector('input'), was); });
+    const shown = () => now().querySelector('input').value === was && now().querySelector('select')?.value === unit;
+    const press = (l) => { const b = now().querySelector(`[aria-label="${l}"]`); if (b.disabled) return false; b.click(); };
+    await check(`${n} + and -`, async () => press('more'), async () => { await draw(); press('less'); await draw(); return shown(); });
+    await check(`${n} - and +`, async () => (was === '' ? false : press('less')), async () => { await draw(); press('more'); await draw(); return shown(); });
+  });
+  await each('input:not([type]), input[type="text"], input[type="number"], textarea', async (el, now) => {
+    if (el.closest('.step, .lp, .searchbar') || el.type === 'search' || el.readOnly || el.closest('[role="dialog"]')) return;
+    if (/^(search a member|add )/i.test(el.getAttribute('aria-label') || '') || el.closest('.preview, .fmodal')) return;
+    const was = el.value;
+    let next = el.type === 'number' || /^(min|max) length/.test(el.getAttribute('aria-label')) ? `${(Number(was) || 0) + 1}` : `${was}x`;
+    if (el.tagName === 'TEXTAREA') { try { next = JSON.stringify({ ...JSON.parse(was), e2e: 1 }); } catch { next = `${was}\nx`; } }
+    await check(name(el), async () => type(el, next), async () => type(now(), was));
+  });
+  await each('.chipset > button.chip', async (el, now) => check(name(el), async () => el.click(), async () => now().click()));
+  // A list of picked channels or roles: one more and off again, and each one off and picked again.
+  await each('.pick', async (el, now) => {
+    if (!el.querySelector('.lp') || el.querySelector('input[type="checkbox"]')) return;
+    const n = name(el);
+    const chips = () => [...now().querySelectorAll(':scope > .chip')];
+    const count = chips().length;
+    await check(`${n} one more`, async () => ((await pick(el.querySelector('.lp'), () => true)) ? undefined : false), async () => { chips().at(-1).querySelector('button').click(); });
+    for (let i = 0; i < count; i++) {
+      const label = chips()[i].textContent.trim();
+      await check(`${n} entry ${i + 1} off and on`, async () => chips()[i].querySelector('button').click(), async () => { await draw(); await pick(now().querySelector('.lp'), (li) => li.textContent.trim() === label); });
+    }
+  });
+  // One channel or role.
+  await each('.lp', async (el, now) => {
+    if (el.closest('.pick')) return;
+    const was = el.querySelector('input').value || el.querySelector('input').placeholder;
+    await check(name(el.querySelector('input')), async () => { const got = await pick(el, (li) => li.getAttribute('aria-selected') !== 'true'); return got ? undefined : false; }, async () => { await pick(now(), (li) => li.textContent === was); });
+  });
+  // A new row and off again.
+  await each('.addf, button.add, button[class*="add"]', async (el, now) => {
+    const box = el.closest('.voicepage, .fullrow, .rows');
+    const rows = () => [...box.querySelectorAll('button')].filter((b) => /^Remove/.test(b.textContent));
+    if (!box) return;
+    const before = rows().length;
+    await check(`${name(el)} and Remove`, async () => { el.click(); await draw(); await draw(); if (rows().length === before) return false; }, async () => rows().at(-1).click());
+  });
+  await new Promise((r) => later(r, 0));
+  return { bad, done };
+};
+
+// The pages with an editor of their own: a value set back is no change there either, and a change is,
+// a new order in a list that people order too.
+const editors = async (page, failed, dc) => {
+  const check = (ok, what) => { if (!ok) failed.push(`putback: ${what}`); };
+  const open = async (hash) => { await page.goto(`${base}/#/${G}/${hash}`); await settle(page); };
+  const bar = page.locator('main .bar:not(.fade-wrap.out .bar)', { hasText: 'Unsaved changes' });
+  const ask = page.locator('.modal .card.ask');
+  const roles = dc.roles.filter((r) => r.name !== '@everyone').slice(0, 2);
+  const permit = (name, rank) => ({ name, rank, perms: ['ban', 'kick', 'timeout'], members: [], roles: roles.map((r) => r.id), whitelist: [], limits: {} });
+  await page.route(`**/api/guilds/${G}/config`, async (r) => { const res = await r.fetch(); const v = await res.json(); v.config.permits = { eo: [], ta: [], custom: [permit('First', 1), { ...permit('Second', 0), roles: undefined, members: undefined }] }; await r.fulfill({ response: res, json: v }); });
+  await open('permits');
+  const row = (i) => page.locator(`.slist .srow[data-i="${i}"]`);
+  await row(0).press('ArrowDown');
+  check(await shows(bar, 2000), 'permits: a new order shows no save bar');
+  await row(1).press('ArrowUp');
+  check(await gone(bar, 2000), 'permits: the order set back, but the save bar stays');
+  const win = page.getByRole('dialog', { name: 'Edit permit' });
+  const start = async (i = 0) => { await row(i).getByRole('button', { name: 'Edit' }).click(); await win.waitFor(); };
+  const perms = async () => {
+    await win.getByRole('button', { name: 'Permissions', exact: true }).click();
+    const on = win.locator('input.sw:checked:not(:disabled)');
+    for (let i = 0; i < await win.locator('button.menu').count(); i++) {
+      await win.locator('button.menu').nth(i).click();
+      await settle(page);
+      if (await on.count()) break;
+      await win.locator('.crumbline .link').click();
+      await settle(page);
+    }
+    return on.first();
+  };
+  const close = async () => { await win.getByRole('button', { name: 'Cancel', exact: true }).click(); await settle(page); };
+  await start();
+  const chip = win.locator('.pick .chip').first();
+  const label = (await chip.textContent()).trim();
+  await chip.getByRole('button').click();
+  await win.getByRole('combobox', { name: 'add a role' }).click();
+  await win.getByRole('option', { name: label, exact: true }).dispatchEvent('mousedown');
+  let sw = await perms();
+  const name = await sw.getAttribute('aria-label');
+  sw = win.getByRole('checkbox', { name, exact: true });
+  await sw.click();
+  await sw.click();
+  await close();
+  check(await gone(ask, 1000) && await gone(win, 1000), 'permits: the window asks after a role and a permission were set back');
+  if (await win.count()) return;
+  // A permit stored with no list of roles: one role on and off again.
+  await start(1);
+  await win.getByRole('combobox', { name: 'add a role' }).click();
+  await win.getByRole('option', { name: label, exact: true }).dispatchEvent('mousedown');
+  await win.locator('.pick .chip').first().getByRole('button').click();
+  await settle(page);
+  await close();
+  check(await gone(ask, 1000) && await gone(win, 1000), 'permits: the window asks after a first role was picked and removed');
+  if (await win.count()) return;
+  await start();
+  await (await perms()).click();
+  await close();
+  check(await shows(ask, 2000), 'permits: the window drops a change with no question');
+  await ask.getByRole('button', { name: 'Discard changes' }).click();
+  await settle(page);
+  await page.unroute(`**/api/guilds/${G}/config`);
+  // A message with an emptied box: "" beside nothing stored.
+  psql(`delete from embeds where guild_id = ${G} and name = 'e2e putback'; insert into embeds (guild_id, name, updated_by, saved_at, message) values (${G}, 'e2e putback', 200000000000000001, now(), jsonb_build_object('content', 'Hello', 'embeds', jsonb_build_array(jsonb_build_object('title', 'One'), jsonb_build_object('title', 'Two'))))`);
+  await open('embeds');
+  await page.getByText('e2e putback').first().click();
+  await settle(page);
+  check(await gone(bar, 1000), 'embeds: a message just opened shows the save bar');
+  const boxes = page.locator('main [contenteditable="true"], main .card input:not([type]):not([role])');
+  const n = await boxes.count();
+  check(n > 0, 'embeds: no box to type in');
+  for (let i = 0; i < n; i++) {
+    const box = boxes.nth(i);
+    if (!(await box.isVisible())) continue;
+    const what = await box.evaluate((e) => e.getAttribute('aria-label') || e.placeholder || e.dataset.ph || e.className);
+    if (/search/i.test(what)) continue;
+    await box.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('x');
+    if (!(await shows(bar, 1500))) { failed.push(`putback: embeds: ${what}: a change shows no save bar`); continue; }
+    await page.keyboard.press('Backspace');
+    check(await gone(bar, 1500), `embeds: ${what}: set back, but the save bar stays`);
+  }
+};
+
+const run = async (browser) => {
+  const failed = [];
+  const only = process.env.PUTBACK_PAGES?.split(',');
+  const login = async () => {
+    const ctx = await context(browser, { viewport: { width: 1280, height: 900 } });
+    await ctx.addCookies([{ name: 'oauth_state', value: 's', url: base }]);
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(10000);
+    page.on('pageerror', (e) => failed.push(`putback: page error: ${e.message}`));
+    await page.goto(`${base}/auth/callback?code=x&state=s`);
+    await settle(page);
+    return page;
+  };
+  const page = await login();
+  const get = (path) => page.evaluate((p) => fetch(p).then((r) => r.json()), `/api/guilds/${G}/${path}`);
+  const [schema, dc] = [await get('schema'), await get('discord')];
+  const set = (c) => psql(`insert into guild_config (guild_id, version, config, changed_by) select ${G}, coalesce(max(version), 0) + 1, $j$${JSON.stringify(c)}$j$::jsonb, 200000000000000001 from guild_config where guild_id = ${G}`);
+  const was = JSON.parse(psql(`select coalesce((select config from guild_config where guild_id = ${G} order by version desc limit 1), '{}'::jsonb)`));
+  // Every list with two entries, the last first.
+  const two = (l) => l.slice(0, 2).map((x) => x.id ?? x).reverse();
+  // `put` writes at a dotted path; the choice that shows a hidden field is made too.
+  const full = {};
+  const put = (path, v) => { const p = path.split('.'); let at = full; for (const k of p.slice(0, -1)) at = at[k] ??= {}; at[p.at(-1)] = v; };
+  for (const s of schema) {
+    for (const f of s.fields) {
+      if (f.only) put(f.only.path, f.only.in[0]);
+      const v = { roles: () => two(dc.roles.filter((r) => r.name !== '@everyone')), channels: () => two(dc.channels.filter((c) => !['category', 'voice'].includes(c.kind))), categories: () => two(dc.channels.filter((c) => c.kind === 'category')), multi: () => two(f.options) }[f.kind]?.();
+      if (!v?.length) continue;
+      put(`${f.section || s.name}.${f.path}`, v);
+    }
+  }
+  let total = 0;
+  try {
+    for (const [kind, config] of [['nothing saved', {}], ['lists saved', full]]) {
+      set(config);
+      // Side by side: the pages do not touch each other, and nothing is saved.
+      const list = (only || PAGES).filter((p) => p !== 'editors');
+      await Promise.all([0, 1, 2, 3, 4].map(async () => {
+        const p = await login();
+        for (let name = list.shift(); name; name = list.shift()) {
+          await p.goto(`${base}/#/${G}/${name}`);
+          await settle(p);
+          // These pages open on their list; the settings are a tab.
+          if (['greetings', 'giveaways', 'reaction_roles'].includes(name)) { await p.locator('main').getByRole('button', { name: 'Settings', exact: true }).click(); await settle(p); }
+          if (!(await shows(p.locator('main .card'), 5000))) { failed.push(`putback: ${name}: no page`); continue; }
+          const got = await p.evaluate(sweep);
+          total += got.done;
+          if (!got.done) failed.push(`putback: ${name} (${kind}): no field was tried`);
+          failed.push(...got.bad.map((b) => `putback: ${name} (${kind}): ${b}`));
+          // Nothing changed, so the page is left with no question.
+          await p.goto(`${base}/#/${G}`);
+          await settle(p);
+          const ask = p.locator('.modal .card.ask');
+          if (!(await gone(ask, 500))) { failed.push(`putback: ${name} (${kind}): leaving asks with nothing changed`); await ask.getByRole('button', { name: /^Discard/ }).click(); await settle(p); }
+        }
+        await p.context().close();
+      }));
+    }
+    set(full);
+    if (!only || only.includes('editors')) await editors(await login(), failed, dc);
+  } finally {
+    set(was);
+    psql(`delete from embeds where guild_id = ${G} and name = 'e2e putback'`);
+  }
+  await page.context().close();
+  console.log(`putback.js: ${total} changes set back`);
+  return failed;
+};
+
+(async () => {
+  const browser = await require('playwright').chromium.launch();
+  const failed = await run(browser);
+  await browser.close();
+  console.log(failed.length ? failed.join('\n') : 'putback.js ok');
+  process.exit(failed.length ? 1 : 0);
+})();

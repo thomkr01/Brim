@@ -210,7 +210,8 @@ pub fn BotMessages(
     let open = RwSignal::new(None::<Value>);
     let cur = RwSignal::new(json!({"body": {}}));
     let orig = RwSignal::new(Value::Null);
-    let dirty = Memo::new(move |_| cur.with(|c| c["body"].clone()) != orig.get());
+    let dirty =
+        Memo::new(move |_| cur.with(|c| orig.with(|o| !crate::same::same_draft(&c["body"], o))));
     let busy = RwSignal::new(false);
     // Search text and the opened areas and sub-groups (all closed at first); kept for this visit only.
     let query = RwSignal::new(String::new());

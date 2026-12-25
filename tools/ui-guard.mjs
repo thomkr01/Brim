@@ -4,6 +4,8 @@
 // - src/*.rs with a Save, Create, Apply or Send button registers with the leave guard (guard.rs).
 // - A Cancel or Close button, and a window's `close`, does not only switch a signal off: it goes
 //   through the guard's `Editor::close` (or a function that does).
+// - What counts as unsaved is asked of same.rs (`same`, `same_draft`), never of a plain `!=`: that calls
+//   a list in another order or a value set back a change (crates/dashboard/ui/pitfalls/set-back-still-unsaved.md).
 // A place with nothing to lose is listed below with the reason.
 import { readFileSync, readdirSync } from 'node:fs';
 
@@ -34,6 +36,26 @@ const PLAIN = {
   'botmsgs.rs': ['kit_plan'], // import a kit: an action
 };
 
+// The compares of plain texts, ids and switches, where equal means the same, by file.
+const PLAIN_TEXT = {
+  'giveaways.rs': 'start_side.try_get_value().flatten() != Some(side())', // the typed channel, dates and ids
+  'msgtags.rs': 't.trim().to_lowercase() != *s', // the tag
+  'pick_here.rs': 'd != c', // one channel id
+  'records.rs': ['open.try_get_untracked()) != case_start.try_get_value()', 'b != s'], // a reason, a note
+  'stats_page.rs': 's != e', // one name and its number
+};
+
+// The text of the first argument of the call that opens at `at` (its opening parenthesis).
+const firstArgument = (text, at) => {
+  let depth = 0;
+  for (let i = at; i < text.length; i++) {
+    if ('([{'.includes(text[i])) depth += 1;
+    if (')]}'.includes(text[i])) depth -= 1;
+    if (!depth || (depth === 1 && text[i] === ',' && !/\|[^|]*$/.test(text.slice(at + 1, i).replace(/\|[^|]*\|/g, '')))) return text.slice(at + 1, i);
+  }
+  return '';
+};
+
 const bad = [];
 const used = new Set();
 const src = new URL('src/', UI);
@@ -44,6 +66,18 @@ for (const file of readdirSync(src).filter((f) => f.endsWith('.rs') && !['common
   if (saves >= 0 && !/guard::guard\(|\.guarded\(/.test(text)) {
     if (NO_GUARD[file]) used.add(file);
     else bad.push(`src/${file}:${saves + 1}: a Save button, but the page does not register with the leave guard (guard.rs)`);
+  }
+  // The first argument of the guard and the memo behind a save bar say what is unsaved.
+  for (const m of text.matchAll(/guard::guard\(|\.guarded\(|let (?:dirty|changed) =\s*Memo::new\(/g)) {
+    let what = firstArgument(text, m.index + m[0].length - 1);
+    for (const plain of [PLAIN_TEXT[file] || []].flat()) {
+      if (!what.includes(plain)) continue;
+      used.add(`${file} ${plain}`);
+      what = what.replace(plain, '');
+    }
+    // Two values compared; a fixed one (Some(true), None, a word, a number) is a plain question.
+    if (!/[!=]=(?! *(?:Some\((?:Some\()?(?:true|false)|None|true|false|"|\d))/.test(what)) continue;
+    bad.push(`src/${file}:${text.slice(0, m.index).split('\n').length}: the unsaved check compares with == or !=. Use same::same or same::same_draft (same.rs)`);
   }
   lines.forEach((l, i) => {
     const off = [
@@ -61,11 +95,11 @@ for (const file of readdirSync(src).filter((f) => f.endsWith('.rs') && !['common
 }
 // A listed place that is gone leaves no hole for a new one.
 for (const file of Object.keys(NO_GUARD)) if (!used.has(file)) bad.push(`tools/ui-guard.mjs: NO_GUARD lists ${file}, which no longer needs it`);
-for (const [file, signals] of Object.entries(PLAIN)) for (const s of signals) if (!used.has(`${file} ${s}`)) bad.push(`tools/ui-guard.mjs: PLAIN lists ${file} \`${s}\`, which is gone`);
+for (const [file, places] of [...Object.entries(PLAIN), ...Object.entries(PLAIN_TEXT)]) for (const s of [places].flat()) if (!used.has(`${file} ${s}`)) bad.push(`tools/ui-guard.mjs: the list for ${file} \`${s}\`, which is gone`);
 
 if (bad.length) {
   console.error(bad.join('\n'));
-  console.error(`\n${bad.length} place(s) can drop a choice with no question.`);
+  console.error(`\n${bad.length} place(s) break the rules of the leave guard.`);
   process.exit(1);
 }
 console.log('ui-guard: ok');

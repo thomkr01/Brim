@@ -94,8 +94,9 @@ if [ -n "${DEEP:-}" ]; then
 fi
 # Every write route for every access level always runs (the fast part of deep.js).
 psql "$matrix_db" -q -f tests/e2e/levels.sql
-DATABASE_URL=$matrix_db DISCORD_API_BASE=http://127.0.0.1:9101 DASHBOARD_URL=http://127.0.0.1:8081 E2E_OUT=${E2E_OUT:-/tmp/e2e}/matrix \
-  DEEP_ONLY=matrix,proofs,fixall node tests/e2e/deep.js > /tmp/e2e-matrix.log 2>&1 & matrix=$!
+# After it, on the same stack, putback.js sets back a change in every settings field.
+( export DATABASE_URL=$matrix_db DISCORD_API_BASE=http://127.0.0.1:9101 DASHBOARD_URL=http://127.0.0.1:8081 E2E_OUT=${E2E_OUT:-/tmp/e2e}/matrix
+  rc=0; DEEP_ONLY=matrix,proofs,fixall node tests/e2e/deep.js || rc=$?; node tests/e2e/putback.js || rc=$?; exit $rc ) > /tmp/e2e-matrix.log 2>&1 & matrix=$!
 # The pages and widths parts on the third stack: the checks that showed faults only in the night run
 # (a read-only page with no note, text out of its card after a 1-click setup), in two processes.
 view() { DATABASE_URL=$view_db DISCORD_API_BASE=http://127.0.0.1:9102 DASHBOARD_URL=http://127.0.0.1:8082 "$@"; }
@@ -111,5 +112,5 @@ deep=0; wait $matrix || deep=$?
 cat /tmp/e2e-matrix.log
 view_rc=0; wait $pages || view_rc=$?
 cat /tmp/e2e-view.log
-echo "The pages: exit $sweep. Matrix, proofs and Fix all: exit $deep. Setup, the real 1-click setup, every page as every level and the widths: exit $view_rc."
+echo "The pages: exit $sweep. Matrix, proofs, Fix all and the changes set back: exit $deep. Setup, the real 1-click setup, every page as every level and the widths: exit $view_rc."
 [ "$sweep" -eq 0 ] && [ "$deep" -eq 0 ] && [ "$view_rc" -eq 0 ]

@@ -246,7 +246,7 @@ pub fn Panels(
         }.into_any()
     };
     crate::guard::guard(
-        move || editing.try_with(|e| e.as_ref().is_some_and(|(_, b)| opened.with(|o| o.as_ref().is_none_or(|(_, ob)| ob != b)))).unwrap_or(false),
+        move || editing.try_with(|e| e.as_ref().is_some_and(|(_, b)| opened.with(|o| o.as_ref().is_none_or(|(_, ob)| !crate::same::same_draft(b, ob))))).unwrap_or(false),
         move || busy.try_get().unwrap_or(false),
         || None,
         move || save(false),

@@ -85,8 +85,9 @@ const STRICT = new Set(['deep.js', 'dashboard.js', 'update_bar.js', 'replay.js',
 const ANY_READ = new RegExp(`${READS.source}|${PRESENCE.source}|\\.(innerText|textContent|innerHTML|inputValue|getAttribute|allInnerTexts|allTextContents|evaluate|evaluateAll|\\$eval|\\$\\$eval|title|boundingBox)\\(|\\b(page|tab)\\.url\\(\\)`);
 // In-page code that changes the page is a step too (an attribute, a click, an open flag, a scroll).
 const CHANGES = /\.(setAttribute|removeAttribute|click|focus|blur|dispatchEvent|scroll\w*|remove|append\w*|prepend|replaceWith)\(|\.(open|checked|value|innerHTML|textContent|hash|href)\s*=[^=>]/;
-// Only these files may record frames: the shared recorder, the shared wait and the jump detector.
-const FRAMES_OK = new Set(['motion.js', 'settle.js', 'jumps.js']);
+// Only these files may use frames: the shared recorder, the shared wait, the jump detector, and
+// putback.js, which waits in the page for a drawn change and measures nothing.
+const FRAMES_OK = new Set(['motion.js', 'settle.js', 'jumps.js', 'putback.js']);
 
 const faults = [];
 for (const file of files) {

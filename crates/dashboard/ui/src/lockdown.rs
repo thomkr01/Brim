@@ -445,6 +445,9 @@ fn RuleEditor(
     let fld = move |path: &str, kind: &str, title: &str| view! { <Field f=json!({"path": path, "kind": kind, "title": title}) val dc /> };
     let busy = RwSignal::new(false);
     let start = StoredValue::new(val.get_untracked());
+    provide_context(crate::form::Start(Signal::derive(move || {
+        start.get_value()
+    })));
     let save = {
         let done = done.clone();
         move || {
@@ -485,7 +488,7 @@ fn RuleEditor(
         crate::guard::guard(
             move || {
                 rule.try_with_untracked(Option::is_some) == Some(true)
-                    && val.try_with_untracked(|v| start.try_with_value(|s| s != v)) == Some(Some(true))
+                    && val.try_with_untracked(|v| start.try_with_value(|s| !crate::same::same_draft(v, s))) == Some(Some(true))
             },
             move || busy.try_get_untracked() == Some(true),
             || None,

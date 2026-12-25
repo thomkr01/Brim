@@ -256,7 +256,8 @@ pub fn Feeds(guild: String) -> impl IntoView {
     let open_event = RwSignal::new(String::from("push"));
     let cur = RwSignal::new(json!({"body": {}}));
     let orig = RwSignal::new(Value::Null);
-    let dirty = Memo::new(move |_| cur.with(|c| c["body"].clone()) != orig.get());
+    let dirty =
+        Memo::new(move |_| cur.with(|c| orig.with(|o| !crate::same::same_draft(&c["body"], o))));
     let ed = Editor::new(cur, g, true);
     let (message_tab, preview_tab, pop_view) = ed.views();
     on_cleanup(|| crate::msgparts::set_bot_vars(&[]));
@@ -362,15 +363,10 @@ pub fn Feeds(guild: String) -> impl IntoView {
     };
     let editor = crate::guard::guard(
         move || {
-            // The events are a set: one switched off and on again is no change.
-            let as_set = |mut v: Value| {
-                if let Some(a) = v["events"].as_array_mut() {
-                    a.sort_by_key(|e| e.to_string());
-                }
-                v
-            };
             dialog.try_with_untracked(Option::is_some) == Some(true)
-                && draft.try_get_untracked().map(as_set) != start.try_get_value().map(as_set)
+                && draft.try_with_untracked(|d| {
+                    start.try_with_value(|s| !crate::same::same_draft(d, s))
+                }) == Some(Some(true))
         },
         move || busy.try_get_untracked() == Some(true),
         || None,

@@ -171,7 +171,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
         draft.set(v);
     };
     crate::guard::guard(
-        move || draft.try_with(|d| !d.is_null() && orig.with(|o| d != o)).unwrap_or(false),
+        move || draft.try_with(|d| !d.is_null() && orig.with(|o| !crate::same::same_draft(d, o))).unwrap_or(false),
         move || busy.try_get().unwrap_or(false),
         || None,
         move || save(false),

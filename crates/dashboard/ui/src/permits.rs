@@ -1,4 +1,4 @@
-use crate::{common::*, form::Field};
+use crate::{common::*, form::Field, same::same_draft};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
@@ -32,6 +32,7 @@ pub fn Permits(guild: String) -> impl IntoView {
     let open = RwSignal::new(None::<i32>); // permit being edited
     let tab = RwSignal::new(0u8);
     let orig = RwSignal::new(json!({}));
+    let changed = Memo::new(move |_| cfg.with(|c| orig.with(|o| !same_draft(c, o))));
     let deleting = RwSignal::new(None::<usize>);
     let g = guild.clone();
     spawn_local(async move {
@@ -91,7 +92,7 @@ pub fn Permits(guild: String) -> impl IntoView {
     {
         let save = save.clone();
         crate::guard::guard(
-            move || cfg.try_with(|c| orig.with(|o| c != o)).unwrap_or(false),
+            move || changed.try_get().unwrap_or(false),
             move || saving.try_get().unwrap_or(false),
             || None,
             move || save(()),
@@ -121,7 +122,7 @@ pub fn Permits(guild: String) -> impl IntoView {
         crate::guard::guard(
             move || {
                 open.try_with_untracked(Option::is_some) == Some(true)
-                    && cfg.try_with_untracked(|c| opened.try_with_value(|s| c != s)) == Some(Some(true))
+                    && cfg.try_with_untracked(|c| opened.try_with_value(|s| !same_draft(c, s))) == Some(Some(true))
             },
             move || saving.try_get_untracked() == Some(true),
             || None,
@@ -279,7 +280,7 @@ pub fn Permits(guild: String) -> impl IntoView {
             <Fade when=Signal::derive(move || deleting.get().is_some())>{move || del.get().map(|n| { let r = NodeRef::new(); focus_on_open(r); view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Delete permit" on:keydown=move |e| dialog_keys(&e, || deleting.set(None))><div class="card"><p>{format!("Delete the permit \"{}\"?", cfg.get_untracked()["custom"][n]["name"].as_str().unwrap_or(""))}</p>
                 <div class="row"><button class="ghost" on:click=move |_| deleting.set(None)>"Cancel"</button><button class="danger" on:click=move |_| { open.set(None); delete(n); deleting.set(None) }>"Delete"</button></div></div></div> } })}
     </Fade>
-            <Fade when=Signal::derive(move || cfg.get() != orig.get())>
+            <Fade when=changed>
                 <div class="bar"><b>"Unsaved changes"</b><button class="ghost" on:click=move |_| cfg.set(orig.get_untracked())>"Cancel"</button><button disabled=move || saving.get() on:click={ let save = save.clone(); move |_| save(()) }>{busy_label(move || saving.get(), "Save")}</button></div>
             </Fade>
             <Toast msg />

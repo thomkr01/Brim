@@ -1999,7 +1999,7 @@ pub fn Embeds(
     let q = RwSignal::new(String::new());
     let (cur, msg) = (RwSignal::new(blank()), Msg::default());
     let orig = RwSignal::new(snapshot(&blank()));
-    let dirty = Memo::new(move |_| cur.with(snapshot) != orig.get());
+    let dirty = Memo::new(move |_| orig.with(|o| !crate::same::same_draft(&cur.with(snapshot), o)));
     let ed = Editor::new(cur, g, false);
     ed.edit.set(Some(true));
     let Editor {

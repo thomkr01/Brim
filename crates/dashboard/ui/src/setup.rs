@@ -687,6 +687,9 @@ pub fn Wizard(guild: String) -> impl IntoView {
         orig.with(|c| dc.with(|d| bars.with(|b| lacks(c, d, b, rank, sec))))
     };
     let can = move |sec: &str| untrack(|| lacks_now(sec)).is_none();
+    provide_context(crate::form::Start(Signal::derive(move || {
+        orig.with(|o| recommended(o, can))
+    })));
     // The settings as stored and the draft on them, from a config answer.
     let take = move |v: &Value, set: &[Value]| {
         let c = config_of(v);
