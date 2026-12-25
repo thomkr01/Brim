@@ -1,7 +1,7 @@
 // A setting put back to its saved value leaves nothing to save: on every settings page each field is
 // changed and set back, and the save bar must come and go. It runs twice: on a server with nothing
 // saved, and on one where every list has saved entries in an order that is not the page's own.
-// `node tests/e2e/putback.js` runs it alone; PUTBACK_PAGES=raider_list,misc runs only those pages.
+// `node tests/e2e/putback.js` runs it alone; PUTBACK_PAGES=raider_list,misc runs only those pages. `editors` is the permits and custom messages, `drafts` the other editors.
 const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
 const { context, settle, shows, gone } = require('./settle');
 const G = '100000000000000002';
@@ -11,19 +11,22 @@ const FILTERS = ['spam_text', 'spam_mentions', 'spam_attach', 'invites', 'malici
 const PAGES = ['raider_list', 'automod', ...FILTERS, 'antinuke', 'antinuke_filters', 'joingate', 'joinraid', 'verification', 'panic', 'lockdown_settings', 'catch', 'whitelist', 'whitelist/invites', 'whitelist/mentions', 'whitelist/everyone', 'tickets', 'appeals', 'mod_settings', 'misc', 'backups', 'logging/brim', 'logging/discord', 'voice', 'greetings', 'giveaways', 'reaction_roles'];
 
 // Runs in the page. Changes each field of the kind `kind` and sets it back; gives what went wrong.
-const sweep = async () => {
+// `editor` names an editor that is not a settings page (a CSS selector): it has no save bar, so what
+// counts there is if the browser would ask before the tab closes, which is the leave guard's answer.
+const sweep = async (editor) => {
+  const root = editor || 'main';
   const later = window.__e2eRawTimeout || setTimeout;
   const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
   const draw = async () => { await frame(); await frame(); };
-  const bar = () => [...document.querySelectorAll('main .bar')].some((b) => /Unsaved changes/.test(b.textContent) && !b.closest('.fade-wrap.out'));
+  const bar = () => (editor ? !window.dispatchEvent(new Event('beforeunload', { cancelable: true })) : [...document.querySelectorAll('main .bar')].some((b) => /Unsaved changes/.test(b.textContent) && !b.closest('.fade-wrap.out')));
   // Up to half a second for the bar to come or go: the page draws it a moment after the change.
   const until = async (want) => { for (let i = 0; i < 25; i++) { await draw(); if (bar() === want) return true; } return false; };
-  // Parts that hold no setting: an export's own ticks, a panel to post, a preview to type in.
-  const noSetting = (e) => /Server layout|Publish panels/.test(e.closest('.card')?.querySelector('h2')?.textContent) || e.getAttribute('aria-label') === 'Export custom messages too' || /^Preview/.test(e.closest('details')?.querySelector('summary')?.textContent);
-  const all = (sel) => [...document.querySelectorAll(sel.split(', ').map((s) => `main ${s}`).join(', '))].filter((e) => !e.disabled && !e.closest('fieldset[disabled]') && !noSetting(e));
+  // Parts that hold no setting: an export's own ticks, a panel to post, a preview to type in, a role to make.
+  const noSetting = (e) => e.closest('.row')?.querySelector('label')?.textContent === 'New role' || /Server layout|Publish panels/.test(e.closest('.card')?.querySelector('h2')?.textContent) || e.getAttribute('aria-label') === 'Export custom messages too' || e.closest('[aria-label="ways to answer"], [aria-label="templates"], [aria-label="kind to add"], .row:has([aria-label="role with extra entries"])') || /^Preview/.test(e.closest('details')?.querySelector('summary')?.textContent);
+  const all = (sel) => [...document.querySelectorAll(sel.split(', ').map((s) => `${root} ${s}`).join(', '))].filter((e) => !e.disabled && !e.closest('fieldset[disabled]') && !noSetting(e));
   const fire = (el, type) => el.dispatchEvent(new Event(type, { bubbles: true }));
   const type = (el, v) => { el.value = v; fire(el, 'input'); fire(el, 'change'); };
-  const name = (el) => { const r = el.closest('[role="group"][aria-label]'), c = el.closest('.card'); return [c?.querySelector('h2,h3,summary')?.textContent, r?.getAttribute('aria-label'), el.getAttribute('aria-label') || el.textContent.trim().slice(0, 30)].filter(Boolean).join(' > '); };
+  const name = (el) => { const r = el.closest('[role="group"][aria-label]'), c = el.closest('.card'); return [c?.querySelector('h2,h3,summary')?.textContent, r?.getAttribute('aria-label'), el.closest('.row')?.querySelector('label')?.textContent, el.getAttribute('aria-label') || el.textContent.trim().slice(0, 30)].filter(Boolean).join(' > '); };
   const yes = async () => { await draw(); const b = document.querySelector('.modal .card.ask .acts button:last-child'); if (b) { b.click(); await draw(); } };
   const pick = async (lp, want) => {
     const input = lp.querySelector('input');
@@ -35,8 +38,9 @@ const sweep = async () => {
     await draw();
     return li?.textContent;
   };
-  const cancel = async () => { [...document.querySelectorAll('main .bar button')].find((b) => b.textContent === 'Cancel')?.click(); return until(false); };
-  document.querySelectorAll('main details').forEach((d) => { d.open = true; });
+  // An editor has no button that puts all back, so one fault ends its sweep.
+  const cancel = async () => { if (editor) throw new Error('the editor cannot be put back'); [...document.querySelectorAll('main .bar button')].find((b) => b.textContent === 'Cancel')?.click(); return until(false); };
+  document.querySelectorAll(`${root} details`).forEach((d) => { d.open = true; });
   await draw();
   const bad = [];
   let done = 0;
@@ -57,7 +61,9 @@ const sweep = async () => {
   // The nth element of a list, read again each time: a change can draw the field again.
   const each = async (sel, f) => {
     // A field that closes with its switch is still there while it slides.
-    await Promise.all(document.getAnimations().filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime)).map((a) => a.finished.catch(() => {})));
+    // An editor has one that never ends, so the wait there is a fixed one.
+    if (editor) await new Promise((r) => later(r, 600));
+    else await Promise.all(document.getAnimations().filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime)).map((a) => a.finished.catch(() => {})));
     await draw();
     for (let i = 0; i < all(sel).length; i++) await f(all(sel)[i], () => all(sel)[i], i);
   };
@@ -79,19 +85,31 @@ const sweep = async () => {
     const same = () => { const s = now().querySelector('select'); if (s && s.value !== unit) type(s, unit); };
     await check(`${n} typed`, async () => type(input, `${(Number(was) || 0) + 1}`), async () => { same(); type(now().querySelector('input'), was); });
     const shown = () => now().querySelector('input').value === was && now().querySelector('select')?.value === unit;
+    // + and - can leave another unit behind; an editor cannot cancel, so the number is typed again.
+    const again = async () => { await draw(); if (editor && !shown()) { same(); type(now().querySelector('input'), was); await draw(); } return shown(); };
     const press = (l) => { const b = now().querySelector(`[aria-label="${l}"]`); if (b.disabled) return false; b.click(); };
-    await check(`${n} + and -`, async () => press('more'), async () => { await draw(); press('less'); await draw(); return shown(); });
-    await check(`${n} - and +`, async () => (was === '' ? false : press('less')), async () => { await draw(); press('more'); await draw(); return shown(); });
+    await check(`${n} + and -`, async () => press('more'), async () => { await draw(); press('less'); return again(); });
+    await check(`${n} - and +`, async () => (was === '' ? false : press('less')), async () => { await draw(); press('more'); return again(); });
   });
-  await each('input:not([type]), input[type="text"], input[type="number"], textarea', async (el, now) => {
-    if (el.closest('.step, .lp, .searchbar') || el.type === 'search' || el.readOnly || el.closest('[role="dialog"]')) return;
+  await each('input:not([type]), input[type="text"], input[type="number"], input[type="datetime-local"], textarea', async (el, now) => {
+    if (el.closest('.step, .lp, .searchbar') || el.type === 'search' || el.readOnly || !editor && el.closest('[role="dialog"]')) return;
     if (/^(search a member|add )/i.test(el.getAttribute('aria-label') || '') || el.closest('.preview, .fmodal')) return;
     const was = el.value;
     let next = el.type === 'number' || /^(min|max) length/.test(el.getAttribute('aria-label')) ? `${(Number(was) || 0) + 1}` : `${was}x`;
+    if (/1h/.test(el.placeholder)) next = was === '3h' ? '4h' : '3h';
+    if (el.type === 'datetime-local') next = '2040-01-01T10:00';
     if (el.tagName === 'TEXTAREA') { try { next = JSON.stringify({ ...JSON.parse(was), e2e: 1 }); } catch { next = `${was}\nx`; } }
     await check(name(el), async () => type(el, next), async () => type(now(), was));
   });
-  await each('.chipset > button.chip', async (el, now) => check(name(el), async () => el.click(), async () => now().click()));
+  // In a group with one choice, the choice before is pressed again; in any other, the chip itself.
+  await each('.chipset > button.chip', async (el, now) => {
+    const on = () => [...now().parentElement.children].map((c) => c.classList.contains('on'));
+    const was = on();
+    await check(name(el), async () => { el.click(); await draw(); if (`${on()}` === `${was}`) return false; }, async () => {
+      if (!now().classList.contains('on') || on().filter(Boolean).length !== 1 || !was.includes(true)) return now().click();
+      now().parentElement.children[was.indexOf(true)].click();
+    });
+  });
   // A list of picked channels or roles: one more and off again, and each one off and picked again.
   await each('.pick', async (el, now) => {
     if (!el.querySelector('.lp') || el.querySelector('input[type="checkbox"]')) return;
@@ -101,12 +119,15 @@ const sweep = async () => {
     await check(`${n} one more`, async () => ((await pick(el.querySelector('.lp'), () => true)) ? undefined : false), async () => { chips().at(-1).querySelector('button').click(); });
     for (let i = 0; i < count; i++) {
       const label = chips()[i].textContent.trim();
+      // A channel in the list of categories shows as its id: its own list has it.
+      if (/^\d+$/.test(label)) continue;
       await check(`${n} entry ${i + 1} off and on`, async () => chips()[i].querySelector('button').click(), async () => { await draw(); await pick(now().querySelector('.lp'), (li) => li.textContent.trim() === label); });
     }
   });
   // One channel or role.
   await each('.lp', async (el, now) => {
-    if (el.closest('.pick')) return;
+    // The picker of a new row, and the channel to post in, are no settings of the draft.
+    if (el.closest('.pick') || editor && (/^add /.test(el.querySelector('input').getAttribute('aria-label')) || name(el).startsWith('Post it'))) return;
     const was = el.querySelector('input').value || el.querySelector('input').placeholder;
     await check(name(el.querySelector('input')), async () => { const got = await pick(el, (li) => li.getAttribute('aria-selected') !== 'true'); return got ? undefined : false; }, async () => { await pick(now(), (li) => li.textContent === was); });
   });
@@ -206,6 +227,72 @@ const editors = async (page, failed, dc) => {
   }
 };
 
+// The editors that are not a settings page: each field changed and set back, as on those pages.
+// Lists with two entries, so that one off and on again changes the order.
+const drafts = async (page, failed, dc) => {
+  let done = 0;
+  const roles = dc.roles.filter((r) => r.name !== '@everyone').slice(0, 2).map((r) => r.id).reverse();
+  const chans = dc.channels.filter((c) => c.kind === 'text').slice(0, 2).map((c) => c.id).reverse();
+  const cats = dc.channels.filter((c) => c.kind === 'category').slice(0, 1).map((c) => c.id);
+  const open = async (hash) => { await page.goto(`${base}/#/${G}/${hash}`); await settle(page); };
+  const tried = async (name, root) => {
+    await settle(page);
+    if (!(await shows(page.locator(root).first(), 5000))) { failed.push(`putback: ${name}: the editor did not open`); return; }
+    const got = await page.evaluate(sweep, root);
+    done += got.done;
+    if (!got.done) failed.push(`putback: ${name}: no field was tried`);
+    failed.push(...got.bad.map((b) => `putback: ${name}: ${b}`));
+  };
+  const json = (v) => `$j$${JSON.stringify(v)}$j$::jsonb`;
+  const clean = () => { for (const t of ['forms', 'reaction_posts', 'feeds']) psql(`delete from ${t} where guild_id = ${G}`); };
+  clean();
+  try {
+    // Forms: the ready form for staff, with its three tabs.
+    const { starters } = await page.evaluate((p) => fetch(p).then((r) => r.json()), `/api/guilds/${G}/forms`);
+    const form = starters[0].setup;
+    psql(`insert into forms (guild_id, kind, name, body, created_by) values (${G}, '${form.kind}', 'e2e putback', ${json(form.body)}, 1)`);
+    for (const tab of ['Questions', 'Review', 'Advanced']) {
+      await open('forms');
+      await page.locator('li.card, .rcard', { hasText: 'e2e putback' }).getByRole('button', { name: 'Edit', exact: true }).first().click();
+      await page.locator('.tabs').getByRole('button', { name: tab, exact: true }).click();
+      if (tab === 'Questions') await page.locator('.fq .fqh button[aria-expanded="false"]').first().click();
+      await tried(`forms, ${tab}`, 'main');
+      await page.reload();
+    }
+    // A giveaway about to start.
+    await open('giveaways');
+    await page.getByRole('button', { name: 'Start a giveaway' }).first().click();
+    await tried('giveaways', '.modal');
+    await page.reload();
+    // A webhook feed.
+    psql(`insert into feeds (guild_id, channel_id, kind, target, created_by, events) values (${G}, ${chans[0]}, 'gitlab', 'https://gitlab.com/e2e/putback', 1, '{release,push}')`);
+    await open('feeds');
+    await page.locator('button[aria-label^="edit "]').first().click();
+    await tried('feeds', '.modal');
+    await page.reload();
+    // Reaction roles: two menus.
+    const items = roles.map((role) => ({ role, label: 'x' }));
+    psql(`insert into reaction_posts (guild_id, name, menus) values (${G}, 'e2e putback', ${json([{ style: 'button', items }, { style: 'menu', items: [] }])})`);
+    await open('reaction_roles');
+    await page.locator('li.card', { hasText: 'e2e putback' }).getByRole('button', { name: 'Edit', exact: true }).click();
+    await tried('reaction roles', '.fside');
+    await page.reload();
+    // A rule of Discord AutoMod, of each kind.
+    for (const trigger of ['keyword', 'spam', 'mention', 'preset']) {
+      const rule = { id: '900000000000000001', name: 'e2e putback', enabled: true, trigger, block_message: true, keywords: ['b', 'a'], allow: ['d', 'c'], presets: [3, 1], mention_limit: 20, scope: 'user', scope_triggers: 1, scope_duration_s: 5, custom_message: '', alert_channel: '', timeout_s: 0, exempt_roles: roles, exempt_channels: [...chans, ...cats], bot_actions: ['lock', 'ban'], lock: '' };
+      await page.route('**/discord-rules', (r) => r.fulfill({ json: [rule] }));
+      await open('discord_automod');
+      await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+      await tried(`Discord AutoMod, ${trigger}`, 'main .card:has(select)');
+      await page.unroute('**/discord-rules');
+      await page.reload();
+    }
+  } finally {
+    clean();
+  }
+  return done;
+};
+
 const run = async (browser) => {
   const failed = [];
   const only = process.env.PUTBACK_PAGES?.split(',');
@@ -242,7 +329,7 @@ const run = async (browser) => {
     for (const [kind, config] of [['nothing saved', {}], ['lists saved', full]]) {
       set(config);
       // Side by side: the pages do not touch each other, and nothing is saved.
-      const list = (only || PAGES).filter((p) => p !== 'editors');
+      const list = (only || PAGES).filter((p) => !['editors', 'drafts'].includes(p));
       await Promise.all([0, 1, 2, 3, 4].map(async () => {
         const p = await login();
         for (let name = list.shift(); name; name = list.shift()) {
@@ -264,8 +351,9 @@ const run = async (browser) => {
         await p.context().close();
       }));
     }
-    set(full);
-    if (!only || only.includes('editors')) await editors(await login(), failed, dc);
+    set({ ...full, giveaways: { ...full.giveaways, enabled: true } });
+    if (!only || only.includes('editors')) { await editors(await login(), failed, dc); }
+    if (!only || only.includes('drafts')) total += await drafts(await login(), failed, dc);
   } finally {
     set(was);
     psql(`delete from embeds where guild_id = ${G} and name = 'e2e putback'`);
