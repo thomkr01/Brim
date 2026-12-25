@@ -512,8 +512,13 @@ pub async fn load(
     } else {
         ""
     };
+    // Never "Restored": the log would say that the backup is loaded.
+    let what = match sum.halted {
+        true => "Only a part was loaded of",
+        false => "Restored",
+    };
     Ok(format!(
-        "Restored backup #{id} ({} changes{icon}){}",
+        "{what} backup #{id} ({} changes{icon}){}",
         sum.total(),
         sum.failures().map(|f| format!("\n{f}")).unwrap_or_default()
     ))
@@ -1136,7 +1141,6 @@ async fn execute(
 
     // A lock or panic that starts mid-restore stops a full load: the rest would write back the
     // permissions the lock just took. Checked before each step, not only at the start.
-    let mut halted = false;
     // (path, saved, live, is a role): the details, set after every object is made.
     let mut more: Vec<(
         String,
@@ -1151,7 +1155,7 @@ async fn execute(
         _ => i64::MAX,
     });
     for ch in &p.roles {
-        if halt(app, gid, respect_lock, &mut halted, &mut done).await {
+        if halt(app, gid, respect_lock, &mut done).await {
             break;
         }
         let r: Result<()> = async {
@@ -1191,7 +1195,7 @@ async fn execute(
     }
 
     for ch in &p.channels {
-        if halt(app, gid, respect_lock, &mut halted, &mut done).await {
+        if halt(app, gid, respect_lock, &mut done).await {
             break;
         }
         let r: Result<()> = async {
@@ -1271,7 +1275,10 @@ async fn execute(
     // The details of a changed object, and those a create could not take, go last, each its own
     // step: Discord may refuse one (a bitrate above the server's boost level) and the object is
     // still made or fixed.
-    for (path, saved, now, role) in more.into_iter().filter(|_| !halted) {
+    for (path, saved, now, role) in more {
+        if halt_late(app, gid, respect_lock, &mut done).await {
+            break;
+        }
         let keys = if role {
             brim_antinuke::ROLE_MORE
         } else {
@@ -1288,8 +1295,13 @@ async fn execute(
         );
     }
 
-    // A halted load writes no settings or role order over what the lock or revert set.
-    if let Some(w) = p.settings.take().filter(|_| !halted) {
+    // A halted load writes no settings or role order over what the lock or revert set. Each part
+    // asks again: the lock may start after the last role or channel.
+    let settings = match p.settings.take() {
+        Some(w) if !halt_late(app, gid, respect_lock, &mut done).await => Some(w),
+        _ => None,
+    };
+    if let Some(w) = settings {
         let map = |c: Option<u64>| {
             c.and_then(|c| id_map.get(&c).copied().or(Some(c)))
                 .map(Id::new)
@@ -1350,7 +1362,7 @@ async fn execute(
     }
 
     let moved = role_order(image, live, &id_map, made_only);
-    if !moved.is_empty() && !halted {
+    if !moved.is_empty() && !halt_late(app, gid, respect_lock, &mut done).await {
         let r = async {
             let now = crate::make::places(http, gid, app.me).await?;
             place_roles(app, gid, &now, &moved, made_only).await
@@ -1546,6 +1558,8 @@ pub struct Summary {
     pub first_error: Option<String>,
     /// A panic restore stopped for a nuke revert; [`restore`] runs it again after the revert.
     pub yielded: bool,
+    /// A lock, panic mode or a nuke revert stopped the load: the rest was not done.
+    pub halted: bool,
 }
 
 impl Summary {
@@ -1590,6 +1604,7 @@ impl Summary {
         self.webhooks_deleted += o.webhooks_deleted;
         self.settings |= o.settings;
         self.icon_lost |= o.icon_lost;
+        self.halted |= o.halted;
         self.failed += o.failed;
         if self.first_error.is_none() {
             self.first_error = o.first_error;
@@ -1691,11 +1706,10 @@ pub(crate) async fn locked_or_panic(app: &App, gid: Id<GuildMarker>) -> Result<b
 
 /// True once a full load (`respect_lock` false) must stop because a lock, panic mode or nuke
 /// revert started; counts that as one failed step, so the reply and log say the rest was not done.
-async fn halt(
+pub(crate) async fn halt(
     app: &App,
     gid: Id<GuildMarker>,
     respect_lock: bool,
-    halted: &mut bool,
     done: &mut Summary,
 ) -> bool {
     // A nuke revert now runs beside heavy jobs: both recreating the same channels makes doubles.
@@ -1706,20 +1720,32 @@ async fn halt(
             .keys()
             .any(|k| k.0 == gid.get())
     };
+    if done.halted || done.yielded {
+        return true;
+    }
     // A panic restore holds the server lock and goes on, but a nuke revert goes first: it stops
     // here and runs again after the revert.
-    if !*halted && respect_lock && revert_waits(gid) {
-        *halted = true;
+    if respect_lock && revert_waits(gid) {
         done.yielded = true;
     }
-    if !*halted && !respect_lock && (reverting() || locked_or_panic(app, gid).await.unwrap_or(true))
-    {
-        *halted = true;
+    if !respect_lock && (reverting() || locked_or_panic(app, gid).await.unwrap_or(true)) {
         let e =
             anyhow::anyhow!("a lock, panic mode or nuke revert started, the rest was not restored");
         done.count(Err(e), "restore stopped");
+        done.halted = true;
     }
-    *halted
+    done.halted || done.yielded
+}
+
+/// [`halt`] after the last role or channel. A restore under a lock ends its last steps before it
+/// lets a nuke revert go first: a revert itself is not run again, so it would lose them.
+async fn halt_late(
+    app: &App,
+    gid: Id<GuildMarker>,
+    respect_lock: bool,
+    done: &mut Summary,
+) -> bool {
+    done.yielded || (!respect_lock && halt(app, gid, false, done).await)
 }
 
 /// True when the newest backup is older than `hours` (or there is none).
@@ -2013,7 +2039,7 @@ mod tests {
             let made = t.calls(&format!("POST /guilds/{g}/roles"));
             assert_eq!(made, 0, "no role made (nuke run: {nuke})");
             let why = sum.failures().unwrap_or_default();
-            assert!(why.contains("restore stopped"), "{why}");
+            assert!(sum.halted && why.contains("restore stopped"), "{why}");
         }
         t.cleanup().await;
     }

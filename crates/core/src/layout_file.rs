@@ -567,7 +567,7 @@ pub fn synced(img: &Image, c: &brim_antinuke::ChannelImg) -> bool {
 /// The check after a load: what still differs between the file and the server, by the same
 /// compare a backup load uses. Empty means the server matches the file exactly. With `add_only`
 /// what the server has beyond the file is no difference. Also names every channel whose "follows
-/// its category" differs from the file.
+/// its category" differs from the file, and says when the shared roles stand in another order.
 pub fn proof(file: &Image, live: &Image, keep: &HashSet<u64>, add_only: bool) -> Vec<String> {
     let mut p = brim_antinuke::plan(file, live, keep, false);
     if add_only {
@@ -588,6 +588,19 @@ pub fn proof(file: &Image, live: &Image, keep: &HashSet<u64>, add_only: bool) ->
         if want != now {
             out.push("~ role @everyone".into());
         }
+    }
+    let ranks =
+        |i: &Image| crate::roles::ranks(i.roles.iter().map(|r| (r.id, r.position)), i.guild);
+    let (want, now) = (ranks(file), ranks(live));
+    let mut order: Vec<(i64, i64)> = file
+        .roles
+        .iter()
+        .filter(|r| r.id != file.guild)
+        .filter_map(|r| Some((want[&r.id], *now.get(p.id_map.get(&r.id)?)?)))
+        .collect();
+    order.sort_unstable();
+    if !order.is_sorted_by_key(|o| o.1) {
+        out.push("~ the order of the roles".into());
     }
     for c in &file.channels {
         let Some(l) = p
@@ -827,6 +840,21 @@ mod tests {
             proof(&file, &live, &keep, false),
             vec![format!("- channel c{}", 5 * G)]
         );
+        // The same roles in another order.
+        let two = |a: i64, b: i64| Image {
+            guild: G,
+            roles: [(MOD, a), (MOD + 1, b)]
+                .map(|(id, position)| RoleImg {
+                    name: format!("r{id}"),
+                    position,
+                    ..role(id, false)
+                })
+                .into(),
+            ..Default::default()
+        };
+        assert!(proof(&two(1, 2), &two(3, 5), &keep, true).is_empty());
+        assert!(proof(&two(1, 2), &two(2, 1), &keep, true)
+            .contains(&"~ the order of the roles".to_string()));
         // A channel that stopped following its category, and @everyone's permissions.
         let mut off = live.clone();
         off.channels[1].overwrites[0].allow = 1;

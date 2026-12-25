@@ -402,9 +402,10 @@ async fn preview(
 }
 
 /// Whether the job of the server's layout load (`$1`) still waits or runs. A job that was dropped,
-/// given up or undone leaves the state of its load behind, which must not block the next file.
+/// given up or undone leaves the state of its load behind, which must not block the next file. An
+/// undone job that is still running (its lease is renewed) counts.
 const LOAD_WAITS: &str = "EXISTS (SELECT 1 FROM scheduled_jobs WHERE guild_id = $1
-    AND kind = 'backup_load' AND payload->>'layout' = 'true' AND NOT undone)";
+    AND kind = 'backup_load' AND payload->>'layout' = 'true' AND (NOT undone OR locked_until >= now()))";
 
 /// Stores the file of a load. False while another one waits or runs.
 async fn keep_file(
@@ -414,6 +415,11 @@ async fn keep_file(
     mode: &str,
     parts: &Value,
 ) -> sqlx::Result<bool> {
+    // Two at once: the second waits here and then sees the job of the first.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('layout_imports:' || $1::text, 0))")
+        .bind(guild)
+        .execute(&mut *db)
+        .await?;
     let done = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO layout_imports (guild_id, file, mode, parts, state) VALUES ($1, $2, $3, $4, 'queued')
          ON CONFLICT (guild_id) DO UPDATE SET file = $2, mode = $3, parts = $4, state = 'queued',
@@ -481,8 +487,11 @@ async fn last_load(db: &sqlx::PgPool, guild: i64) -> sqlx::Result<Value> {
     .fetch_optional(db)
     .await?;
     Ok(match row {
-        Some((state, _, false)) if state == "queued" || state == "running" => {
-            json!({"state": "failed", "report": {"error": "it stopped before it was done. Look at the server, then load the file again."}})
+        Some((state, _, false)) if state == "queued" => {
+            json!({"state": "failed", "report": {"error": "it did not start. The Server log may say why."}})
+        }
+        Some((state, _, false)) if state == "running" => {
+            json!({"state": "failed", "report": {"error": "Brim cannot tell if it was finished. Look at the server before you load the file again."}})
         }
         Some((state, report, _)) => json!({"state": state, "report": report}),
         None => json!({"state": null}),
@@ -538,6 +547,16 @@ mod tests {
         assert!(!keep_file(&mut db, guild, &file, "add", &parts)
             .await
             .unwrap());
+        // Undone while it runs: its load goes on until the lease ends.
+        for (lease, state) in [("1 minute", "queued"), ("-1 minute", "failed")] {
+            sqlx::query("UPDATE scheduled_jobs SET undone = true, locked_until = now() + $2::text::interval WHERE id = $1")
+                .bind(job)
+                .bind(lease)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(last_load(&pool, guild).await.unwrap()["state"], state);
+        }
         sqlx::query("DELETE FROM scheduled_jobs WHERE id = $1")
             .bind(job)
             .execute(&pool)

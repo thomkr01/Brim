@@ -7,6 +7,7 @@
 use anyhow::Result;
 use brim_core::layout_file::{self, LayoutFile};
 use serde_json::{json, Value};
+use sqlx::types::chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use twilight_model::id::{marker::GuildMarker, Id};
 
@@ -37,15 +38,16 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
         String,
         Value,
         Option<i64>,
+        DateTime<Utc>,
     );
     let row: Option<Row> = sqlx::query_as(
-        "SELECT file, mode, parts, backup_id FROM layout_imports
+        "SELECT file, mode, parts, backup_id, created_at FROM layout_imports
          WHERE guild_id = $1 AND state IN ('queued', 'running')",
     )
     .bind(g)
     .fetch_optional(&app.pool)
     .await?;
-    let Some((Some(sqlx::types::Json(file)), mode, parts, backup_id)) = row else {
+    let Some((Some(sqlx::types::Json(file)), mode, parts, backup_id, at)) = row else {
         return Ok("No layout file waits to be loaded".into());
     };
     if backup::locked_or_panic(app, gid).await? {
@@ -55,7 +57,9 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
         );
     }
     if let Err(e) = layout_file::check(&file) {
-        return end(app, g, "failed", json!({"error": e})).await.map(|_| e);
+        return end(app, (g, at), "failed", json!({"error": e}))
+            .await
+            .map(|_| e);
     }
     // The undo, once: a retry of the job keeps the first backup.
     let backup = match backup_id {
@@ -68,16 +72,17 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
                         .bind(&code)
                         .fetch_one(&app.pool)
                         .await?;
-                sqlx::query("UPDATE layout_imports SET backup_id = $2, state = 'running' WHERE guild_id = $1")
+                sqlx::query("UPDATE layout_imports SET backup_id = $2, state = 'running' WHERE guild_id = $1 AND created_at = $3")
                     .bind(g)
                     .bind(id)
+                    .bind(at)
                     .execute(&app.pool)
                     .await?;
                 id
             }
             Err(e) => {
                 let why = format!("No backup could be made first, so nothing was loaded: {e}");
-                return end(app, g, "failed", json!({"error": why}))
+                return end(app, (g, at), "failed", json!({"error": why}))
                     .await
                     .map(|_| why);
             }
@@ -91,15 +96,22 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
     let add_only = mode != "match";
     // Emojis first: the forum tags of the channels name them.
     let mut pre = backup::Summary::default();
-    let made = extras(app, gid, &file, &mut pre).await?;
+    let made = extras(app, gid, &file, at, &mut pre).await?;
     let mut image = file.image.clone();
     layout_file::emojis_mapped(&mut image, &made.emojis, &made.known);
     let image = &image;
     let keep = backup::keep_set(app, gid).await?;
     let (mut sum, map) = backup::load_layout(app, gid, image, &keep, add_only).await?;
+    // Asked again here: `everyone` would open what a lock that started late just closed.
+    if backup::halt(app, gid, false, &mut sum).await {
+        let undo = code.map_or(String::new(), |c| format!(" Undo: load backup #{c}."));
+        let why = format!("Brim stopped the load before the end: a lock, panic mode or a nuke revert started, or its database did not answer.{undo}");
+        ended(app, (g, at), "failed", json!({"error": why})).await;
+        return Ok(why);
+    }
     sum.add(pre);
-    emoji_roles(app, gid, &file, &made, &map, &mut sum).await;
     everyone(app, gid, image, &mut sum).await;
+    emoji_roles(app, gid, &file, &made, &map, &mut sum).await;
     pictures(app, gid, &file, &map, &mut sum).await;
     topics(app, image, &map, &mut sum).await;
     let settings = parts["settings"].as_bool().unwrap_or(false);
@@ -118,14 +130,22 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
             c.topic = Some(t);
         }
     }
-    // The load is done. From here an error does not fail the job: it would load everything again
-    // over what staff changed since.
-    let left = check(app, gid, &want, &keep, add_only).await;
-    let unchecked = left.is_err();
-    let left = left.unwrap_or_else(|e| {
-        tracing::warn!(?e, guild = g, "a loaded layout could not be compared");
-        vec![]
-    });
+    // With every step done, a failed compare does not fail the job: it would load everything again
+    // over what staff changed since. With a failed step the load may miss a part, so it runs again.
+    let (mut left, unchecked) = match check(app, gid, &want, &keep, add_only).await {
+        Ok(left) => (left, false),
+        Err(e) if sum.failed > 0 => return Err(e),
+        Err(e) => {
+            tracing::warn!(?e, guild = g, "a loaded layout could not be compared");
+            (vec![], true)
+        }
+    };
+    if made.no_room > 0 {
+        left.push(format!(
+            "+ {} emojis, stickers or sounds: no room at this boost level",
+            made.no_room
+        ));
+    }
     let report = json!({
         "backup": code,
         "changes": sum.total(),
@@ -137,20 +157,22 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
         "unchecked": unchecked,
         "left_out": file.left_out,
     });
-    if let Err(e) = end(app, g, "done", report).await {
-        tracing::warn!(?e, guild = g, "the report of a loaded layout was not saved");
-    }
+    ended(app, (g, at), "done", report).await;
+    // The log says "Layout Loaded" only for a text that starts with "Loaded".
+    let what = match sum.failed > 0 {
+        true => "Only a part was loaded of",
+        false => "Loaded",
+    };
     let mut text = format!(
-        "Loaded the layout file ({} changes",
+        "{what} the layout file ({} changes",
         sum.total() + made.added
     );
     if unchecked {
-        text.push_str(
-            "; Discord did not answer, so Brim could not compare the server with the file",
-        );
-    } else if left.is_empty() {
+        text.push_str("; Brim could not compare the server with the file");
+    } else if left.is_empty() && sum.failed == 0 {
+        // A compare does not see every part (role order, emojis), so a failed step rules it out.
         text.push_str("; the server matches the file");
-    } else {
+    } else if !left.is_empty() {
         text.push_str(&format!("; {} things still differ", left.len()));
     }
     text.push(')');
@@ -170,6 +192,8 @@ struct Made {
     /// The emojis the server had before the load.
     known: std::collections::HashSet<u64>,
     added: usize,
+    /// Emojis, stickers and sounds the server has no room for.
+    no_room: usize,
 }
 
 /// Adds the file's emojis, stickers and soundboard sounds that the server does not have under the
@@ -179,6 +203,7 @@ async fn extras(
     app: &App,
     gid: Id<GuildMarker>,
     file: &LayoutFile,
+    since: DateTime<Utc>,
     sum: &mut backup::Summary,
 ) -> Result<Made> {
     let guild = call(app, Method::Get, format!("guilds/{gid}"), None).await?;
@@ -207,9 +232,14 @@ async fn extras(
     };
     let have = layout_file::Have::of(&guild, &sounds);
     let p = layout_file::extras_plan(x, &have, guild["premium_tier"].as_u64().unwrap_or(0));
+    made.no_room = p.no_room;
     for &(i, here) in &p.same_emojis {
         if let Ok(old) = x.emojis[i].id.parse() {
             made.emojis.insert(old, here);
+        }
+        // Made by an earlier try of this load, which may have stopped before it set the roles.
+        if brim_core::msgvars::snowflake_secs(here) >= since.timestamp() {
+            made.new_emojis.push((i, here));
         }
     }
     for &i in &p.emojis {
@@ -328,13 +358,32 @@ async fn emoji_roles(
 }
 
 /// Writes the outcome and drops the file: it holds the whole layout and is not needed again.
-async fn end(app: &App, guild: i64, state: &str, report: Value) -> Result<()> {
+/// [`end`] once the server was changed: tried for some minutes, and an error never fails the job, which
+/// would load everything again.
+async fn ended(app: &App, load: (i64, DateTime<Utc>), state: &str, report: Value) {
+    for wait in [1, 5, 15, 30, 60, 60, 60, 60] {
+        let Err(e) = end(app, load, state, report.clone()).await else {
+            return;
+        };
+        tracing::warn!(
+            ?e,
+            guild = load.0,
+            "the report of a layout load was not saved"
+        );
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+    }
+}
+
+/// Ends the load that was stored at `load.1`, never a later one of the same server.
+async fn end(app: &App, load: (i64, DateTime<Utc>), state: &str, report: Value) -> Result<()> {
     sqlx::query(
-        "UPDATE layout_imports SET state = $2, report = $3, file = NULL WHERE guild_id = $1",
+        "UPDATE layout_imports SET state = $2, report = $3, file = NULL
+         WHERE guild_id = $1 AND created_at = $4",
     )
-    .bind(guild)
+    .bind(load.0)
     .bind(state)
     .bind(report)
+    .bind(load.1)
     .execute(&app.pool)
     .await?;
     Ok(())
@@ -731,13 +780,79 @@ mod tests {
         assert!(text.starts_with("Loaded"), "{text}");
         assert!(text.contains("could not compare"), "{text}");
         assert_eq!(report().await["unchecked"], true);
-        let state: String =
-            sqlx::query_scalar("SELECT state FROM layout_imports WHERE guild_id = $1")
+        let state = || async {
+            sqlx::query_scalar::<_, String>("SELECT state FROM layout_imports WHERE guild_id = $1")
                 .bind(to.get() as i64)
                 .fetch_one(&t.app.pool)
                 .await
-                .unwrap();
-        assert_eq!(state, "done");
+                .unwrap()
+        };
+        assert_eq!(state().await, "done");
+
+        // A step failed too, so a part can be missing: not done, the job runs it again.
+        let drop_rules = |m: &mut crate::test_support::Mock| {
+            let live = m.live.get_mut(&to.get()).unwrap();
+            live.channels.retain(|c| c["name"] != "rules");
+        };
+        load("match").await;
+        t.set(|m| {
+            drop_rules(m);
+            m.fail_at = Some(format!("POST /guilds/{to}/channels"));
+            m.fail_after = Some((format!("GET /guilds/{to}/channels"), all - 1));
+        });
+        assert!(run(&t.app, to, t.owner()).await.is_err());
+        assert_eq!(state().await, "running");
+        t.set(|m| (m.fail_at, m.fail_after) = (None, None));
+
+        // A nuke revert starts during the load: a part is missing, so it never shows as done.
+        t.app
+            .nuke_runs
+            .lock()
+            .unwrap()
+            .insert((to.get(), 77), (1, false));
+        let text = run(&t.app, to, t.owner()).await.unwrap();
+        t.app.nuke_runs.lock().unwrap().clear();
+        assert!(text.contains("stopped the load"), "{text}");
+        assert_eq!(state().await, "failed");
+
+        // A step failed and the server still differs: the log must not say "Layout Loaded".
+        load("match").await;
+        t.set(|m| {
+            drop_rules(m);
+            m.fail_at = Some(format!("POST /guilds/{to}/channels"));
+        });
+        let text = run(&t.app, to, t.owner()).await.unwrap();
+        t.set(|m| m.fail_at = None);
+        assert!(text.starts_with("Only a part"), "{text}");
+
+        // No role or channel to change, but a revert runs: @everyone and the rest stay untouched.
+        load("match").await;
+        run(&t.app, to, t.owner()).await.unwrap();
+        load("match").await;
+        // As if its undo backup was made just before the revert began.
+        sqlx::query("UPDATE layout_imports SET backup_id = (SELECT max(id) FROM backups WHERE guild_id = $1) WHERE guild_id = $1")
+            .bind(to.get() as i64)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        let writes = t.calls(&format!("PATCH /guilds/{to}"));
+        t.app
+            .nuke_runs
+            .lock()
+            .unwrap()
+            .insert((to.get(), 77), (1, false));
+        let text = run(&t.app, to, t.owner()).await.unwrap();
+        t.app.nuke_runs.lock().unwrap().clear();
+        assert!(text.contains("stopped the load"), "{text}");
+        assert_eq!(t.calls(&format!("PATCH /guilds/{to}")), writes);
+
+        // The end of an older load leaves the file of a later one alone.
+        load("match").await;
+        let old = DateTime::from_timestamp(1, 0).unwrap();
+        end(&t.app, (to.get() as i64, old), "done", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(state().await, "queued");
     }
 
     /// Emojis, stickers and sounds of the file are added once, a forum tag and a sound name the
@@ -812,14 +927,28 @@ mod tests {
             },
             ..Default::default()
         };
+        let bot = id(5);
+        let mut server = Live::new(to.get(), t.owner(), 0);
+        server.role(
+            bot,
+            json!({"name": "Here", "managed": true, "permissions": "8",
+                "tags": {"bot_id": "1"}, "position": 9}),
+        );
         t.set(|m| {
-            m.live.insert(to.get(), Live::new(to.get(), t.owner(), 0));
+            m.live.insert(to.get(), server);
+            m.members
+                .insert((to.get(), crate::test_support::ME), vec![bot]);
         });
         t.server_config(0, t.owner(), json!({})).await;
-        for _ in 0..2 {
+        for again in [false, true] {
+            // The second load stands for a retry after a stop between the emoji and its roles: its
+            // file is older than the emoji.
+            if again {
+                t.set(|m| m.live.get_mut(&to.get()).unwrap().emojis[0]["roles"] = json!([]));
+            }
             sqlx::query(
-                "INSERT INTO layout_imports (guild_id, file, mode, parts, state)
-                 VALUES ($1, $2, 'add', '{}', 'queued')
+                "INSERT INTO layout_imports (guild_id, file, mode, parts, state, created_at)
+                 VALUES ($1, $2, 'add', '{}', 'queued', '2010-01-01')
                  ON CONFLICT (guild_id) DO UPDATE SET file = $2, state = 'queued', backup_id = NULL",
             )
             .bind(to.get() as i64)
