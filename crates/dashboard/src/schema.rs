@@ -2134,7 +2134,7 @@ fn build() -> Vec<Value> {
                 ),
                 ti(
                     dv(fg("Automatic lock", "pause_invites", "bool"), true),
-                    "Pause invites and DMs",
+                    "Pause invites and DMs in a kick lock",
                 ),
                 ti(
                     fg("Automatic lock", "voice", "bool"),
