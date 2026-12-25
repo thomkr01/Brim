@@ -539,8 +539,8 @@ fn RuleEditor(
             <crate::common::Grow when=move || matches!(trigger().as_str(), "keyword" | "preset")>{fld("allow", "list", "Add Keyword")}</crate::common::Grow>
             {fld("exempt_roles", "roles", "Allowed roles")}
             // Discord takes categories in the same exempt list as channels.
-            {fld("exempt_channels", "categories", "Allowed categories")}
-            {fld("exempt_channels", "channels", "Allowed channels")}
+            {[("categories", "Allowed categories"), ("channels", "Allowed channels")].map(|(kind, title)| view! {
+                <Field f=json!({"path": "exempt_channels", "kind": kind, "title": title, "shared": true}) val dc /> })}
             <div class="row"><button disabled=move || busy.get() on:click=move |_| save()>{if creating { "Create" } else { "Save" }}</button><button class="ghost" on:click=move |_| editor.close(move || rule.set(None))>"Cancel"</button><Toast msg /></div>
         </div>
     }

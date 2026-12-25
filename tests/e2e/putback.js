@@ -119,8 +119,6 @@ const sweep = async (editor) => {
     await check(`${n} one more`, async () => ((await pick(el.querySelector('.lp'), () => true)) ? undefined : false), async () => { chips().at(-1).querySelector('button').click(); });
     for (let i = 0; i < count; i++) {
       const label = chips()[i].textContent.trim();
-      // A channel in the list of categories shows as its id: its own list has it.
-      if (/^\d+$/.test(label)) continue;
       await check(`${n} entry ${i + 1} off and on`, async () => chips()[i].querySelector('button').click(), async () => { await draw(); await pick(now().querySelector('.lp'), (li) => li.textContent.trim() === label); });
     }
   });
@@ -227,6 +225,39 @@ const editors = async (page, failed, dc) => {
   }
 };
 
+// The allowed channels and the allowed categories of a Discord AutoMod rule are one list in Discord: each
+// shows by name in its own list only, and a change in one list saves the other too.
+const exempt = async (page, failed, dc) => {
+  const channels = [...dc.channels, { id: '300000000000000099', name: 'Lounge', kind: 'voice' }];
+  const rule = { id: '900000000000000001', name: 'e2e putback', enabled: true, trigger: 'spam', block_message: true, bot_actions: [], exempt_roles: [], exempt_channels: channels.map((c) => c.id) };
+  await page.route(`**/api/guilds/${G}/discord`, (r) => r.fulfill({ json: { ...dc, channels } }));
+  await page.route('**/discord-rules', (r) => r.fulfill({ json: [rule] }));
+  await page.goto(`${base}/#/${G}/discord_automod`);
+  await settle(page);
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  await settle(page);
+  const list = (label) => page.locator('main .row', { has: page.locator('.pick') }).filter({ hasText: label }).last();
+  const chips = (label) => list(label).locator('.pick > .chip').allTextContents().then((l) => l.map((t) => t.trim()).sort().join());
+  const kind = (id) => channels.find((c) => c.id === id);
+  const names = (cat) => rule.exempt_channels.map(kind).filter((c) => (c.kind === 'category') === cat).map((c) => (['category', 'voice'].includes(c.kind) ? '' : '#') + c.name).sort().join();
+  for (const [label, cat] of [['Allowed categories', true], ['Allowed channels', false]]) {
+    const got = await chips(label);
+    if (got !== names(cat)) failed.push(`putback: Discord AutoMod: ${label} shows "${got}", not "${names(cat)}"`);
+    let sent;
+    await page.route('**/discord-rules/*', (r) => { sent = r.request().postDataJSON(); return r.fulfill({ json: {} }); });
+    await list(label).locator('.pick > .chip').first().getByRole('button').click();
+    await page.locator('main .card:has(select)').getByRole('button', { name: 'Save', exact: true }).click();
+    await settle(page);
+    await page.unroute('**/discord-rules/*');
+    const gone = rule.exempt_channels.filter((id) => !sent?.exempt_channels.includes(id));
+    if (!sent || gone.length !== 1 || (kind(gone[0]).kind === 'category') !== cat) failed.push(`putback: Discord AutoMod: one entry taken off ${label} drops ${sent ? JSON.stringify(gone) : 'nothing, no save was sent'}`);
+    await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    await settle(page);
+  }
+  await page.unroute('**/discord-rules');
+  await page.unroute(`**/api/guilds/${G}/discord`);
+};
+
 // The editors that are not a settings page: each field changed and set back, as on those pages.
 // Lists with two entries, so that one off and on again changes the order.
 const drafts = async (page, failed, dc) => {
@@ -287,6 +318,7 @@ const drafts = async (page, failed, dc) => {
       await page.unroute('**/discord-rules');
       await page.reload();
     }
+    await exempt(page, failed, dc);
   } finally {
     clean();
   }

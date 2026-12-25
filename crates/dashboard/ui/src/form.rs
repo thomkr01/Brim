@@ -367,6 +367,11 @@ pub fn one_member(id: RwSignal<String>) -> impl IntoView {
     set=Callback::new(move |v: Value| id.set(strs(&v).pop().unwrap_or_default())) /></div> }
 }
 
+/// True when `id` is a category of this server. An id that is gone counts as a channel.
+fn is_category(dc: &Value, id: &str) -> bool {
+    items(dc, "categories").iter().any(|(i, _)| i == id)
+}
+
 /// (id, label) pairs from `/discord` for `key`: "channels" (no categories), "categories" or "roles".
 pub(crate) fn items(dc: &Value, key: &str) -> Vec<(String, String)> {
     let (list, pre) = match key {
@@ -1074,10 +1079,13 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         "channels" | "categories" | "roles" => {
             // Chips of the picked ones and the shared picker (without them) to add another.
             let key = StoredValue::new(kind.clone());
+            // `shared`: the channels and the categories are in one stored list. Each picker shows only its own,
+            // and a change writes the whole list.
+            let shared = f["shared"] == true;
             let label = if kind == "roles" { "add a role" } else if kind == "categories" { "add a category" } else { "add a channel" };
             view! { <div class="pick">
-                {move || strs(&get()).into_iter().map(|id| {
-                    let label = items(&dc.get(), &key.get_value()).into_iter().find(|(i, _)| *i == id).map_or_else(|| id.clone(), |(_, l)| l);
+                {move || strs(&get()).into_iter().filter(|id| !shared || dc.with(|d| is_category(d, id)) == (key.get_value() == "categories")).map(|id| {
+                    let label = items(&dc.get(), &key.get_value()).into_iter().find(|(i, _)| *i == id).map_or_else(|| name_of(&dc.get(), "voices", &id), |(_, l)| l);
                     view! { <span class="chip">{label}" "<crate::common::CloseButton label="remove" on:click=move |_| { let mut cur = strs(&get()); cur.retain(|x| *x != id); set(json!(cur)) } /></span> }
                 }).collect_view()}
                 <ListPick items=Signal::derive(move || { let on = strs(&get()); items(&dc.get(), &key.get_value()).into_iter().filter(|(i, _)| !on.contains(i)).collect() })
