@@ -214,15 +214,17 @@ async fn a_big_job_in_one_server_does_not_delay_another_servers_panic_start() {
 }
 
 /// Eight servers each have a member scan (the slow kind of heavy job) and a pile of waiting form
-/// answers that are older than the scans, 300 in all. Brim takes the scans first, and runs
-/// different servers' scans at the same time, so all eight end after a fraction of the time one
-/// after the other would take (6.4 s here). Prints when the first scan began and when all ended.
+/// answers that are older than the scans, 300 in all. Discord keeps every scan waiting at its first
+/// page until four servers are there at once, and no form answer was taken before them. Then all
+/// eight scans end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn many_servers_heavy_jobs_run_together_and_before_waiting_form_answers() {
     let _turn = WORKERS.lock().await;
     let Some(t) = T::new(984).await else { return };
     const SERVERS: u64 = 8;
     const PAGES: u64 = 8;
+    /// Servers whose heavy jobs run at the same time.
+    const TOGETHER: usize = 4;
     for i in 0..SERVERS {
         t.server_config(
             i,
@@ -232,7 +234,7 @@ async fn many_servers_heavy_jobs_run_together_and_before_waiting_form_answers() 
         .await;
     }
     t.set(|m| {
-        m.delay_ms = RTT_MS;
+        m.hang = Some("/members".into());
         for i in 0..SERVERS {
             for u in 0..PAGES * 2 {
                 m.members.insert((t.g(i).get(), t.base + 100 + u), vec![]);
@@ -258,20 +260,34 @@ async fn many_servers_heavy_jobs_run_together_and_before_waiting_form_answers() 
         .unwrap();
     }
     let worker = tokio::spawn(crate::scheduler::run_restore(t.app.clone()));
-    let pages = |i: u64| t.calls(&format!("GET /guilds/{}/members", t.g(i)));
-    let first = wait(|| (0..SERVERS).any(|i| pages(i) > 0)).await;
-    let all = wait(|| (0..SERVERS).all(|i| pages(i) as u64 >= PAGES)).await + first;
+    let at_once = || {
+        let m = t.mock.lock().unwrap();
+        let here = |i: &u64| format!("/guilds/{}/members", t.g(*i));
+        let waits = |i: &u64| m.hung.iter().any(|p| p.starts_with(&here(i)));
+        (0..SERVERS).filter(waits).count()
+    };
+    wait(|| at_once() >= TOGETHER).await;
+    let together = at_once();
+    let answers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM scheduled_jobs
+         WHERE kind = 'form_response' AND guild_id BETWEEN $1 AND $1 + 9",
+    )
+    .bind(t.g(0).get() as i64)
+    .fetch_one(&t.app.pool)
+    .await
+    .unwrap();
+    t.set(|m| m.hang = None);
+    let pages = |i: u64| t.calls(&format!("GET /guilds/{}/members", t.g(i))) as u64;
+    let all = || (0..SERVERS).all(|i| pages(i) >= PAGES);
+    wait(all).await;
+    let ended = all();
     worker.abort();
-    eprintln!(
-        "heavy: first scan began after {first:?}, all {SERVERS} scans ({PAGES} pages at {RTT_MS} ms) \
-         ended after {all:?}, with 300 older form answers waiting"
-    );
     t.cleanup().await;
-    assert!(
-        all < Duration::from_millis(SERVERS * PAGES * RTT_MS * 2 / 3),
-        "the scans took {all:?}, one after the other they would take {} ms",
-        SERVERS * PAGES * RTT_MS
-    );
+    assert_eq!(together, TOGETHER, "servers whose scans run at once");
+    // Also when fewer run at once: a scan that Discord keeps too long ends, its server goes on with
+    // its form answers, and only then the next scan begins.
+    assert_eq!(answers, 300, "a form answer went before a scan");
+    assert!(ended, "a scan did not end");
 }
 
 /// Server A has a long member scan (6 s here, 15 minutes for a big backup load) and a second job

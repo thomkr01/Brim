@@ -992,7 +992,7 @@ mod tests {
         // The tracker's invite list is held back, so its batch cannot end: a raid join that
         // waited for it would hang. The limit is far above any machine's speed, and below
         // the time the tracker waits for the list.
-        t.set(|m| m.hang_invites = true);
+        t.set(|m| m.hang = Some("/invites".into()));
         // The gateway loop hands both joins over before their tasks run.
         let joins = [member_add(&t, 812, at), member_add(&t, 813, at)];
         for m in &joins {
@@ -1008,7 +1008,7 @@ mod tests {
             .unwrap();
         }
         assert!(t.banned(0, 813).is_some(), "the raid join was not punished");
-        t.set(|m| m.hang_invites = false);
+        t.set(|m| m.hang = None);
         let r = row(&t, 813, |_, _| true).await;
         assert_eq!(r.0, "group", "812 and 813 share one batch and a +2");
         t.cleanup().await;
