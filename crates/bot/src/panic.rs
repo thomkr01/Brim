@@ -344,28 +344,63 @@ async fn end_payload(app: &App, gid: Id<GuildMarker>, payload: Value) -> Result<
     Ok(())
 }
 
-/// Lets members go on in `categories` during the server lock that panic makes next. Gives what was
-/// changed, and an error when the `panic_end` job did not take one. `late`: after the start, where
-/// an end of panic that runs now must not miss one.
+/// What [`open_categories`] did.
+#[derive(Default)]
+struct Opened {
+    /// What was changed, as saved in the `panic_end` job.
+    made: Vec<Value>,
+    /// The categories that Discord did not answer about: [`OPEN_JOB`] opens them.
+    closed: Vec<Id<ChannelMarker>>,
+    /// The last error of those.
+    unanswered: Option<anyhow::Error>,
+}
+
+impl Opened {
+    /// `categories` stay closed for now, when a later try can get past `e`.
+    fn failed(&mut self, categories: &[Id<ChannelMarker>], e: anyhow::Error) {
+        if crate::http_err::outage(&e) || crate::http_err::held(&e).is_some() {
+            self.closed.extend(categories);
+            self.unanswered = Some(e);
+        }
+    }
+}
+
+/// When [`open_categories`] runs.
+#[derive(Clone, Copy, PartialEq)]
+enum When {
+    /// In the start, before the lock.
+    Start,
+    /// Before a lock that comes after the start. An end of panic that runs now must not miss one.
+    Late,
+    /// As `Late`, while panic's server lock is on.
+    Locked,
+}
+
+/// Lets members go on in `categories` during the server lock that panic makes next, or has on. Gives
+/// what it did, and an error when the `panic_end` job did not take a change.
 async fn open_categories(
     app: &App,
     gid: Id<GuildMarker>,
     categories: &[Id<ChannelMarker>],
-    late: bool,
-) -> (Vec<Value>, Result<()>) {
-    let mut made = vec![];
+    when: When,
+) -> (Opened, Result<()>) {
+    let mut out = Opened::default();
     if categories.is_empty() {
-        return (made, Ok(()));
+        return (out, Ok(()));
     }
-    let taken = lock_targets(app, gid).await.unwrap_or_else(|e| {
-        tracing::warn!(
-            ?e,
-            "panic: reading roles for the category exemptions failed"
-        );
-        vec![]
-    });
+    let taken = match lock_targets(app, gid, when == When::Locked).await {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!(
+                ?e,
+                "panic: reading roles for the category exemptions failed"
+            );
+            out.failed(categories, e);
+            return (out, Ok(()));
+        }
+    };
     if taken.is_empty() {
-        return (made, Ok(()));
+        return (out, Ok(()));
     }
     let quarantine_role = match app.cfg(gid.get()).await {
         Ok(c) => c.antinuke.quarantine_role.map(|r| r.get()),
@@ -376,24 +411,31 @@ async fn open_categories(
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!(?e, channel = c.get(), "panic: reading a category failed");
+                out.failed(&[c], e);
                 continue;
             }
         };
+        let mut refused = None;
         for one in todo {
             // Saved before the change, so a crash or a lost answer still leaves a job that puts
             // the overwrite back; putting back one that never changed does no harm.
-            made.push(one.saved.clone());
+            out.made.push(one.saved.clone());
+            let late = when != When::Start;
             let saved = save_exemption(app, gid, &one.saved, late).await;
             if let Err(e) = &saved {
                 tracing::warn!(?e, "panic: saving a category exemption failed");
-                return (made, saved);
+                return (out, saved);
             }
             if let Err(e) = put_role(app, gid, one.category, one.role, one.allow, one.deny).await {
                 tracing::warn!(?e, channel = c.get(), "panic: exempting category failed");
+                refused = Some(e);
             }
         }
+        if let Some(e) = refused {
+            out.failed(&[c], e);
+        }
     }
-    (made, Ok(()))
+    (out, Ok(()))
 }
 
 /// Adds one exemption to the `panic_end` job. An overwrite that is in it already keeps its first
@@ -458,17 +500,25 @@ pub async fn start(app: &App, gid: Id<GuildMarker>, cfg: &PanicCfg, by: Option<u
             return Err(e.into());
         }
     }
+    // Only a lock panic makes takes anything a category needs back.
+    let categories = match cfg.lock_on_trigger {
+        true => cfg.whitelisted_categories.as_slice(),
+        false => &[],
+    };
     let ends = crate::app::now_secs() + cfg.duration_secs as i64;
     // The dashboard reads the mod command lock from this job, so it exists before the category calls.
     // No unlock until the end: nothing is locked before the full payload is saved.
     // `steps` and `done` say how far the start came, so a restart goes on from there (B4).
     // `lock_server` keeps the plan the steps count in, for a resume with changed settings.
     let payload = |exempted: &[Value], unlock: bool| json!({"lock_mod_commands": cfg.lock_mod_commands, "lock_server": cfg.lock_on_trigger, "unlock": unlock, "exempt": exempted, "locked": false, "locked_server": false, "steps": 0, "done": false, "started_by": by});
+    // All of them wait until the start has opened them: a restart in between forgets none.
+    let mut first = payload(&[], false);
+    first[CLOSED] = json!(categories);
     if let Err(e) = jobs::replace(
         &app.pool,
         gid.get() as i64,
         "panic_end",
-        payload(&[], false),
+        first,
         ends.max(crate::app::now_secs() + START_MARGIN_SECS),
     )
     .await
@@ -476,14 +526,12 @@ pub async fn start(app: &App, gid: Id<GuildMarker>, cfg: &PanicCfg, by: Option<u
         app.panic_runs.lock().unwrap().remove(&gid.get());
         return Err(e);
     }
-    // Only a lock panic makes takes anything a category needs back.
-    let categories = match cfg.lock_on_trigger {
-        true => cfg.whitelisted_categories.as_slice(),
-        false => &[],
-    };
-    let (exempted, mut saved) = open_categories(app, gid, categories, false).await;
+    let (opened, mut saved) = open_categories(app, gid, categories, When::Start).await;
+    let exempted = opened.made;
     if saved.is_ok() {
-        saved = end_payload(app, gid, payload(&exempted, cfg.unlock_when_ending)).await;
+        let mut full = payload(&exempted, cfg.unlock_when_ending);
+        full[CLOSED] = json!(opened.closed);
+        saved = end_payload(app, gid, full).await;
     }
     if let Err(e) = saved {
         // Without its end job panic mode would never end: mod commands stay locked and the
@@ -612,6 +660,7 @@ async fn run_steps(
             lock_later(app, gid).await;
         }
     }
+    open_later(app, gid).await;
     own_step(app, gid, json!({"done": true})).await;
     // Staff can end panic from the dashboard while this ran: its end then read flags this
     // call had not set yet, or never saw these locks. Whatever the end missed is lifted here.
@@ -873,9 +922,18 @@ pub(crate) const SERVER_LOCK: &str = "locked_server";
 
 /// The members' roles with the bits panic's server lock would take from them now, and whether the
 /// role is managed. Never a bit the role lock takes too (Mention @everyone): a category allow would
-/// beat that lock.
-async fn lock_targets(app: &App, gid: Id<GuildMarker>) -> Result<Vec<(u64, u64, bool)>> {
-    let all = lockdown::would_take(app, gid, &LockKind::Server).await?;
+/// beat that lock. `locked`: that lock is on, so what it took counts.
+async fn lock_targets(
+    app: &App,
+    gid: Id<GuildMarker>,
+    locked: bool,
+) -> Result<Vec<(u64, u64, bool)>> {
+    let mut on = vec![];
+    if locked {
+        on = brim_automod::store::locks(&app.pool, gid.get()).await?;
+        on.retain(|s| s.kind == Some(LockKind::Server) && !s.is_left());
+    }
+    let all = lockdown::would_take(app, gid, &LockKind::Server, &on).await?;
     let all = all
         .into_iter()
         .map(|(r, bits, m)| (r, bits & !DANGEROUS, m));
@@ -963,7 +1021,9 @@ async fn take_waited(
         SERVER_LOCK => {
             let cfg = app.cfg(gid.get()).await?;
             let all = &cfg.panic.whitelisted_categories;
-            open_categories(app, gid, all, true).await.0
+            let opened = open_categories(app, gid, all, When::Late).await.0;
+            own_step(app, gid, json!({ CLOSED: opened.closed })).await;
+            opened.made
         }
         _ => vec![],
     };
@@ -984,6 +1044,9 @@ async fn take_waited(
             key,
             "panic: a lock was cut off, its own job finishes it"
         );
+    }
+    if key == SERVER_LOCK {
+        open_later(app, gid).await;
     }
     let made = created(app, gid, &kind).await;
     let ended = ended().await;
@@ -1047,6 +1110,69 @@ pub(crate) async fn lock_again(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         say_lock(app, gid).await;
     }
     Ok(())
+}
+
+/// `panic_end` payload key: the whitelisted categories that panic's server lock still closes,
+/// because Discord did not answer when Brim opened them.
+const CLOSED: &str = "closed";
+
+/// The job that opens the [`CLOSED`] categories. It ends when panic mode ends or staff lift the lock.
+pub(crate) const OPEN_JOB: &str = "panic_open";
+
+/// The `panic_end` payload while panic runs with its own server lock on, and the end has not begun.
+async fn locked_now(app: &App, gid: Id<GuildMarker>) -> Result<Option<Value>> {
+    if !app.panic_runs.lock().unwrap().contains_key(&gid.get()) {
+        return Ok(None);
+    }
+    let p: Option<Value> = sqlx::query_scalar(
+        "SELECT payload FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'panic_end'
+           AND (locked_until IS NULL OR locked_until < now())",
+    )
+    .bind(gid.get() as i64)
+    .fetch_optional(&app.pool)
+    .await?;
+    Ok(p.filter(|p| p[SERVER_LOCK] == true))
+}
+
+/// The categories in `p` that wait for [`OPEN_JOB`].
+fn closed_in(p: &Value) -> Vec<Id<ChannelMarker>> {
+    serde_json::from_value(p[CLOSED].clone()).unwrap_or_default()
+}
+
+/// Queues [`OPEN_JOB`] when a category waits for it. Only logged on failure.
+async fn open_later(app: &App, gid: Id<GuildMarker>) {
+    let queued = async {
+        let p = locked_now(app, gid).await?;
+        if p.is_none_or(|p| closed_in(&p).is_empty()) {
+            return Ok(());
+        }
+        let at = crate::app::now_secs() + 10;
+        jobs::enqueue_once(&app.pool, gid.get() as i64, OPEN_JOB, at).await
+    };
+    if let Err(e) = queued.await {
+        tracing::warn!(?e, "panic: queueing the next try of a category failed");
+    }
+}
+
+/// Runs [`OPEN_JOB`].
+pub(crate) async fn open_again(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    let Some(p) = locked_now(app, gid).await? else {
+        return Ok(());
+    };
+    // Staff may have taken one off the whitelist meanwhile.
+    let cfg = app.cfg(gid.get()).await?;
+    let mut closed = closed_in(&p);
+    closed.retain(|c| cfg.panic.whitelisted_categories.contains(c));
+    let (opened, saved) = open_categories(app, gid, &closed, When::Locked).await;
+    if locked_now(app, gid).await?.is_none() {
+        // The end read the job before these were in it, or staff lifted the lock.
+        drop_exemptions(app, gid, &opened.made).await;
+        return Ok(());
+    }
+    // Not saved: the next try begins again with all of them.
+    saved?;
+    own_step(app, gid, json!({ CLOSED: opened.closed })).await;
+    opened.unanswered.map_or(Ok(()), Err)
 }
 
 /// Whether an active lock already holds `kind`'s part (so panic's own lock of it was refused).

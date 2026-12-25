@@ -204,6 +204,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         "panic_end" => panic::end(app, gid, &job.payload).await?,
         crate::automod::LOCK_JOB => crate::automod::auto_lock_job(app, gid, job).await?,
         panic::LOCK_JOB => Box::pin(panic::lock_again(app, gid)).await?,
+        panic::OPEN_JOB => Box::pin(panic::open_again(app, gid)).await?,
         panic::RESUME_JOB => Box::pin(panic::resume(app, gid)).await?,
         "panic_start" => {
             if !app.panic_runs.lock().unwrap().contains_key(&gid.get()) {
@@ -709,7 +710,7 @@ const OVERRAN_WAIT: i32 = 300;
 fn lifts(job: &jobs::Job) -> bool {
     matches!(
         job.kind.as_str(),
-        "unban" | "unlock" | "panic_end" | "panic_lock"
+        "unban" | "unlock" | "panic_end" | "panic_lock" | panic::OPEN_JOB
     ) || (job.kind == "lock" && !job.payload["finish"].is_null())
 }
 

@@ -1462,6 +1462,99 @@ async fn a_late_panic_lock_leaves_its_categories_open() {
     t.cleanup().await;
 }
 
+/// Discord does not answer about a whitelisted category while the lock works: the category opens as
+/// soon as it answers, as the start would have opened it, also when Brim restarts in the start. Not
+/// after staff unlocked or panic ended.
+#[tokio::test]
+async fn a_category_that_panic_could_not_open_opens_later() {
+    let Some(t) = T::new(17).await else { return };
+    const SEND: u64 = 1 << 11;
+    const VIEW: u64 = 1 << 10;
+    const CAT: u64 = 55;
+    const OPEN: u64 = 56;
+    let (g, gid) = (t.g(0).get(), t.g(0));
+    let panic = json!({"lock_on_trigger": true, "duration_secs": 600, "unlock_when_ending": true,
+                       "whitelisted_categories": [CAT.to_string(), OPEN.to_string()]});
+    t.server_config(0, t.owner(), json!({ "panic": panic }))
+        .await;
+    t.set(|m| {
+        m.members.insert((g, crate::test_support::ME), vec![7]);
+        m.roles
+            .insert(g, vec![(g, false, SEND | VIEW, 0), (7, false, 8, 5)]);
+        for c in [CAT, OPEN] {
+            m.channel_guild.insert(c, g);
+            m.overwrites.insert(c, vec![]);
+        }
+    });
+    let cfg = t.app.cfg(g).await.unwrap().panic.clone();
+    let puts = |c: u64| t.calls(&format!("PUT /channels/{c}/permissions/{g}"));
+    let jobs = async || pending(&t, 0, crate::panic::OPEN_JOB).await.len();
+    let read = format!("GET /channels/{CAT}");
+    let write = format!("PUT /channels/{CAT}/");
+    for (fails, how) in [
+        (&read, "opens"),
+        (&write, "opens"),
+        (&read, "unlock"),
+        (&read, "end"),
+        (&read, "restart"),
+    ] {
+        t.set(|m| {
+            m.log.clear();
+            m.fail_at = Some(fails.clone());
+        });
+        let opens = matches!(how, "opens" | "restart");
+        let start = crate::panic::start(&t.app, gid, &cfg, None);
+        if how == "restart" {
+            t.set(|m| m.slow = vec![(format!("/channels/{CAT}"), 60_000)]);
+            let cut = tokio::time::timeout(std::time::Duration::from_secs(1), start).await;
+            assert!(cut.is_err());
+            t.set(|m| m.slow.clear());
+            crate::panic::resume(&t.app, gid).await.unwrap();
+        } else {
+            start.await.unwrap();
+        }
+        let end = async || pending(&t, 0, "panic_end").await[0].0.clone();
+        assert_eq!(end().await["locked_server"], true, "{how}");
+        assert_eq!(jobs().await, 1, "{fails}: nobody opens the category");
+        crate::panic::open_again(&t.app, gid).await.unwrap_err();
+        t.set(|m| {
+            m.fail_at = None;
+            m.log.clear();
+        });
+        match how {
+            "unlock" => {
+                let all = crate::lockdown::unlock_by_staff(&t.app, gid, None).await;
+                all.unwrap();
+            }
+            "end" => crate::panic::end(&t.app, gid, &end().await).await.unwrap(),
+            _ => {}
+        }
+        crate::panic::open_again(&t.app, gid).await.unwrap();
+        crate::panic::open_again(&t.app, gid).await.unwrap();
+        assert_eq!((puts(CAT), puts(OPEN)), (usize::from(opens), 0), "{how}");
+        if opens {
+            let now = end().await;
+            let exempt = now["exempt"].as_array().unwrap();
+            assert_eq!(exempt.len(), 2, "{now}");
+            assert!(exempt.iter().all(|e| e["had"] == false), "{now}");
+            crate::panic::end(&t.app, gid, &now).await.unwrap();
+            assert!(t.calls(&format!("DELETE /channels/{CAT}/permissions/{g}")) > 0);
+        }
+        t.exec("DELETE FROM scheduled_jobs WHERE guild_id BETWEEN $1 AND $1 + 9")
+            .await;
+        t.exec("DELETE FROM lock_snapshots WHERE guild_id BETWEEN $1 AND $1 + 9")
+            .await;
+        t.app.panic_runs.lock().unwrap().remove(&g);
+        t.set(|m| {
+            m.roles
+                .insert(g, vec![(g, false, SEND | VIEW, 0), (7, false, 8, 5)]);
+            m.overwrites.insert(CAT, vec![]);
+            m.overwrites.insert(OPEN, vec![]);
+        });
+    }
+    t.cleanup().await;
+}
+
 /// A lock of the channels makes the quarantine channel read only for the quarantine role, which
 /// the main roles' lock does not reach, and the unlock puts its overwrite back.
 #[tokio::test]

@@ -664,17 +664,20 @@ async fn plan_now(
     Ok((plan, live))
 }
 
-/// (role, permission bits, managed by Discord): what a lock of `kind` would take from the roles now.
+/// (role, permission bits, managed by Discord): what a lock of `kind` would take from the roles as
+/// they are without the locks `on`.
 pub(crate) async fn would_take(
     app: &App,
     gid: Id<GuildMarker>,
     kind: &LockKind,
+    on: &[Snapshot],
 ) -> Result<Vec<(u64, u64, bool)>> {
     let seen = seen(app, gid).await?;
     let voice = seen.cfg.lockdown_prefs.voice;
-    let s = plan(kind, gid.get(), seen.who(), &seen.roles, voice).snapshot;
+    let roles = seen.without(on.iter());
+    let s = plan(kind, gid.get(), seen.who(), &roles, voice).snapshot;
     let takes = |r: &RoleInfo| (r.id, r.perms & !s.locked_role(r.id, r.perms), r.managed);
-    let taken = seen.roles.iter().map(takes);
+    let taken = roles.iter().map(takes);
     Ok(taken.filter(|t| t.1 != 0).collect())
 }
 

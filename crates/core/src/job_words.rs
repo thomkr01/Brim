@@ -183,6 +183,11 @@ pub const WORDS: &[Words] = &[
         "locking the server in panic mode",
         Do("Lock the server on the dashboard's Lockdown page while panic mode is on."),
     ),
+    whole(
+        "panic_open",
+        "opening a whitelisted category in panic mode",
+        Do("Let the members write in the category in Discord while panic mode is on."),
+    ),
     one(
         "panic_end",
         "the end of panic mode",
@@ -535,6 +540,7 @@ pub const KEPT_ON_RETURN: &[&str] = &[
     "unban",
     "unlock",
     "panic_end",
+    "panic_open",
     "staff_lift",
     "appeal_accept",
     "raider_lift",
@@ -705,7 +711,7 @@ pub async fn unlocked(
         "DELETE FROM jobs_given_up WHERE guild_id = $1 AND (
            (kind = 'unlock' AND ($3 OR payload->'lock' = ANY($2)))
            OR (kind = 'lock' AND payload ? 'finish' AND ($3 OR payload->'finish' = ANY($2)))
-           OR (kind IN ('panic_end', 'panic_lock', 'auto_lock', 'raid_lock') AND $3))",
+           OR (kind IN ('panic_end', 'panic_lock', 'panic_open', 'auto_lock', 'raid_lock') AND $3))",
     )
     .bind(guild)
     .bind(open)
@@ -718,7 +724,7 @@ pub async fn unlocked(
 /// Panic mode has ended: an end or a lock of it that Brim gave up on is done.
 pub async fn panic_ended(db: &PgPool, guild: i64) -> sqlx::Result<()> {
     sqlx::query(
-        "DELETE FROM jobs_given_up WHERE guild_id = $1 AND kind IN ('panic_end', 'panic_lock')",
+        "DELETE FROM jobs_given_up WHERE guild_id = $1 AND kind IN ('panic_end', 'panic_lock', 'panic_open')",
     )
     .bind(guild)
     .execute(db)

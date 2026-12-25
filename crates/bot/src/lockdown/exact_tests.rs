@@ -213,7 +213,7 @@ async fn a_lock_says_what_it_had_to_leave() {
     let gid = server(&t, VIEW | MANAGE | (1 << 28)).await;
     let before = state(&t, gid);
     let said = || t.calls("POST /channels/88/messages");
-    let take = would_take(&t.app, gid, &LockKind::Server)
+    let take = would_take(&t.app, gid, &LockKind::Server, &[])
         .await
         .unwrap();
     assert_eq!(take, [], "a panic category gets no more");
