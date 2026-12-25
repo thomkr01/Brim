@@ -744,12 +744,12 @@ fn History(guild: String) -> impl IntoView {
         <h3>"AI reads (MCP)"</h3>
         <p class="muted">"Each time an AI client read this server's data through Brim's MCP server. Newest 100, kept 90 days."</p>
         {move || reads.get().is_empty().then(|| view! { <p class="muted">"No AI reads of this server."</p> })}
-        <For each=move || reads.get() key=|r| r.to_string() let:r>
-            <div class="card row">
+        <div class="stack caselist"><For each=move || reads.get() key=|r| r.to_string() let:r>
+            <div class="card bl">
                 <b>{r["tool"].as_str().unwrap_or("").to_string()}</b>
-                <span class="muted">{format!("by {} at {}", r["via"].as_str().unwrap_or("?"), datareq::when(&r["at"]))}</span>
+                <div class="muted small">{format!("by {} at {}", r["via"].as_str().unwrap_or("?"), datareq::when(&r["at"]))}</div>
             </div>
-        </For>
+        </For></div>
     }
 }
 

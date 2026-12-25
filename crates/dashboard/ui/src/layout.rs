@@ -226,16 +226,19 @@ pub fn LayoutVersions(guild: String) -> impl IntoView {
         let can = data.with(|d| d["can_roll_back"] == true);
         let note = s(&r["note"]);
         view! {
-            <div class="card row">
-                <b>{format!("Layout v{v}")}</b>
-                <span class="muted">{source(&r)}", by "{crate::records::who(names, s(&r["by"]))}" at "{s(&r["at"])}</span>
-                {(!note.is_empty()).then(|| view! { <span class="muted">{note}</span> })}
+            <div class="card bl"><div class="row">
+                <div class="grow"><b>{format!("Layout v{v}")}</b>
+                <div class="muted small">"by "{crate::records::who(names, s(&r["by"]))}<span class="nowrap">" at "{crate::datareq::when(&r["at"])}</span></div>
+                <div class="muted small">{source(&r)}</div>
+                {(!note.is_empty()).then(|| view! { <div class="muted small">{note}</div> })}</div>
+                <div class="row">
                 {if current {
                     view! { <span class="chip green">"Current"</span> }.into_any()
                 } else {
                     view! { <button class="ghost" disabled=move || !can || busy.get() title=(!can).then_some("Needs the Owner or an Extra Owner") on:click=move |_| roll(v)>{busy_label(move || busy.get(), "Roll back")}</button> }.into_any()
                 }}
-            </div>
+                </div>
+            </div></div>
         }
     };
     view! {
@@ -247,7 +250,7 @@ pub fn LayoutVersions(guild: String) -> impl IntoView {
                 if rows.is_empty() {
                     view! { <p class="muted">"No server layout is saved yet. Save one on the Channel Setup page."</p> }.into_any()
                 } else {
-                    rows.into_iter().map(row).collect_view().into_any()
+                    view! { <div class="stack caselist">{rows.into_iter().map(row).collect_view()}</div> }.into_any()
                 }
             }
         }}
