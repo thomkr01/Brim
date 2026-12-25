@@ -738,8 +738,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Only a punishment that did not land frees the message's rows; a lockdown failing after the
-    /// strike keeps them, so the next pass does not punish again.
+    /// Only a punishment that did not land frees the message's rows; a lockdown that Discord does not
+    /// do after the strike waits for its own job and keeps them, so no pass punishes again.
     #[tokio::test]
     async fn only_a_failed_punishment_frees_the_scan_rows() {
         let Some(t) = crate::test_support::T::new(96).await else {
@@ -793,7 +793,8 @@ mod tests {
         assert_eq!(rows().await, 0);
         // A strike without a timeout, then the strike-cap lockdown fails: the rows stay.
         let locked = try_once(json!({"enabled": true}), t.base + 6, false).await;
-        assert!(locked.is_err());
+        assert!(locked.is_ok(), "{locked:?}");
+        assert_eq!(t.take(crate::automod::LOCK_JOB).await.len(), 1);
         assert_eq!(
             rows().await,
             1,

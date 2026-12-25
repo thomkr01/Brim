@@ -160,17 +160,11 @@ async fn put_overwrite(
     Ok(())
 }
 
-/// Locks the guild unless an active lock already covers the same part (its snapshot would save
-/// locked perms).
-#[cfg(test)]
-pub async fn lock(app: &App, gid: Id<GuildMarker>, kind: LockKind) -> Result<bool> {
-    lock_for(app, gid, kind, None).await
-}
-
 /// The longest timed lock: 30 days.
 const MAX_LOCK_SECS: i64 = 30 * 86_400;
 
-/// [`lock`] that lifts itself after `secs`. The timer is queued before any lock step runs, so a
+/// Locks the guild unless an active lock already covers the same part (its snapshot would save
+/// locked perms). The lock lifts itself after `secs`. The timer is queued before any lock step runs, so a
 /// lock that a restart cut off and [`resume`] finished still ends on time.
 pub async fn lock_for(
     app: &App,
@@ -2386,6 +2380,12 @@ pub async fn command(
         )
         .await
     })
+}
+
+/// [`lock_for`] with no end.
+#[cfg(test)]
+pub async fn lock(app: &App, gid: Id<GuildMarker>, kind: LockKind) -> Result<bool> {
+    lock_for(app, gid, kind, None).await
 }
 
 #[cfg(test)]
