@@ -535,6 +535,20 @@ pub async fn bot_embed_for(
     bot_embed(key, stored_msg(app, gid, key).await.as_ref(), vars)
 }
 
+/// The whole message `key` with the server's copy read from the database: its text and embeds.
+pub async fn whole(
+    app: &App,
+    gid: Id<GuildMarker>,
+    key: &str,
+    vars: &[(&str, &str)],
+) -> (String, Vec<Embed>) {
+    parts(&botmsg::render(
+        key,
+        stored_msg(app, gid, key).await.as_ref(),
+        vars,
+    ))
+}
+
 /// The embeds of a `{text}` frame message, for senders that build the request themselves: the
 /// bot-wide copy when one is saved (an outside-server entry), else the default.
 pub async fn frame_embeds(app: &App, key: &str, text: &str) -> Vec<Embed> {
@@ -583,6 +597,52 @@ fn ticket_alias(w: &str) -> Option<&'static str> {
         "advancedlogging" | "advancedlogs" => "loggingplus",
         _ => return None,
     })
+}
+
+tokio::task_local! {
+    /// The person the running work answers or writes to: (id, username when it is known). Set around
+    /// each message, button and command (`events::handle`) and around each DM, so an edited message
+    /// can name them (`botmsg::fill_common`).
+    pub static WHO: (Id<UserMarker>, Option<String>);
+}
+
+/// Fills in what every edited message to one person may use: that person and the server. It looks
+/// up only what the message uses.
+async fn with_common(app: &App, guild: i64, key: &str, stored: Option<Value>) -> Option<Value> {
+    let mut stored = stored?;
+    let used = botmsg::common_used(key, &stored);
+    if used.is_empty() {
+        return Some(stored);
+    }
+    let who = WHO.try_with(Clone::clone).ok();
+    let name = match &who {
+        Some((_, Some(name))) => name.clone(),
+        Some((id, None)) if used.iter().any(|v| v.ends_with(".username")) => {
+            username(app, *id).await
+        }
+        _ => String::new(),
+    };
+    let server = match (Id::new_checked(guild as u64), used.contains(&"guild.name")) {
+        (Some(gid), true) => crate::verify::guild_name(app, gid).await,
+        _ => String::new(),
+    };
+    botmsg::fill_common(
+        key,
+        &mut stored,
+        who.map(|(id, _)| id.get()),
+        &name,
+        &server,
+    );
+    Some(stored)
+}
+
+/// The username of `id`, or their ID when Discord does not answer in time.
+async fn username(app: &App, id: Id<UserMarker>) -> String {
+    let ask = async { anyhow::Ok(app.http.user(id).await?.model().await?.name) };
+    let name = tokio::time::timeout(Duration::from_millis(1500), ask).await;
+    name.ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| id.to_string())
 }
 
 /// The reply of the command `key` with the server's saved frame laid over it, or None when the
@@ -738,15 +798,18 @@ pub async fn stored_msgs(app: &App, gid: Id<GuildMarker>, keys: &[&str]) -> Hash
     .collect()
 }
 
-/// The copy saved under `guild` (0 for a bot-wide entry) for `key`.
+/// The copy saved under `guild` (0 for a bot-wide entry) for `key`, with the person it goes to
+/// ([`WHO`]) and the server filled in.
 pub async fn stored_row(app: &App, guild: i64, key: &str) -> Option<Value> {
-    sqlx::query_scalar("SELECT message FROM bot_messages WHERE guild_id = $1 AND key = $2")
-        .bind(guild)
-        .bind(key)
-        .fetch_optional(&app.pool)
-        .await
-        .ok()
-        .flatten()
+    let stored =
+        sqlx::query_scalar("SELECT message FROM bot_messages WHERE guild_id = $1 AND key = $2")
+            .bind(guild)
+            .bind(key)
+            .fetch_optional(&app.pool)
+            .await
+            .ok()
+            .flatten();
+    with_common(app, guild, key, stored).await
 }
 
 /// DMs `user` the built-in message `key`: the server's copy or the default, with `vars` filled.
@@ -759,13 +822,16 @@ pub async fn dm_msg(
     vars: &[(&str, &str)],
     rows: &[Component],
 ) -> bool {
-    let stored = match gid {
-        Some(g) if botmsg::find(key).is_some_and(|d| !d.locked) => {
-            stored_row(app, botmsg::copy_guild(key, g.get() as i64), key).await
+    let read = async {
+        match gid {
+            Some(g) if botmsg::find(key).is_some_and(|d| !d.locked) => {
+                stored_row(app, botmsg::copy_guild(key, g.get() as i64), key).await
+            }
+            None if botmsg::BOT_WIDE.contains(&key) => stored_row(app, 0, key).await,
+            _ => None,
         }
-        None if botmsg::BOT_WIDE.contains(&key) => stored_row(app, 0, key).await,
-        _ => None,
     };
+    let stored = WHO.scope((user, None), read).await;
     let (text, embeds) = parts(&botmsg::render(key, stored.as_ref(), vars));
     send_dm(app, user, &text, &embeds, rows).await
 }
@@ -866,7 +932,7 @@ pub async fn tell(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>, n: Noti
     let staff_line = reach_staff(n.kind, n.reason, tickets).unwrap_or_default();
     let d = punish_duration(n.kind, n.duration_s);
     let key = punish_key(n.kind);
-    let stored = stored_msg(app, gid, &key).await;
+    let stored = WHO.scope((user, None), stored_msg(app, gid, &key)).await;
     // The appeal note (the server's message and the link) is a line of the embed, and the link
     // is also a button, for clients where one of them does not show.
     let appeal = n.appeal.as_deref().unwrap_or_default();

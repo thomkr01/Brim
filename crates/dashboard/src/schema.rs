@@ -2018,7 +2018,7 @@ fn build() -> Vec<Value> {
                 ),
                 "Greeting message",
             ),
-            "Sent to the member when a ticket opens, also in a panel ticket whose panel has no greeting of its own. Empty sends none. Tags: {member.username} {member.id} {member} {tk_type}",
+            "Sent to the member when a ticket opens, also in a panel ticket whose panel has no greeting of its own. Empty sends none. A greeting you write yourself in Default messages is sent in its place. Tags: {member.username} {member.id} {member} {tk_type}",
         ),
         em(
             ti(dv(fg("Messages", "closing", "text"), ""), "Closing message"),

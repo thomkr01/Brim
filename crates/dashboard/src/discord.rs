@@ -894,6 +894,25 @@ impl Discord {
             }
             None => None,
         };
+        let mut stored = stored;
+        if let Some(m) = stored.as_mut() {
+            // Who gets it and the server, looked up only when the edited version names them.
+            let used = brim_logging::botmsg::common_used(key, m);
+            let name = match used.contains(&"member.username") {
+                true => self
+                    .call(reqwest::Method::GET, &format!("/users/{user}"), None)
+                    .await
+                    .ok()
+                    .and_then(|u| u["username"].as_str().map(String::from))
+                    .unwrap_or_else(|| user.to_string()),
+                false => String::new(),
+            };
+            let server = match guild.filter(|_| used.contains(&"guild.name")) {
+                Some(g) => self.guild_name(g).await.ok().flatten().unwrap_or_default(),
+                None => String::new(),
+            };
+            brim_logging::botmsg::fill_common(key, m, Some(user as u64), &name, &server);
+        }
         let m = brim_logging::botmsg::render(key, stored.as_ref(), vars);
         let ch = self
             .call(

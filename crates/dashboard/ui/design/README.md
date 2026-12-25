@@ -73,6 +73,8 @@ Built: Add button (`AddButton` in `common.rs`, also inside `Empty`; `tools/ui-si
 
 ## Bot messages
 
+- People write their own text. An entry requires a placeholder only when the message is wrong or unsafe without it (`must_say` in `crates/logging/src/botmsg.rs`): the security texts, the frames around text written at that moment (a log, a staff reply) and a few more. For all others one muted line above the editor names what the edited version leaves out, and the save goes through.
+- The variable search of an entry also lists who the message is for and the server name (`{member}`, `{user}`, `{guild.name}`), when Brim knows them.
 - An entry with a required placeholder (`{text}`, "Bot text") shows one notice at the top of its editor: yellow while the placeholder is in the first embed, red with an "Insert Bot text" button when it is not. The notice says what Brim puts there. The save is refused while it is missing.
 - A short reply (one sentence, like "You are already verified.") is an entry of its own, named "Reply: ..." and listed in the group of its area. Its default is message text with no embed; it has no required placeholder.
 - A list row whose edited version has no required placeholder carries a red "Needs Bot text" chip next to "Edited".
@@ -85,7 +87,7 @@ Built: Add button (`AddButton` in `common.rs`, also inside `Empty`; `tools/ui-si
 - Add and Change open one dialog: source (RSS / YouTube / GitHub / GitLab), address, channel, ping role, and a folded "Name, picture and sender" part with the "Send as Brim" switch (off by default).
 - Edit this message opens the message editor on the feed's own version, with "Own version" or "Server's version" and a "Use the server's version" button.
 - GitHub and GitLab feeds: the dialog has no address; it shows one switch per event type in a framed group ("Post these events"). After Add, a setup window shows the steps, the address and the secret (blurred until Show) with Copy buttons; the secret is shown only then. Their ⋮ menu holds Turn on again (only when stopped), Show setup, Make new secret, Send latest (it says that a webhook feed cannot fetch), Edit this message and Delete. Edit this message has an Event picker above the editor: each event has its own message.
-- The required placeholder notice of the Bot messages editor names the entry's placeholder: `{feed_link}` for feed entries, which may sit in the message text (their default is the plain link), `{text}` for the others.
+- The required placeholder notice of the Bot messages editor names the entry's placeholder. Feed entries require none: `{feed_link}` can be left out.
 
 ## Bot Profile page (owner decision, 2026-11-20)
 

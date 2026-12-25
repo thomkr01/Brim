@@ -237,16 +237,17 @@ fn an_edited_answer_is_used_and_still_shows_who_failed() {
     assert_eq!(e[0].title.as_deref(), Some("Ban result: (edited)"));
     let d = e[0].description.clone().unwrap();
     assert!(d.contains("<@5>") && d.contains("Cannot ban <@7>") && d.starts_with("r / <@9>"));
-    // An edit without the failures, the moderator or the reason is refused.
+    // An edit may leave out the failures, the moderator or the reason: the editor names them.
     for lost in [
         "{reason} {moderator} {details} {successful}",
         "{moderator} {details} {successful} {unsuccessful}",
     ] {
         let m = json!({"content": "", "embeds": [{"title": "{title}", "description": lost}]});
         assert!(
-            botmsg::missing_text("reply.mod.result", &m).is_some(),
+            botmsg::missing_text("reply.mod.result", &m).is_none(),
             "{lost}"
         );
+        assert_eq!(botmsg::dropped("reply.mod.result", &m).len(), 1, "{lost}");
     }
     let line = json!({"content": "Case {case} done: {kind} {member}\n{rest}", "embeds": []});
     let t = ModTexts::with("reply.mod.case", line);
@@ -255,18 +256,18 @@ fn an_edited_answer_is_used_and_still_shows_who_failed() {
 }
 
 #[test]
-fn an_edited_log_keeps_its_facts_and_old_frames_still_work() {
+fn an_edited_log_can_leave_facts_out_and_old_frames_still_work() {
     let key = "log.mod_command.case";
     let d = botmsg::find(key).unwrap();
-    assert!(d.strict() && d.details());
+    assert!(!d.strict() && d.details());
     assert!(botmsg::missing_text(key, &d.template).is_none());
-    // The reason or the case number may not be dropped, nor hidden in a spoiler.
+    // The reason may be left out or put in a spoiler.
     let lost = json!({"content": "", "embeds": [{"fields": [
         {"name": "n", "value": "{case} {kind} {member} {moderator} {duration}"}]}]});
-    assert!(botmsg::missing_text(key, &lost).is_some());
+    assert!(botmsg::missing_text(key, &lost).is_none());
     let spoiler = json!({"content": "", "embeds": [{"description":
         "||{reason}|| {case} {kind} {member} {moderator} {duration}"}]});
-    assert!(botmsg::missing_text(key, &spoiler).is_some());
+    assert!(botmsg::missing_text(key, &spoiler).is_none());
     let own = json!({"content": "", "embeds": [{"description":
         "#{case}: {moderator} {kind} {member} for {duration}: {reason}"}]});
     assert!(botmsg::missing_text(key, &own).is_none());
@@ -303,11 +304,11 @@ fn an_edited_log_keeps_its_facts_and_old_frames_still_work() {
 
 #[test]
 fn review_fixes_hold() {
-    // The action word is required in the short result.
+    // The short result may leave out the action word.
     let lost =
         json!({"content": "{ok} {failed} {reason_line} {moderator} {failures}", "embeds": []});
-    assert!(botmsg::missing_text("reply.mod.total", &lost).is_some());
-    // A field whose name or value is empty goes, so a fact in a dropped field is not trusted.
+    assert!(botmsg::missing_text("reply.mod.total", &lost).is_none());
+    // A field whose name or value is empty goes, and the rest of the edit is sent.
     let key = "log.mod_command.case";
     let hidden = json!({"content": "", "embeds": [{"description": "{case} {kind} {member} {moderator} {duration}",
         "fields": [{"name": "Reason: {reason}", "value": "{filter}"}]}]});
@@ -330,8 +331,8 @@ fn review_fixes_hold() {
             ("filter", ""),
         ],
     );
-    // The default is sent: the edit lost the reason.
-    assert!(m.to_string().contains("spam"));
+    assert_eq!(m["embeds"][0]["description"], "1 Kick m x ");
+    assert!(!m.to_string().contains("spam"));
     // An old frame with {text} in a field still passes, without hiding characters check.
     let frame =
         json!({"content": "", "embeds": [{"title": "{title}", "description": "{text}\u{200b}"}]});

@@ -975,11 +975,12 @@ mod tests {
             "{d}"
         );
         assert_eq!(m["title"], "Role renamed");
-        // An edit that drops who did it is refused, and the default is sent for a stored one.
+        // An edit may leave out who did it: the editor says so, and the log is sent as written.
         let lost = serde_json::json!({"content": "", "embeds": [{
             "description": "{target} {channel} {reason} {changes}"
         }]});
-        assert!(crate::botmsg::missing_text(&key, &lost).is_some());
+        assert!(crate::botmsg::missing_text(&key, &lost).is_none());
+        assert_eq!(crate::botmsg::dropped(&key, &lost), ["log_by"]);
         // A frame made before, with `{text}` in its footer only, keeps working.
         let old = serde_json::json!({"content": "", "embeds": [{
             "title": "{title}", "description": "Logged", "footer": {"text": "{text}"}
@@ -990,9 +991,10 @@ mod tests {
             f["footer"]["text"].as_str(),
             e.embed.clone().build().description.as_deref()
         );
-        assert_eq!(
-            rendered(e, Some(&lost)).1["description"],
-            rendered(e, None).1["description"]
+        let sent = rendered(e, Some(&lost)).1["description"].to_string();
+        assert!(
+            sent.contains("tidy up") && !sent.contains("Unknown"),
+            "{sent}"
         );
     }
 

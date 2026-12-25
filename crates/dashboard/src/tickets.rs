@@ -190,10 +190,28 @@ pub(crate) async fn preview(
         .replace("{member}", "@member")
         .replace("{tk_type}", kind);
     let stored = look("ticket.greeting").await?;
-    let greeting = (!greeting.is_empty()).then(|| {
-        brim_logging::overlay::bot_embed("ticket.greeting", stored.as_ref(), &[("text", &text)])
-    });
-    Ok(Json(json!({"panel": panel, "greeting": greeting})))
+    // A message of the server's own words is sent alone: the greeting text has no place in it.
+    let own = stored
+        .as_ref()
+        .is_some_and(|m| brim_logging::botmsg::stands_alone("ticket.greeting", m));
+    let greeting = match own || !greeting.is_empty() {
+        true => {
+            let server = st.discord.guild_name(guild).await.ok().flatten();
+            let vars = [
+                ("text", text.as_str()),
+                ("type", kind),
+                ("member", "@member"),
+                ("member.username", "member"),
+                ("member.id", "1001"),
+                ("guild.name", server.as_deref().unwrap_or("the server")),
+            ];
+            brim_logging::botmsg::render("ticket.greeting", stored.as_ref(), &vars)
+        }
+        false => Value::Null,
+    };
+    Ok(Json(
+        json!({"panel": panel, "greeting": greeting, "greeting_own": own}),
+    ))
 }
 
 /// The panel messages posted in this server, so staff can take old ones down.
@@ -520,7 +538,9 @@ pub(crate) mod tests {
                 .len(),
             4
         );
-        let d = shown["greeting"]["description"].as_str().unwrap();
+        let d = shown["greeting"]["embeds"][0]["description"]
+            .as_str()
+            .unwrap();
         assert!(
             d.contains("@member") && d.contains("a Report ticket"),
             "{d}"

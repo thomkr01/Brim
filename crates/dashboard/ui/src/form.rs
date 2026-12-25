@@ -1274,7 +1274,7 @@ pub fn TicketPreview(guild: String, val: RwSignal<Value>, greeting: bool) -> imp
         let v = shown.get();
         match (greeting, v.is_null()) {
             (_, true) => Value::Null,
-            (true, _) => json!({"embeds": [v["greeting"].clone()]}),
+            (true, _) => v["greeting"].clone(),
             (false, _) => v["panel"].clone(),
         }
     });
@@ -1288,7 +1288,11 @@ pub fn TicketPreview(guild: String, val: RwSignal<Value>, greeting: bool) -> imp
             return view! { <p class="muted">"The greeting is empty: no message is sent."</p> }
                 .into_any();
         }
-        view! { <crate::discord::MessagePreview guild=guild.clone() key message /> }.into_any()
+        // The entry holds a whole message of its own: the text above has no place in it.
+        let own = (greeting && v["greeting_own"] == true).then(|| {
+            view! { <p class="muted">"The greeting has its own text in Default messages, so Brim sends that and not the text above. A panel with a greeting of its own still sends that one."</p> }
+        });
+        view! { {own}<crate::discord::MessagePreview guild=guild.clone() key message /> }.into_any()
     }
 }
 

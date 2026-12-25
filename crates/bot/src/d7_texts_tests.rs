@@ -107,7 +107,9 @@ fn an_edited_d7_log_shows_its_values() {
     assert_eq!(e.description.as_deref(), Some("Why: Solved (by sam)"));
     assert_eq!(e.footer.map(|f| f.text).as_deref(), Some("alex | 6"));
     assert_eq!(e.author.map(|a| a.name).as_deref(), Some("sam"));
-    // Dropping a required fact is refused, and such a copy is never laid over.
-    let lost = json!({"content": "", "embeds": [{"title": "Closed", "description": "{reason}"}]});
-    assert!(botmsg::missing_text(k, &lost).is_some());
+    // A copy that leaves facts out is laid over as written.
+    let short = json!({"content": "", "embeds": [{"title": "Closed", "description": "{reason}"}]});
+    assert!(botmsg::missing_text(k, &short).is_none());
+    let e = overlay::over(k, &short, &built, &vars, true);
+    assert_eq!(e.description.as_deref(), Some("Solved"));
 }

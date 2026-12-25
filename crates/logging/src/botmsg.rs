@@ -23,11 +23,15 @@ pub struct Def {
     pub security: bool,
     /// Variables the template may use. Anything else in a saved copy is refused.
     pub vars: Vec<&'static str>,
-    /// Variables whose removal from an edited copy gets a red warning (not a block).
+    /// Variables whose removal from an edited copy gets a note in the editor, never a block
+    /// ([`dropped`]).
     pub important: Vec<&'static str>,
     /// Placeholders the entry must keep in its first embed (the save refuses a copy without them;
-    /// a stored copy without them sends the default). `{text}` wherever the template has it.
+    /// a stored copy without them sends the default). The exception: see [`must_say`].
     pub required: Vec<&'static str>,
+    /// Those of `vars` that every message to one person has: who gets it and the server. The
+    /// senders fill them the same way everywhere ([`fill_common`]).
+    pub common: &'static [&'static str],
     /// What Brim puts in `{text}`, for the editor's notice ("the details of the log").
     pub what: &'static str,
     pub template: Value,
@@ -37,13 +41,12 @@ impl Def {
     /// A text whose facts must arrive as plain text (see [`Def::security`]): the security texts and
     /// the two bot-wide DMs that state what happened to the recipient's data or standing.
     pub fn strict(&self) -> bool {
-        self.security
-            || matches!(self.key.as_str(), "dm.data_request" | "dm.raider_notify")
-            || self.details()
+        self.security || matches!(self.key.as_str(), "dm.data_request" | "dm.raider_notify")
     }
 
-    /// A moderation log or answer whose edited version is the whole text and names its facts
-    /// (`{case}`, `{reason}` ...): see [`FACTS`]. A copy made before, a frame around `{text}`,
+    /// A log or answer whose edited version is the whole text and names its facts
+    /// (`{case}`, `{reason}` ...): see [`FACTS`]. Which facts it shows is up to the person who
+    /// edits it, except in a security text. A copy made before, a frame around `{text}`,
     /// still works because `{text}` then carries every fact.
     pub fn details(&self) -> bool {
         is_facts(&self.key)
@@ -75,6 +78,7 @@ fn def(
         vars: vars.to_vec(),
         important: Vec::new(),
         required: Vec::new(),
+        common: &[],
         what: "",
         template,
     }
@@ -486,6 +490,10 @@ fn build() -> Vec<Def> {
         BLUE,
         &format!("{QUESTION} Staff have a question about your {{kind}} appeal (#{{id}}):\n{{staff_question}}\nAnswer it on the appeal page: {{appeal_link}}"),
     ));
+    if let Some(d) = out.last_mut() {
+        d.required = vec!["staff_question", "appeal_link"];
+        d.what = "the question and the page to answer it";
+    }
     out.push(frame(
         "dm.join_gate",
         "Join Gate punishment",
@@ -608,7 +616,194 @@ fn build() -> Vec<Def> {
     for d in out.iter_mut().filter(|d| HIDDEN.contains(&d.key.as_str())) {
         d.locked = true;
     }
+    for d in &mut out {
+        let gone: Vec<&'static str> = d
+            .required
+            .iter()
+            .copied()
+            .filter(|v| !must_say(d, v))
+            .collect();
+        d.required.retain(|v| !gone.contains(v));
+        for v in gone {
+            if !d.important.contains(&v) {
+                d.important.push(v);
+            }
+        }
+        d.common = common(d);
+        d.vars.extend(d.common);
+    }
     shown_titles(&mut out);
+    out
+}
+
+/// Whether an edited version of `d` must keep the variable `v`. That is the exception: people write
+/// their own text. It holds only where the message is wrong or unsafe without it:
+/// - the security texts, the locked texts and the two bot-wide DMs about a person's data or standing;
+/// - a frame around text Brim or a person writes at that moment, where the entry stands for many
+///   answers (a log, a command's answer, a staff reply) and says nothing without it;
+/// - the few variables below, without which the reader cannot do what the message asks.
+fn must_say(d: &Def, v: &str) -> bool {
+    let key = d.key.as_str();
+    if d.security || d.locked || matches!(key, "dm.data_request" | "dm.raider_notify") {
+        return true;
+    }
+    match v {
+        "text" => {
+            key.starts_with("log.")
+                || key.starts_with("cmd.")
+                || matches!(
+                    key,
+                    "ticket.reply"
+                        | "dm.join_gate"
+                        | "dm.owner_alert"
+                        | "form.reply"
+                        | "voice.reply"
+                        | "reply.error.wrong_use"
+                        | "reply.confirm.question"
+                        | "reply.lock.updates_notice"
+                )
+        }
+        // The post is how the winners hear that they won.
+        "winners" => matches!(key, "giveaway.winners" | "giveaway.reroll"),
+        "question_title" => key == "form.dm_question",
+        "staff_question" | "appeal_link" => key == "dm.appeal_question",
+        "answers" => matches!(key, "form.review" | "form.dm_summary"),
+        _ => false,
+    }
+}
+
+/// The person a DM or a ticket message goes to, and the server.
+const TO_MEMBER: &[&str] = &["member", "member.username", "member.id", "guild.name"];
+/// The person who used the command, button or menu that the message answers, and the server.
+const TO_USER: &[&str] = &["user", "user.username", "user.id", "guild.name"];
+
+/// The variables of [`Def::common`]. None for a security text (its facts are fixed), a message sent
+/// where no server is known, and a post that answers nobody. An entry that uses one of the names
+/// itself keeps its own.
+fn common(d: &Def) -> &'static [&'static str] {
+    let key = d.key.as_str();
+    if d.security || d.locked || BOT_WIDE.contains(&key) {
+        return &[];
+    }
+    let post = key.starts_with("reply.catch.")
+        || matches!(
+            key,
+            "ticket.panel" | "reply.lock.updates_notice" | "reply.lock.locked_notice"
+        );
+    let to_member = key.starts_with("dm.")
+        || key.starts_with("ticket.")
+        || matches!(
+            key,
+            "verify.kicked"
+                | "verify.banned"
+                | "verify.ban_ended"
+                | "giveaway.winner_dm"
+                | "giveaway.entry_removed"
+                | "giveaway.entry_denied_dm"
+                | "form.accepted"
+                | "form.denied"
+                | "rr.held"
+        );
+    let to_user = key.starts_with("reply.")
+        || key.starts_with("cmd.")
+        || (key.starts_with("rr.") && key != "rr.post")
+        || matches!(
+            key,
+            "verify.passed"
+                | "verify.wrong"
+                | "verify.spent"
+                | "verify.help"
+                | "giveaway.entry_ok"
+                | "giveaway.entry_again"
+                | "giveaway.entry_left"
+                | "giveaway.entry_denied"
+                | "giveaway.claimed"
+                | "giveaway.claim_denied"
+                | "form.sent"
+                | "form.updated"
+                | "form.page_saved"
+                | "form.cancelled"
+                | "form.withdrawn"
+                | "form.ticket_opened"
+                | "form.dm_started"
+                | "form.dm_closed"
+                | "form.choose"
+                | "form.reply"
+                | "voice.reply"
+        );
+    let all = match () {
+        _ if post => return &[],
+        // A job sends it: only the server is known then.
+        _ if key == "reply.confirm.timed_out" => &TO_USER[3..],
+        _ if to_member => TO_MEMBER,
+        _ if to_user => TO_USER,
+        _ => return &[],
+    };
+    // The entry's own person or server: only the part of the list it does not use.
+    let own = |v: &str| d.vars.contains(&v);
+    if all.len() < TO_USER.len() {
+        return all;
+    }
+    match (all[..3].iter().any(|v| own(v)), own("guild.name")) {
+        (true, true) => &[],
+        (true, false) => &all[3..],
+        (false, true) => &all[..3],
+        (false, false) => all,
+    }
+}
+
+/// Which of the common variables ([`Def::common`]) the edited version `stored` of `key` uses, so a
+/// sender looks up only those.
+pub fn common_used(key: &str, stored: &Value) -> Vec<&'static str> {
+    let Some(d) = find(key).filter(|d| !d.common.is_empty()) else {
+        return vec![];
+    };
+    let mut found = Vec::new();
+    collect(stored, &mut found);
+    d.common
+        .iter()
+        .copied()
+        .filter(|v| found.iter().any(|f| f == v))
+        .collect()
+}
+
+/// Fills the common variables of the edited version `stored`. The names are chosen by people, so
+/// nothing in them is read as a variable, a mark, a link or a ping. A variable the entry has itself
+/// (`{user}` for the person an answer is about) is left for [`render`].
+pub fn fill_common(key: &str, stored: &mut Value, id: Option<u64>, username: &str, server: &str) {
+    let Some(d) = find(key).filter(|d| !d.common.is_empty()) else {
+        return;
+    };
+    let mention = id.map(|i| format!("<@{i}>")).unwrap_or_default();
+    let id = id.map(|i| i.to_string()).unwrap_or_default();
+    let (name, server) = (plain_name(username), plain_name(server));
+    let mut vars = vec![("guild.name", server.as_str())];
+    for (who, tag, num) in [
+        ("member", "member.username", "member.id"),
+        ("user", "user.username", "user.id"),
+    ] {
+        vars.extend([(who, mention.as_str()), (tag, &name), (num, &id)]);
+    }
+    vars.retain(|(v, _)| d.common.contains(v));
+    fill_value(stored, &vars);
+}
+
+/// A name as plain text in a message.
+pub fn plain_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '\n' | '\r' => out.push(' '),
+            '{' => out.push('('),
+            '}' => out.push(')'),
+            '@' => out.push_str("@\u{200b}"),
+            '\\' | '[' | ']' | '*' | '_' | '~' | '|' | '<' | '>' | '`' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
     out
 }
 
@@ -643,7 +838,7 @@ pub const HIDDEN: &[&str] = &[
 ];
 
 /// The moderation logs and answers whose edited version names their facts (plan D1): the key is
-/// the whole entry, and an edit must keep every required placeholder as plain text.
+/// the whole entry, and a value the edit does not name is not shown.
 pub const FACTS: &[&str] = &[
     "log.mod_command.case",
     "log.mod_command.case_updated",
@@ -6139,12 +6334,13 @@ fn tickets_and_verify(out: &mut Vec<Def>) {
     ));
     out.push(frame(
         "ticket.greeting",
-        "Greeting message frame",
+        "Greeting message",
         g,
         false,
         &format!("{TICKET} Welcome to Your Ticket"),
         GREEN,
     ));
+    out.last_mut().expect("just added").vars.push("type");
     // The panel message in #open-a-ticket and in channels staff publish it to; the buttons
     // come from the panels on the Tickets tab.
     // `{e:name}` tags: the panel message fills them, like the panel descriptions it lists.
@@ -6171,12 +6367,13 @@ fn tickets_and_verify(out: &mut Vec<Def>) {
     out.push(p);
     out.push(frame(
         "ticket.closing",
-        "Closing message frame",
+        "Closing message",
         g,
         false,
         &format!("{TICKET_CLOSE} Closing Message"),
         BLUE,
     ));
+    out.last_mut().expect("just added").vars.push("type");
     let mut d = def(
         "ticket.closed",
         "Ticket closed",
@@ -6932,9 +7129,9 @@ fn what(key: &str) -> &'static str {
         "ticket.reply" => "the staff member's reply",
         "ticket.sent" => "the message the member sent",
         "ticket.greeting" => {
-            "the greeting text from the Tickets tab (the panel's own, else the server's)"
+            "the greeting text from the Tickets settings (the panel's own, else the server's)"
         }
-        "ticket.closing" => "the closing text of the ticket type",
+        "ticket.closing" => "the closing text from the Tickets settings",
         "reply.lock.updates_notice" => "the last five lock updates, newest last",
         "reply.lock.locked_notice" => "the numbered lock updates (empty until staff send one)",
         "reply.confirm.question" => "who or what the command acts on",
@@ -7584,8 +7781,25 @@ pub fn var_info(key: &str, name: &str) -> (&'static str, &'static str) {
             _ => None,
         };
         if let Some(ex) = ex {
-            return (var_info_raw(key, name).0, ex);
+            let label = match key {
+                "ticket.sent" => "What the member wrote",
+                "ticket.reply" => "What the staff member wrote",
+                "ticket.greeting" => "The greeting text in the Tickets settings",
+                "ticket.closing" => "The closing text in the Tickets settings",
+                _ => var_info_raw(key, name).0,
+            };
+            return (label, ex);
         }
+    }
+    // The people and the server every message to one person can name.
+    if find(key).is_some_and(|d| d.common.contains(&name)) {
+        return match name {
+            "member" => ("The member who gets this (mention)", "@alex"),
+            "user" => ("The person this answers (mention)", "@alex"),
+            "member.username" | "user.username" => ("Their username", "alex"),
+            "member.id" | "user.id" => ("Their ID", "123456789012345678"),
+            _ => ("Server name", "My Server"),
+        };
     }
     var_info_raw(key, name)
 }
@@ -7747,6 +7961,14 @@ pub fn render(key: &str, stored: Option<&Value>, vars: &[(&str, &str)]) -> Value
     let stored = stored.map(|s| to_code(d, s));
     let used = stored.as_ref().filter(|s| stored_ok(d, s));
     let mut m = used.unwrap_or(&d.template).clone();
+    // A common variable nobody filled (no person is known here) is empty, never raw `{user}`.
+    let mut vars = vars.to_vec();
+    for v in d.common {
+        if !vars.iter().any(|(k, _)| k == v) {
+            vars.push((v, ""));
+        }
+    }
+    let vars = vars.as_slice();
     // A copy made before the facts had placeholders: `{text}` holds them all.
     let framed = used.is_some_and(|u| is_frame(d, u));
     fill_value(&mut m, vars);
@@ -7756,17 +7978,24 @@ pub fn render(key: &str, stored: Option<&Value>, vars: &[(&str, &str)]) -> Value
     let whole = m.clone();
     limit(&mut m);
     // A security text's facts must arrive whole: an edited version whose own words pushed one past
-    // Discord's limits sends the default. A text of facts also sends it when anything was cut
-    // (a short fact like a case number is found elsewhere by `keeps_facts`).
+    // Discord's limits sends the default. A log or answer of facts also sends it when anything was
+    // cut, so its own words never push out a value (a short fact like a case number is found
+    // elsewhere by `keeps_facts`).
     let cut = d.details() && !framed && m != whole;
     drop_blank_fields(&mut m);
-    if d.strict() && (cut || !keeps_facts(d, &m, vars, framed)) {
+    if cut || (d.strict() && !keeps_facts(d, &m, vars, framed)) {
         let mut def = d.template.clone();
         fill_value(&mut def, vars);
+        let whole = def.clone();
         limit(&mut def);
+        let cut = def != whole;
         drop_blank_fields(&mut def);
         // A value too long for Discord is cut in the default too: then the edit stays.
-        if keeps_facts(d, &def, vars, false) {
+        let whole = match d.strict() {
+            true => keeps_facts(d, &def, vars, false),
+            false => !cut,
+        };
+        if whole {
             m = def;
         }
     }
@@ -8158,7 +8387,17 @@ fn visible(s: &str) -> String {
 
 /// Whether `d`'s default is message text only, so its required placeholder may be in the text.
 pub fn in_text(d: &Def) -> bool {
-    d.template["embeds"].as_array().is_none_or(Vec::is_empty) && !d.required.is_empty()
+    d.template["embeds"].as_array().is_none_or(Vec::is_empty)
+}
+
+/// Whether the edited version `stored` of a frame is a whole message of its own: it is used, and it
+/// does not show the text Brim would put in (`{tk_greeting}`).
+pub fn stands_alone(key: &str, stored: &Value) -> bool {
+    let Some(d) = find(key) else { return false };
+    let code = to_code(d, stored);
+    let mut found = Vec::new();
+    collect(&code, &mut found);
+    stored_ok(d, &code) && !found.iter().any(|v| v == "text")
 }
 
 /// Why the saved message `msg` (a Message Builder message) cannot be used for the place `key`, in
@@ -8210,15 +8449,20 @@ pub fn fits(key: &str, msg: &Value, brim_rows: usize) -> Vec<String> {
     why
 }
 
-/// Important variables an edited copy dropped (red warning, not a block).
+/// Important variables an edited copy dropped (a note, not a block). None for a copy made before the
+/// facts had placeholders: its `{text}` holds them all.
 pub fn dropped(key: &str, msg: &Value) -> Vec<String> {
     let Some(d) = find(key) else { return vec![] };
+    let code = to_code(d, msg);
+    if is_frame(d, &code) {
+        return vec![];
+    }
     let mut found = Vec::new();
-    collect(msg, &mut found);
+    collect(&code, &mut found);
     d.important
         .iter()
+        .filter(|v| !found.iter().any(|f| f == *v))
         .map(|v| public_name(key, v))
-        .filter(|v| !found.iter().any(|f| f == v))
         .collect()
 }
 
@@ -8846,10 +9090,10 @@ mod tests {
         assert_eq!(m["embeds"][0]["title"], "Look");
     }
 
-    /// A feed post: the plain link (no ping line without a ping role); an edited version must keep
-    /// `{link}` in its text or first embed, else the default is sent.
+    /// A feed post: the plain link (no ping line without a ping role). An edited version may leave
+    /// the link out: the editor only says so.
     #[test]
-    fn feed_posts_need_their_link() {
+    fn feed_posts_send_the_words_people_write() {
         let vars = [
             ("link", "https://a.example/1"),
             ("ping", ""),
@@ -8873,13 +9117,9 @@ mod tests {
         let in_embed = json!({"content": "", "embeds": [{"description": "{feed_link}"}]});
         assert!(missing_text("feed.rss", &in_embed).is_none());
         let lost = json!({"content": "New: {title}", "embeds": []});
-        assert!(missing_text("feed.rss", &lost)
-            .unwrap()
-            .contains("{feed_link}"));
-        assert_eq!(
-            render("feed.rss", Some(&lost), &vars)["content"],
-            "https://a.example/1"
-        );
+        assert!(missing_text("feed.rss", &lost).is_none());
+        assert_eq!(dropped("feed.rss", &lost), ["feed_link"]);
+        assert_eq!(render("feed.rss", Some(&lost), &vars)["content"], "New: T");
         // Elsewhere content does not count: a log frame ignores it.
         assert!(missing_text(
             "ticket.reply",
@@ -8934,33 +9174,38 @@ mod tests {
         let own =
             json!({"content": "", "embeds": [{"title": "New: {title}", "url": "{feed_link}"}]});
         assert!(missing_text("feed.github.push", &own).is_none());
-        let lost = json!({"content": "", "embeds": [{"title": "New: {title}"}]});
-        assert!(missing_text("feed.github.push", &lost).is_some());
+        assert!(dropped("feed.github.push", &own).is_empty());
         assert_eq!(GITHUB_EVENTS.len(), 17);
     }
 
     #[test]
     fn text_is_required_in_the_first_embed() {
         for d in defs() {
-            if d.key.starts_with("feed.") {
-                assert_eq!(d.required, ["link"], "{}", d.key);
-                continue;
-            }
+            // Text people may drop is in `important`: the editor's note, never a refusal.
+            assert!(
+                !d.important.iter().any(|v| d.required.contains(v)),
+                "{}",
+                d.key
+            );
             let has = d.template.to_string().contains("{text}");
             assert!(missing_text(&d.key, &d.template).is_none(), "{}", d.key);
-            if d.strict() && !d.required.contains(&"text") {
+            if (d.strict() || d.details()) && !d.required.contains(&"text") {
                 // Security texts and moderation logs with their own facts (`{code}`, `{name}` and `{page}`, `{id}`).
-                assert_eq!(d.required.is_empty(), d.what.is_empty(), "{}", d.key);
+                assert_eq!(
+                    d.required.is_empty() && d.important.is_empty(),
+                    d.what.is_empty(),
+                    "{}",
+                    d.key
+                );
                 continue;
             }
-            let text_only = d
-                .required
-                .iter()
-                .filter(|r| **r != "title")
-                .collect::<Vec<_>>();
-            assert_eq!(text_only == [&"text"], has, "{}", d.key);
-            assert!(!d.important.contains(&"text"), "{}", d.key);
-            assert_eq!(d.what.is_empty(), !has, "{}", d.key);
+            assert_eq!(
+                d.required.contains(&"text") || d.important.contains(&"text"),
+                has,
+                "{}",
+                d.key
+            );
+            assert!(!has || !d.what.is_empty(), "{}", d.key);
             assert!(missing_text(&d.key, &d.template).is_none(), "{}", d.key);
         }
         let ok = json!({"embeds": [{"fields": [{"name": "n", "value": "Got: {tk_reply}"}]}]});
@@ -8983,6 +9228,115 @@ mod tests {
             missing_text("dm.punish.ban", &json!({"embeds": [{"description": "x"}]})).is_none()
         );
         assert!(missing_text("no.such", &json!({})).is_none());
+    }
+
+    /// Everything outside the security texts that an edit must keep. A line more here takes away
+    /// somebody's own words: add one only where the message is wrong or unsafe without it.
+    #[test]
+    fn only_these_messages_force_a_variable() {
+        let mut forced: Vec<String> = defs()
+            .iter()
+            .filter(|d| !d.security && !d.locked && !d.required.is_empty())
+            // A log or a command's answer that is a frame: its one variable is all it says.
+            .filter(|d| {
+                let frame = d.key.starts_with("log.") || d.key.starts_with("cmd.");
+                !(frame && d.required == ["text"])
+            })
+            .map(|d| format!("{} {}", d.key, d.required.join(" ")))
+            .collect();
+        forced.sort();
+        assert_eq!(
+            forced,
+            [
+                "dm.appeal_question staff_question appeal_link",
+                "dm.data_request text",
+                "dm.join_gate text",
+                "dm.owner_alert text",
+                "dm.raider_notify text",
+                "form.dm_question question_title",
+                "form.dm_summary answers",
+                "form.reply text",
+                "form.review answers",
+                "giveaway.reroll winners",
+                "giveaway.winners winners",
+                "reply.confirm.question text",
+                "reply.error.wrong_use text",
+                "reply.lock.updates_notice text",
+                "ticket.reply text",
+                "voice.reply text",
+            ]
+        );
+    }
+
+    /// A greeting in somebody's own words is saved and sent, with who it is for filled in.
+    #[test]
+    fn a_greeting_can_be_all_your_own_words() {
+        let own = json!({"content": "", "embeds": [{"description": "Hei {member}, velkommen til {guild.name}!"}]});
+        assert!(missing_text("ticket.greeting", &own).is_none());
+        assert!(unknown_vars("ticket.greeting", &own).is_empty());
+        assert_eq!(dropped("ticket.greeting", &own), ["tk_greeting"]);
+        assert!(stands_alone("ticket.greeting", &own));
+        let framed = json!({"embeds": [{"description": "Hei! {tk_greeting}"}]});
+        assert!(!stands_alone("ticket.greeting", &framed));
+        let vars = [("text", "x"), ("member", "<@1>"), ("guild.name", "S")];
+        assert_eq!(
+            render("ticket.greeting", Some(&own), &vars)["embeds"][0]["description"],
+            "Hei <@1>, velkommen til S!"
+        );
+    }
+
+    /// Who a message goes to: filled by one function, no name becomes a variable, a ping or a mark,
+    /// and a sender that knows no person leaves nothing raw.
+    #[test]
+    fn the_common_variables_are_filled_safely() {
+        let own = json!({"content": "{user} {user.username} in {guild.name}", "embeds": []});
+        assert_eq!(
+            common_used("reply.verify.not_set_up", &own),
+            ["user", "user.username", "guild.name"]
+        );
+        let mut m = own.clone();
+        fill_common(
+            "reply.verify.not_set_up",
+            &mut m,
+            Some(5),
+            "a_b{reason}",
+            "@everyone",
+        );
+        assert_eq!(m["content"], "<@5> a\\_b(reason) in @\u{200b}everyone");
+        // An entry's own variables are never taken: the sender's values still arrive.
+        for (key, own, left) in [
+            (
+                "dm.punish.ban",
+                "{member}: {guild.name}",
+                "<@5>: {guild.name}",
+            ),
+            ("reply.mod.case", "{user} {member}", "<@5> {member}"),
+            (
+                "reply.ticket.claimed_other",
+                "{user} {guild.name}",
+                "{user} S",
+            ),
+        ] {
+            let mut m = json!({"content": own, "embeds": []});
+            fill_common(key, &mut m, Some(5), "n", "S");
+            assert_eq!(m["content"], left, "{key}");
+        }
+        for d in defs() {
+            // Never two variables of one name, and none in a security text.
+            let mut names: Vec<String> = d.vars.iter().map(|v| public_name(&d.key, v)).collect();
+            let n = names.len();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), n, "{}", d.key);
+            assert!(!d.security || d.common.is_empty(), "{}", d.key);
+            for v in d.common {
+                let raw = json!({"content": format!("Hi {{{v}}}!"), "embeds": [{"description": "x {text}"}]});
+                if uses_stored(&d.key, &raw) {
+                    let m = render(&d.key, Some(&raw), &[("text", "t")]).to_string();
+                    assert!(!m.contains(&format!("{{{v}}}")), "{} {v}", d.key);
+                }
+            }
+        }
     }
 
     #[test]
@@ -9111,8 +9465,7 @@ mod tests {
                 _ => d.key.as_str(),
             };
             assert!(src.contains(&format!("\"{sent}\"")), "dead entry {}", d.key);
-            // A ticket reply or a lock notice is one embed, the rest is text. Only the notices
-            // that carry the bot's list in `{text}` require it.
+            // A ticket reply or a lock notice is one embed, the rest is text.
             let notice = d.key.ends_with("_notice") || d.key == "reply.confirm.question";
             // The usage line and the wrong use reply carry the command's own text.
             let line = [
@@ -9138,7 +9491,7 @@ mod tests {
                 || ANSWERS.contains(&d.key.as_str())
                 || WHITELIST_ANSWERS.contains(&d.key.as_str())
                 || panel(&d.key).is_some();
-            assert_eq!(d.required == ["text"], notice || line, "{}", d.key);
+            assert_eq!(d.vars.contains(&"text"), notice || line, "{}", d.key);
             // The whitelist command is a security command, so its replies are security texts, as
             // the security panels and their setting changed reply.
             let security_panel = PANELS.iter().any(|p| p.0 == d.key);
@@ -9240,11 +9593,11 @@ mod tests {
             desc("reply.ticket.usage", &[("text", "`t!reassign <member>`")]),
             "Usage: `t!reassign <member>`"
         );
-        // An edited usage line without `{text}` sends the default, never a reply without the line.
-        let lost = json!({"content": "Usage:", "embeds": []});
+        // An edited usage line may leave the usage out.
+        let own = json!({"content": "See the help page.", "embeds": []});
         assert_eq!(
-            render("reply.error.usage", Some(&lost), &[("text", "`x`")])["content"],
-            "Usage: `x`"
+            render("reply.error.usage", Some(&own), &[("text", "`x`")])["content"],
+            "See the help page."
         );
         let paused = render("ticket.paused", None, &[("reason", "Busy")]);
         assert_eq!(paused["embeds"][0]["title"], "⛔ Ticket Creation Disabled");

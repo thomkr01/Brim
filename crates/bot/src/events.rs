@@ -900,7 +900,21 @@ pub async fn handle(app: Arc<App>, ev: Event, extra: Extra) {
     // Every log line from the handler carries the server id, so a failed Discord call can be traced to it.
     let span = tracing::info_span!("event", guild = ev.guild_id().map(|g| g.get()));
     // Boxed: it is large, and each layer around it would hold a copy.
-    let work = Box::pin(run(&app, &ev, extra));
+    let work = Box::pin(async {
+        // Who an answer to this event goes to.
+        let who = match &ev {
+            Event::MessageCreate(m) => Some(&m.author),
+            Event::InteractionCreate(i) => i.author(),
+            _ => None,
+        };
+        match who {
+            Some(u) => {
+                let who = (u.id, Some(u.name.clone()));
+                crate::reply::WHO.scope(who, run(&app, &ev, extra)).await
+            }
+            None => run(&app, &ev, extra).await,
+        }
+    });
     if let Err(e) = with_turn(tracing::Instrument::instrument(work, span)).await {
         tracing::warn!(?e, kind = ?ev.kind(), guild = ev.guild_id().map(|g| g.get()), "event handler failed");
         metrics::EVENT_ERRORS.fetch_add(1, Relaxed);

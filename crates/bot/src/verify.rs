@@ -2248,12 +2248,10 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                         Ok(()) => {
                             let server = guild_name(app, gid).await;
                             let vars = [("guild.name", server.as_str())];
-                            let done =
-                                [
-                                    crate::reply::bot_embed_for(app, gid, "verify.passed", &vars)
-                                        .await,
-                                ];
-                            answer.embeds(Some(&done)).await?;
+                            let (text, embeds) =
+                                crate::reply::whole(app, gid, "verify.passed", &vars).await;
+                            let text = Some(text.as_str()).filter(|t| !t.is_empty());
+                            answer.content(text).embeds(Some(&embeds)).await?;
                         }
                         Err(e) => {
                             answer.content(Some(&grant_failed(&e))).await?;
@@ -2413,10 +2411,11 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                 }
                 let server = guild_name(app, gid).await;
                 let vars = [("guild.name", server.as_str())];
-                let done = crate::reply::bot_embed_for(app, gid, "verify.passed", &vars).await;
+                let (text, embeds) = crate::reply::whole(app, gid, "verify.passed", &vars).await;
                 client
                     .create_followup(&i.token)
-                    .embeds(&[done])
+                    .content(&text)
+                    .embeds(&embeds)
                     .flags(MessageFlags::EPHEMERAL)
                     .await?;
             } else {
@@ -2426,10 +2425,8 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                 } else {
                     "verify.wrong"
                 };
-                let fail = crate::reply::bot_embed_for(app, gid, key, &[]).await;
-                client
-                    .create_response(i.id, &i.token, &embed_reply(fail))
-                    .await?;
+                let fail = said_reply(crate::reply::say(app, gid, key, &[]).await);
+                client.create_response(i.id, &i.token, &fail).await?;
             }
             Ok(true)
         }

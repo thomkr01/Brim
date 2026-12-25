@@ -246,7 +246,10 @@ async fn worker(app: Arc<App>, g: u64) {
             q.waiting.remove(&user);
         }
         if let Some(t) = token {
-            answer(&app, job.gid, &t, out).await;
+            let who = (job.user, None);
+            crate::reply::WHO
+                .scope(who, answer(&app, job.gid, &t, out))
+                .await;
         }
     }
 }

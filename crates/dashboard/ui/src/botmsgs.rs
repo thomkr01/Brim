@@ -34,9 +34,13 @@ fn vars_of(m: &Value) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// Important variables the edited copy no longer has: the page warns in red, the save still goes.
+/// Important variables the edited copy no longer has: the page says so, the save still goes. None
+/// for a copy made before the facts had placeholders: its `{text}` holds them all.
 fn dropped(row: &Value, body: &Value) -> Vec<String> {
     let text = body.to_string();
+    if row["details"] == true && text.contains("{text}") {
+        return vec![];
+    }
     row["important"]
         .as_array()
         .into_iter()
@@ -45,6 +49,27 @@ fn dropped(row: &Value, body: &Value) -> Vec<String> {
         .filter(|v| !text.contains(&format!("{{{v}}}")))
         .map(String::from)
         .collect()
+}
+
+/// The line above the editor when the edited version leaves out something the default says.
+fn left_out(row: &Value, gone: &[String]) -> String {
+    if let Some(t) = row["instead"].as_str() {
+        return t.into();
+    }
+    const SHOWN: usize = 4;
+    let list: Vec<String> = gone
+        .iter()
+        .take(SHOWN)
+        .map(|v| format!("{{{v}}}"))
+        .collect();
+    let more = match gone.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!(
+        "Left out: {}{more}. You can save it like this.",
+        list.join(", ")
+    )
 }
 
 /// Required placeholders the edited version does not show in its first embed (or in its text, for
@@ -339,20 +364,7 @@ pub fn BotMessages(
                 return load();
             }
             orig.set(body);
-            let gone: Vec<String> = v["dropped"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|x| x.as_str().map(|s| format!("{{{s}}}")))
-                .collect();
-            if gone.is_empty() {
-                msg.done("Saved!")
-            } else {
-                msg.err(format!(
-                    "Saved, but it no longer shows {}. Members will not see it.",
-                    gone.join(", ")
-                ))
-            }
+            msg.done("Saved!");
             load();
         })
     };
@@ -671,13 +683,10 @@ pub fn BotMessages(
         let rkey = format!("{}/revert", r["key"].as_str().unwrap_or(""));
         let warn = move || {
             let gone = cur.with(|c| dropped(&r1, &c["body"]));
-            (can_edit && !gone.is_empty()).then(|| {
-                let list: Vec<String> = gone.iter().map(|v| format!("{{{v}}}")).collect();
-                view! { <p class="err">{format!("This message no longer shows {}. Members will not see it. You can still save.", list.join(", "))}</p> }
-            })
+            (can_edit && !gone.is_empty())
+                .then(|| view! { <p class="muted">{left_out(&r1, &gone)}</p> })
         };
-        let what = r["what"].as_str().unwrap_or("").to_string();
-        let needs = !what.is_empty() && can_edit;
+        let needs = can_edit && r["required"].as_array().is_some_and(|a| !a.is_empty());
         let r3 = r.clone();
         let bot_text = move || {
             needs.then(|| {
@@ -825,6 +834,14 @@ mod tests {
     fn dropped_lists_missing_important_variables() {
         let row = json!({"important": ["reason"]});
         assert!(dropped(&row, &json!({"embeds": [{"description": "Why: {reason}"}]})).is_empty());
+        let old = json!({"important": ["reason"], "details": true});
+        assert!(dropped(&old, &json!({"embeds": [{"description": "{text}"}]})).is_empty());
+        let many: Vec<String> = ["a", "b", "c", "d", "e", "f"].map(String::from).to_vec();
+        assert_eq!(
+            left_out(&row, &many),
+            "Left out: {a}, {b}, {c}, {d} and 2 more. You can save it like this."
+        );
+        assert_eq!(left_out(&json!({"instead": "x"}), &many), "x");
         assert_eq!(
             dropped(&row, &json!({"embeds": [{"description": "Why"}]})),
             ["reason"]

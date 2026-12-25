@@ -147,9 +147,9 @@ fn every_d3_log_default_reads_as_the_code_builds_it() {
     );
 }
 
-/// An edit names the facts, and one that drops a required fact is refused.
+/// An edit names the facts it wants, and may leave the others out.
 #[test]
-fn a_d3_edit_fills_its_facts_and_keeps_them() {
+fn a_d3_edit_fills_the_facts_it_names() {
     let k = "log.join_gate.join_gate";
     let ok = json!({"embeds": [{"title": "Gate", "description": "{member} {kind} {reason} {filters} {bot} {refused}"}]});
     assert!(botmsg::missing_text(k, &ok).is_none());
@@ -166,6 +166,8 @@ fn a_d3_edit_fills_its_facts_and_keeps_them() {
         ],
     );
     assert_eq!(m["embeds"][0]["description"], "M Kick R   ");
-    let bad = json!({"embeds": [{"title": "Gate", "description": "{member} {kind}"}]});
-    assert!(botmsg::missing_text(k, &bad).is_some());
+    let short = json!({"embeds": [{"title": "Gate", "description": "{member} {kind}"}]});
+    assert!(botmsg::missing_text(k, &short).is_none());
+    let m = botmsg::render(k, Some(&short), &[("member", "M"), ("kind", "Kick")]);
+    assert_eq!(m["embeds"][0]["description"], "M Kick");
 }

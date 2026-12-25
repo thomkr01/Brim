@@ -330,26 +330,20 @@ pub(super) async fn close(
         .model()
         .await?
         .id;
-    if !t.closing.is_empty() {
+    if !t.closing.is_empty() || s.own.iter().any(|(k, _)| k == "ticket.closing") {
         let kind: Option<String> =
             sqlx::query_scalar("SELECT kind FROM tickets WHERE guild_id = $1 AND number = $2")
                 .bind(gid.get() as i64)
                 .bind(number)
                 .fetch_one(&app.pool)
                 .await?;
-        let e = notice(
-            &s,
-            true,
-            &t.closing,
-            &member.user,
-            &kind.unwrap_or_default(),
-        );
-        best_effort(
-            app.http.create_message(dm).embeds(&[e]).await,
-            "ticket closing message",
-        );
+        let kind = kind.unwrap_or_default();
+        if let Some((text, embeds)) = notice(&s, true, &t.closing, &member.user, &kind) {
+            let post = app.http.create_message(dm).content(&text).embeds(&embeds);
+            best_effort(post.await, "ticket closing message");
+        }
     }
-    let e = closed(&s, reason, (!anon).then_some(staff));
+    let e = closed(&s, &member.user, reason, (!anon).then_some(staff));
     best_effort(
         app.http.create_message(dm).embeds(&[e]).await,
         "ticket closed dm",

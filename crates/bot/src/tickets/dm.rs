@@ -88,7 +88,7 @@ async fn confirmation(app: &App, m: &Message) -> Result<()> {
 }
 
 async fn ask(app: &App, m: &Message, s: &Server) -> Result<()> {
-    let (e, row) = confirm(s, m.id);
+    let (e, row) = confirm(s, &m.author, m.id);
     app.http
         .create_message(m.channel_id)
         .embeds(&[e])
@@ -257,7 +257,7 @@ async fn send_mail(app: &App, m: &Message, gid: Id<GuildMarker>, kind: Option<&s
             } else {
                 &t.pause_reason
             };
-            let e = stamp(s.tpl("ticket.paused", &[("reason", reason)]));
+            let e = stamp(s.tpl("ticket.paused", &m.author, &[("reason", reason)]));
             return say(app, dm, e.build()).await;
         }
     }
@@ -531,8 +531,8 @@ async fn create(
             return Ok(None);
         }
     }
-    if !t.greeting.is_empty() {
-        say(app, dm, notice(s, false, &t.greeting, user, kind)).await?;
+    if let Some((text, embeds)) = notice(s, false, &t.greeting, user, kind) {
+        send(app, dm, &text, &embeds, true).await?;
     }
     Ok(Some(ch))
 }

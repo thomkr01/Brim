@@ -2,10 +2,11 @@
 use super::*;
 
 /// The DM asking the member to confirm the server before their first message goes out.
-pub(crate) fn confirm(s: &Server, msg: Id<MessageMarker>) -> (Embed, Component) {
+pub(crate) fn confirm(s: &Server, to: &User, msg: Id<MessageMarker>) -> (Embed, Component) {
     let id = s.id.to_string();
     let e = s.tpl(
         "ticket.confirm",
+        to,
         &[("guild.name", &s.name), ("guild.id", &id)],
     );
     let row = action_row(vec![
@@ -26,7 +27,7 @@ pub(crate) fn confirm(s: &Server, msg: Id<MessageMarker>) -> (Embed, Component) 
 
 /// The member's message: (copy in their DMs, what staff get in the ticket).
 pub(crate) fn from_member(s: &Server, u: &User, text: &str) -> (EmbedBuilder, EmbedBuilder) {
-    let sent = stamp(s.tpl("ticket.sent", &[("text", text)]));
+    let sent = stamp(s.tpl("ticket.sent", u, &[("text", text)]));
     let title = format!("{TICKET_REPLY} Message Received");
     (sent, user_footer(stamp(emb(&title, text, GREEN)), u))
 }
@@ -39,7 +40,7 @@ pub(crate) fn from_staff(
     text: &str,
     anon: bool,
 ) -> (EmbedBuilder, EmbedBuilder) {
-    let mut to_member = stamp(s.tpl("ticket.reply", &[("text", text)]));
+    let mut to_member = stamp(s.tpl("ticket.reply", member, &[("text", text)]));
     if !anon {
         to_member = author(to_member, &staff.name, avatar(staff));
     }
@@ -88,20 +89,65 @@ pub(crate) fn intro(
     user_footer(e, u).build()
 }
 
-/// The greeting or closing message the server set, sent to the member.
-pub(crate) fn notice(s: &Server, closing: bool, text: &str, u: &User, kind: &str) -> Embed {
+/// The greeting or closing message, sent to the member: the text from the Tickets settings in the
+/// `ticket.greeting` or `ticket.closing` entry, or that entry alone when the server wrote a whole
+/// message of its own there. `None` when there is neither.
+pub(crate) fn notice(
+    s: &Server,
+    closing: bool,
+    text: &str,
+    u: &User,
+    kind: &str,
+) -> Option<(String, Vec<Embed>)> {
     let key = if closing {
         "ticket.closing"
     } else {
         "ticket.greeting"
     };
-    stamp(s.tpl(key, &[("text", &tags(text, u, kind))])).build()
+    let (text, mut embeds) = notice_from(key, s.own(key, u).as_ref(), text, u, kind)?;
+    if let Some(e) = embeds.first_mut() {
+        *e = stamp(s.dress(e.clone())).build();
+    }
+    Some((text, embeds))
+}
+
+fn notice_from(
+    key: &str,
+    own: Option<&Value>,
+    text: &str,
+    u: &User,
+    kind: &str,
+) -> Option<(String, Vec<Embed>)> {
+    let alone = own.is_some_and(|m| brim_logging::botmsg::stands_alone(key, m));
+    let text = tags(text, u, kind);
+    (alone || !text.is_empty()).then(|| {
+        let vars = [("text", text.as_str()), ("type", kind)];
+        crate::reply::parts(&brim_logging::botmsg::render(key, own, &vars))
+    })
+}
+
+/// The greeting in a new panel ticket. A panel's own greeting is always sent: an edited version
+/// with no place for it gives way to the default one.
+pub(super) fn panel_greeting(
+    own: Option<&Value>,
+    panel: &str,
+    server: &str,
+    u: &User,
+    kind: &str,
+) -> Option<(String, Vec<Embed>)> {
+    let key = "ticket.greeting";
+    if panel.is_empty() {
+        return notice_from(key, own, server, u, kind);
+    }
+    let own = own.filter(|m| !brim_logging::botmsg::stands_alone(key, m));
+    notice_from(key, own, panel, u, kind)
 }
 
 /// The DM telling the member their ticket was closed.
-pub(crate) fn closed(s: &Server, reason: &str, staff: Option<&User>) -> Embed {
+pub(crate) fn closed(s: &Server, member: &User, reason: &str, staff: Option<&User>) -> Embed {
     let mut e = stamp(s.tpl(
         "ticket.closed",
+        member,
         &[("guild.name", &s.name), ("reason", reason)],
     ));
     if let Some(staff) = staff {
@@ -219,41 +265,78 @@ mod tests {
     /// empty description.
     #[test]
     fn ticket_messages_use_the_saved_copy() {
+        let u: User = serde_json::from_value(
+            json!({"id": "1", "username": "m", "discriminator": "0", "avatar": null}),
+        )
+        .unwrap();
         let mut s = Server {
             id: Id::new(7),
             name: "S".into(),
             icon: None,
             own: vec![],
         };
-        let (c, _) = confirm(&s, Id::new(1));
+        let (c, _) = confirm(&s, &u, Id::new(1));
         assert!(c
             .footer
             .unwrap()
             .text
             .contains(&format!("{DM_PREFIX}confirmation")));
-        let e = closed(&s, "done", None);
+        let e = closed(&s, &u, "done", None);
         assert!(e.description.as_deref().unwrap().contains("`S`"));
         assert_eq!(e.footer.unwrap().text, "S | 7");
-        let (sent, _) = from_member(
-            &s,
-            &serde_json::from_value(
-                json!({"id": "1", "username": "m", "discriminator": "0", "avatar": null}),
-            )
-            .unwrap(),
-            "",
-        );
+        let (sent, _) = from_member(&s, &u, "");
         assert!(sent.build().description.is_none());
         s.own = vec![(
             "ticket.closed".into(),
             json!({"embeds": [{"title": "Bye", "description": "{reason}", "footer": {"text": "mine"}}]}),
         )];
-        let e = closed(&s, "done", None);
+        let e = closed(&s, &u, "done", None);
         assert_eq!(
             (e.title.as_deref(), e.description.as_deref()),
             (Some("Bye"), Some("done"))
         );
         assert_eq!(e.footer.unwrap().text, "mine");
         s.own[0].1["embeds"][0]["footer"]["text"] = "".into();
-        assert_eq!(closed(&s, "done", None).footer.unwrap().text, "S | 7");
+        assert_eq!(closed(&s, &u, "done", None).footer.unwrap().text, "S | 7");
+    }
+
+    /// A greeting can be all the server's own words: it is sent as written, with who it is for, and
+    /// also when the text in the Tickets settings is empty. A panel's own greeting is never lost.
+    #[test]
+    fn a_greeting_in_the_servers_own_words() {
+        let u: User = serde_json::from_value(
+            json!({"id": "1", "username": "m", "discriminator": "0", "avatar": null}),
+        )
+        .unwrap();
+        let mut s = Server {
+            id: Id::new(7),
+            name: "S".into(),
+            icon: None,
+            own: vec![],
+        };
+        let said = |s: &Server, text: &str| {
+            let n = notice(s, false, text, &u, "Billing");
+            n.map(|(t, e)| (t, e[0].description.clone().unwrap_or_default()))
+        };
+        assert_eq!(said(&s, ""), None);
+        assert_eq!(said(&s, "Hi {member}").unwrap().1, "Hi <@1>");
+        s.own = vec![(
+            "ticket.greeting".into(),
+            json!({"content": "{member.username}", "embeds": [{"description": "Hei {member} i {guild.name}, {tk_type}"}]}),
+        )];
+        let own = ("m".to_string(), "Hei <@1> i S, Billing".to_string());
+        assert_eq!(said(&s, ""), Some(own.clone()));
+        assert_eq!(said(&s, "Hi {member}"), Some(own));
+        let stored = s.own("ticket.greeting", &u);
+        let panel = |text: &str| {
+            let n = panel_greeting(stored.as_ref(), text, "server", &u, "Billing");
+            n.unwrap().1[0].description.clone().unwrap()
+        };
+        assert_eq!(panel(""), "Hei <@1> i S, Billing");
+        assert_eq!(panel("From the panel"), "From the panel");
+        // A frame around the text still sends nothing when there is no text.
+        s.own[0].1 = json!({"embeds": [{"description": "Hei! {tk_greeting}"}]});
+        assert_eq!(said(&s, ""), None);
+        assert_eq!(said(&s, "Yo").unwrap().1, "Hei! Yo");
     }
 }

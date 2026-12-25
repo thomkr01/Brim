@@ -1160,7 +1160,10 @@ pub(crate) async fn decided_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> R
         ("guild.name", server.as_str()),
         ("reason", why.as_str()),
     ];
-    let (t, e) = rendered(app, gid, &format!("form.{}", r.status), &vars).await;
+    let key = format!("form.{}", r.status);
+    let (t, e) = reply::WHO
+        .scope((user, None), rendered(app, gid, &key, &vars))
+        .await;
     reply::send_dm(app, user, &t, &e, &[]).await;
     Ok(())
 }

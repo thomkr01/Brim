@@ -1925,13 +1925,25 @@ async fn announce(app: &App, g: &Giveaway, won: &[i64], key: &str) {
 
 /// The `giveaway_dm` job: DMs one winner. A closed DM is skipped.
 pub async fn dm_job(app: &App, gid: Id<GuildMarker>, payload: &serde_json::Value) -> Result<()> {
-    let (Some(id), Some(user)) = (payload["id"].as_i64(), payload["user"].as_i64()) else {
+    let user = payload["user"].as_i64();
+    let Some(user) = user.and_then(|u| Id::new_checked(u as u64)) else {
         return Ok(());
     };
-    let (Some(g), Some(user)) = (
-        store::get(&app.pool, gid.get() as i64, id).await?,
-        Id::new_checked(user as u64),
-    ) else {
+    reply::WHO
+        .scope((user, None), dm_one(app, gid, user, payload))
+        .await
+}
+
+async fn dm_one(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    let Some(id) = payload["id"].as_i64() else {
+        return Ok(());
+    };
+    let Some(g) = store::get(&app.pool, gid.get() as i64, id).await? else {
         return Ok(());
     };
     let server = crate::verify::guild_name(app, gid).await;

@@ -1464,15 +1464,28 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await find.fill('ban');
     if (!(await shows(page.locator('.mrow .nm b:text-is("Ban")')))) failed.push('bot messages: a search does not open a folded group');
     await find.fill('');
-    // An entry with {text} says it must keep it; removing it turns the notice red and offers Insert Bot text.
-    await find.fill('Message: Edited');
-    await page.click('.mrow .nm b:text-is("Message: Edited")', { timeout: 5000 }).catch(() => failed.push('bot messages: no Message: Edited row'));
-    await page.locator('.note.req-text').waitFor({ timeout: 5000 }).catch(() => failed.push('bot messages: no Bot text notice on a log entry'));
+    // A message that is wrong without its variable says that it must keep it.
+    await find.fill('Staff reply');
+    await page.click('.mrow .nm b:text-is("Staff reply")', { timeout: 5000 }).catch(() => failed.push('bot messages: no Staff reply row'));
+    await page.locator('.note.req-text').waitFor({ timeout: 5000 }).catch(() => failed.push('bot messages: no notice on the staff reply'));
     await settle(page);
-    if (await page.locator('.note.req-text.bad').count()) failed.push('bot messages: the default log entry is marked as missing {text}');
-    if (!(await page.locator('.note.req-text button.chip.copyvar:has-text("{log_changes}")').count())) failed.push('bot messages: the key variable has no copy chip');
-    await page.click('button.back:has-text("Default messages")', { timeout: 5000 }).catch(() => failed.push('bot messages: no way back from a log entry'));
+    if (await page.locator('.note.req-text.bad').count()) failed.push('bot messages: the default staff reply is marked as missing its variable');
+    if (!(await page.locator('.note.req-text button.chip.copyvar:has-text("{tk_reply}")').count())) failed.push('bot messages: the key variable has no copy chip');
+    await page.click('button.back:has-text("Default messages")', { timeout: 5000 }).catch(() => failed.push('bot messages: no way back from the staff reply'));
+    // A greeting can be all your own words: the line above the editor says so, and the save goes through.
+    await find.fill('Greeting message');
+    await page.click('.mrow .nm b:text-is("Greeting message")', { timeout: 5000 }).catch(() => failed.push('bot messages: no Greeting message row'));
+    await page.locator('.ed[aria-label="Description"]').first().click({ timeout: 5000 }).catch(() => failed.push('bot messages: the greeting did not open'));
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('Hello, tell us what we can help with.');
+    if (!(await shows(page.locator('p.muted', { hasText: 'in place of the greeting text' })))) failed.push('bot messages: no line about the greeting text it replaces');
+    await settle(page);
+    if (await page.locator('.note.req-text').count()) failed.push('bot messages: the greeting still demands a variable');
+    await page.locator('button:text-is("Save")').first().click({ timeout: 5000 }).catch(() => failed.push('bot messages: no Save on the greeting'));
+    if (!(await shows(page.locator('text=Saved!')))) failed.push('bot messages: a greeting in own words is not saved');
+    await page.click('button.back:has-text("Default messages")', { timeout: 5000 }).catch(() => failed.push('bot messages: no way back from the greeting'));
     await find.fill('');
+    psql(`delete from bot_messages where key = 'ticket.greeting'`);
     // Cancel on a changed setting puts dropdowns back too: a plain `selected=` attribute stops counting once the user has picked.
   });
   await part('Cases', async () => {

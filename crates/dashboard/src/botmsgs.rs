@@ -120,12 +120,20 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
                     json!({"name": botmsg::public_name(&d.key, v), "label": label, "example": example})
                 })
                 .collect();
+            // These two carry a text from the Tickets settings: say what happens to it.
+            let (carried, instead) = match d.key.as_str() {
+                "ticket.greeting" => (tickets.greeting.as_str(), "Brim sends this message in place of the greeting text in the Tickets settings. A panel with a greeting of its own still sends that one."),
+                "ticket.closing" => (tickets.closing.as_str(), "Brim sends this message in place of the closing text in the Tickets settings."),
+                _ => ("-", ""),
+            };
+            // No text to take the place of: nothing to say.
+            let important = if carried.is_empty() { vec![] } else { names(d, &d.important) };
             let area = botmsg::area(d).unwrap_or(("Members and server", d.group));
             json!({
                 "key": d.key, "name": d.name, "group": d.group, "locked": d.locked,
                 "area": area.0, "sub": area.1,
                 "security": d.security, "plain_facts": d.strict(), "details": d.details() && d.vars.contains(&"text"),
-                "vars": vars, "important": names(d, &d.important), "default": botmsg::to_public(&d.key, &d.template),
+                "vars": vars, "important": important, "instead": (!instead.is_empty()).then_some(instead), "default": botmsg::to_public(&d.key, &d.template),
                 "buttons": added.get(d.key.as_str()),
                 "required": names(d, &d.required), "what": d.what, "in_text": botmsg::in_text(d),
                 "message": mine.map(|r| &r.1),
@@ -1227,7 +1235,7 @@ mod tests {
             json!({"content": "", "embeds": [{"description": "Hi {guild.name}, {mod_reason}"}]});
         assert_eq!(problem("dm.punish.ban", &ok), None);
         let cases = [
-            json!({"content": "", "embeds": [{"description": "Hi {member}"}]}),
+            json!({"content": "", "embeds": [{"description": "Hi {nobody}"}]}),
             json!({"content": "", "embeds": [{"description": "x", "timestamp": "now"}]}),
             json!({"content": "<t:+60:R>", "embeds": []}),
             json!({"content": "x", "embeds": [], "components": [{"type": 1, "components": []}]}),
@@ -1274,7 +1282,7 @@ mod tests {
             "log.message.message_deleted": {"embeds": [{"description": "{text}"}]},
             "log.message": {"embeds": [{"description": "{text}"}]},
             "log.anti_nuke": {"embeds": [{"description": "{text}"}]},
-            "dm.punish.softban": {"content": "", "embeds": [{"description": "Hi {member}"}]},
+            "dm.punish.softban": {"content": "", "embeds": [{"description": "Hi {nobody}"}]},
         }});
         // A version 1 kit holds the old names: the import renames them first.
         let kit = current_names(&kit);

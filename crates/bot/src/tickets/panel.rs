@@ -444,15 +444,15 @@ pub(crate) async fn open(
         Err(e) => tracing::warn!(?e, %ch, "panel ticket intro failed"),
     }
     // The panel's own greeting, else the server's (empty there too: none).
-    let greeting = if p.greeting.is_empty() {
-        &t.greeting
-    } else {
-        &p.greeting
-    };
-    if !greeting.is_empty() {
-        let text = tags(greeting, user, kind);
-        let e = crate::reply::bot_embed_for(app, gid, "ticket.greeting", &[("text", &text)]).await;
-        if let Err(e) = say(app, ch, e).await {
+    let own = crate::reply::WHO
+        .scope(
+            (user.id, Some(user.name.clone())),
+            crate::reply::stored_msg(app, gid, "ticket.greeting"),
+        )
+        .await;
+    if let Some((text, embeds)) = panel_greeting(own.as_ref(), &p.greeting, &t.greeting, user, kind)
+    {
+        if let Err(e) = send(app, ch, &text, &embeds, true).await {
             tracing::warn!(?e, %ch, "panel ticket greeting failed");
         }
     }

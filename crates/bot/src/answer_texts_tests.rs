@@ -341,13 +341,14 @@ fn every_invites_answer_default_reads_as_the_code_built_it() {
     );
 }
 
-/// Every placeholder moved anywhere, none set: nothing raw reaches Discord, and a copy without
-/// the required fact is refused and never sent.
+/// Every placeholder moved anywhere, none set: nothing raw reaches Discord. A copy without a fact is
+/// sent as written, and the editor names the fact that is left out.
 #[test]
-fn an_edit_can_move_every_placeholder_but_not_drop_a_fact() {
+fn an_edit_can_move_or_leave_out_every_placeholder() {
     for key in botmsg::ANSWERS {
         let d = botmsg::find(key).unwrap();
-        assert!(d.details() && d.strict() && !d.security, "{key}");
+        assert!(d.details() && !d.strict() && !d.security, "{key}");
+        assert!(d.required.is_empty(), "{key}");
         let all: Vec<String> = d.vars.iter().map(|n| format!("{{{n}}}")).collect();
         let moved = json!({"content": "", "embeds": [{
             "title": "Moved",
@@ -360,18 +361,17 @@ fn an_edit_can_move_every_placeholder_but_not_drop_a_fact() {
         for p in &all {
             assert!(!sent.contains(p.as_str()), "{key}: {p} reached Discord");
         }
-        for r in &d.required {
+        for r in &d.important {
             let kept: Vec<&String> = all.iter().filter(|p| **p != format!("{{{r}}}")).collect();
             let lost = json!({"content": "", "embeds": [{"title": "Lost", "description": format!("{kept:?}")}]});
-            assert!(
-                botmsg::missing_text(key, &lost).is_some(),
-                "{key} without {r}"
+            assert_eq!(botmsg::missing_text(key, &lost), None, "{key}");
+            assert_eq!(
+                botmsg::dropped(key, &lost),
+                [botmsg::public_name(key, r)],
+                "{key}"
             );
             let sent = json_of(&answer_from(key, Some(&lost), &[(*r, "fact".into())]));
-            assert!(
-                !sent.to_string().contains("Lost"),
-                "{key}: the default is sent"
-            );
+            assert!(sent.to_string().contains("Lost"), "{key}: the edit is sent");
         }
     }
 }

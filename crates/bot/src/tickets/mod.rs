@@ -509,9 +509,26 @@ pub(crate) struct Server {
 impl Server {
     /// The built-in message `key` (the server's copy, else the default), with the server footer
     /// unless the copy has its own.
-    fn tpl(&self, key: &str, vars: &[(&str, &str)]) -> EmbedBuilder {
-        let stored = self.own.iter().find(|(k, _)| k == key).map(|(_, v)| v);
-        let e = crate::reply::bot_embed(key, stored, vars);
+    fn tpl(&self, key: &str, to: &User, vars: &[(&str, &str)]) -> EmbedBuilder {
+        let stored = self.own(key, to);
+        self.dress(crate::reply::bot_embed(key, stored.as_ref(), vars))
+    }
+
+    /// The server's edited version of `key`, with the member `to` and the server filled in.
+    fn own(&self, key: &str, to: &User) -> Option<Value> {
+        let (_, stored) = self.own.iter().find(|(k, _)| k == key)?;
+        let mut stored = stored.clone();
+        brim_logging::botmsg::fill_common(
+            key,
+            &mut stored,
+            Some(to.id.get()),
+            &to.name,
+            &self.name,
+        );
+        Some(stored)
+    }
+
+    fn dress(&self, e: Embed) -> EmbedBuilder {
         let own_footer = e.footer.is_some();
         let b = EmbedBuilder::from(e);
         if own_footer {

@@ -55,7 +55,7 @@ fn tickets() -> Vec<(&'static str, Value)> {
         icon: None,
         own: vec![],
     };
-    let (confirm, row) = tickets::confirm(&s, Id::new(1));
+    let (confirm, row) = tickets::confirm(&s, &member, Id::new(1));
     let ask = "Hi, someone in the server keeps sending me scam links.";
     let (sent, got) = tickets::from_member(&s, &member, ask);
     let answer = "Thanks, we are looking into it.";
@@ -63,6 +63,10 @@ fn tickets() -> Vec<(&'static str, Value)> {
     let (dm_anon, copy_anon) = tickets::from_staff(&s, &staff, &member, answer, true);
     let intro = |cmd| embed(tickets::intro("{prefix}", cmd, &member, &[], false));
     let reason = "Solved, thanks for the report.";
+    let notice = |closing| {
+        let (_, e) = tickets::notice(&s, closing, "{text}", &member, "").expect("it has a text");
+        json!({ "embeds": e })
+    };
     vec![
         (
             "ticket_confirm",
@@ -76,21 +80,15 @@ fn tickets() -> Vec<(&'static str, Value)> {
         ("ticket_reply_copy_anon", embed(copy_anon.build())),
         ("ticket_intro", intro(false)),
         ("ticket_intro_cmd", intro(true)),
-        (
-            "ticket_greeting",
-            embed(tickets::notice(&s, false, "{text}", &member, "")),
-        ),
-        (
-            "ticket_closing",
-            embed(tickets::notice(&s, true, "{text}", &member, "")),
-        ),
+        ("ticket_greeting", notice(false)),
+        ("ticket_closing", notice(true)),
         (
             "ticket_closed",
-            embed(tickets::closed(&s, reason, Some(&staff))),
+            embed(tickets::closed(&s, &member, reason, Some(&staff))),
         ),
         (
             "ticket_closed_anon",
-            embed(tickets::closed(&s, reason, None)),
+            embed(tickets::closed(&s, &member, reason, None)),
         ),
     ]
 }
@@ -311,6 +309,10 @@ fn added_buttons() -> Value {
         icon: None,
         own: vec![],
     };
+    let sample: twilight_model::user::User = serde_json::from_value(
+        json!({"id": "1", "username": "Mika", "discriminator": "0", "avatar": null}),
+    )
+    .unwrap();
     let claim = json!([crate::giveaways::claim_row(1)]);
     let jump = || "https://discord.com/channels/1/2/3".to_string();
     let link = |label: &'static str| crate::events::link_row(Some(&(label, jump())));
@@ -322,7 +324,7 @@ fn added_buttons() -> Value {
         "giveaway.reroll": claim,
         "giveaway.winner_dm": claim,
         "reply.giveaway.confirm": [crate::giveaways::confirm_row("cancel", (1, 0), user)],
-        "ticket.confirm": [tickets::confirm(&server, Id::new(1)).1],
+        "ticket.confirm": [tickets::confirm(&server, &sample, Id::new(1)).1],
         "reply.confirm.question": [crate::confirm::sample_question(MEMBER).1],
         "log.mod_command.raider_list_match": crate::raiders::alert_rows(MEMBER),
         "log.mod_command.case": crate::undo::rows(4151, "ban"),

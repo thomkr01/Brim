@@ -236,12 +236,12 @@ async fn cooldown_note(
     } else {
         format!("{cooldown} seconds")
     };
-    let stored: Option<Value> = sqlx::query_scalar(
-        "select message from bot_messages where guild_id = $1 and key = 'dm.trigger_cooldown'",
-    )
-    .bind(guild)
-    .fetch_optional(&app.pool)
-    .await?;
+    let to = twilight_model::id::Id::new_checked(member as u64);
+    let read = crate::reply::stored_row(app, guild, "dm.trigger_cooldown");
+    let stored = match to {
+        Some(to) => crate::reply::WHO.scope((to, None), read).await,
+        None => read.await,
+    };
     let m = brim_logging::botmsg::render(
         "dm.trigger_cooldown",
         stored.as_ref(),

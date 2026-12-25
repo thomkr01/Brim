@@ -133,8 +133,8 @@ fn the_setting_changed_reply_reads_as_the_code_built_it() {
         assert_eq!(got["embeds"], json!([]), "{key}");
     }
     let d = botmsg::find("reply.settings.changed").unwrap();
-    assert!(!d.security && d.strict());
-    assert_eq!(d.required, ["row", "value"]);
+    assert!(!d.security && !d.strict() && d.required.is_empty());
+    assert_eq!(d.important, ["row", "value"]);
     // Only the Owner and Extra Owners reword the reply for join raid and Trusted Admins.
     assert!(
         botmsg::find("reply.settings.changed_security")
@@ -217,15 +217,17 @@ fn settings_keys() -> Vec<&'static str> {
     k
 }
 
-/// Each is a security text of facts: no `{text}`, every value and row number required as plain
-/// text, and the default passes its own save check.
+/// Each is a text of facts with no `{text}`, and its default passes its own save check. A security
+/// text needs every value and row number as plain text; the others only name what is left out.
 #[test]
 fn every_settings_answer_guards_its_facts() {
     let security = keys();
     for key in security.iter().chain(&settings_keys()) {
         let d = botmsg::find(key).unwrap();
         assert_eq!(d.security, security.contains(key), "{key}");
-        assert!(d.strict() && d.details() && !d.locked, "{key}");
+        assert!(d.details() && !d.locked, "{key}");
+        assert_eq!(d.strict(), d.security, "{key}");
+        assert_eq!(d.required.is_empty(), !d.security, "{key}");
         assert!(!d.vars.contains(&"text"), "{key}");
         assert!(botmsg::missing_text(key, &d.template).is_none(), "{key}");
         assert!(
@@ -247,7 +249,11 @@ fn every_settings_answer_guards_its_facts() {
             );
         }
         let frame = json!({"embeds": [{"title": "Routine check", "description": "||{text}||"}]});
-        assert!(botmsg::missing_text(key, &frame).is_some(), "{key}");
+        assert_eq!(
+            botmsg::missing_text(key, &frame).is_some(),
+            d.security,
+            "{key}"
+        );
         assert_eq!(botmsg::unknown_vars(key, &frame), ["text"], "{key}");
     }
 }
@@ -438,10 +444,10 @@ fn settings_errors_read_as_the_code_wrote_them() {
     assert!(checked > 150, "{checked}");
 }
 
-/// Every settings error reply is an entry of facts: what went wrong is a key variable, no
-/// `{text}`, and the Security copy reads as the settings copy and is a security text.
+/// Every settings error reply is an entry of facts with no `{text}`. The Security copy reads as the
+/// settings copy, and only there is what went wrong required.
 #[test]
-fn settings_errors_keep_what_went_wrong() {
+fn settings_errors_name_what_went_wrong() {
     let link = settings::dashboard_link(1);
     let vars = [
         ("row", "[3C]"),
@@ -462,11 +468,17 @@ fn settings_errors_keep_what_went_wrong() {
         assert!(!d.security && sec.security, "{key}");
         assert_eq!(d.group, "Settings panels", "{key}");
         assert_eq!(text(key), text(&copy), "{key}");
-        assert!(!required.is_empty() && d.required == *required, "{key}");
+        assert!(!required.is_empty() && d.important == *required, "{key}");
+        assert!(d.required.is_empty() && sec.required == *required, "{key}");
         for d in [d, sec] {
             assert!(!d.vars.contains(&"text"), "{}", d.key);
             let lost = json!({"content": "Something went wrong", "embeds": []});
-            assert!(botmsg::missing_text(&d.key, &lost).is_some(), "{}", d.key);
+            assert_eq!(
+                botmsg::missing_text(&d.key, &lost).is_some(),
+                d.security,
+                "{}",
+                d.key
+            );
         }
     }
     for (key, ..) in botmsg::SECURITY_ERRORS {
