@@ -344,6 +344,83 @@ async fn end_payload(app: &App, gid: Id<GuildMarker>, payload: Value) -> Result<
     Ok(())
 }
 
+/// Lets members go on in `categories` during the server lock that panic makes next. Gives what was
+/// changed, and an error when the `panic_end` job did not take one. `late`: after the start, where
+/// an end of panic that runs now must not miss one.
+async fn open_categories(
+    app: &App,
+    gid: Id<GuildMarker>,
+    categories: &[Id<ChannelMarker>],
+    late: bool,
+) -> (Vec<Value>, Result<()>) {
+    let mut made = vec![];
+    if categories.is_empty() {
+        return (made, Ok(()));
+    }
+    let taken = lock_targets(app, gid).await.unwrap_or_else(|e| {
+        tracing::warn!(
+            ?e,
+            "panic: reading roles for the category exemptions failed"
+        );
+        vec![]
+    });
+    if taken.is_empty() {
+        return (made, Ok(()));
+    }
+    let quarantine_role = match app.cfg(gid.get()).await {
+        Ok(c) => c.antinuke.quarantine_role.map(|r| r.get()),
+        Err(_) => None,
+    };
+    for &c in categories {
+        let todo = match exemptions(app, gid, c, &taken, quarantine_role).await {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!(?e, channel = c.get(), "panic: reading a category failed");
+                continue;
+            }
+        };
+        for one in todo {
+            // Saved before the change, so a crash or a lost answer still leaves a job that puts
+            // the overwrite back; putting back one that never changed does no harm.
+            made.push(one.saved.clone());
+            let saved = save_exemption(app, gid, &one.saved, late).await;
+            if let Err(e) = &saved {
+                tracing::warn!(?e, "panic: saving a category exemption failed");
+                return (made, saved);
+            }
+            if let Err(e) = put_role(app, gid, one.category, one.role, one.allow, one.deny).await {
+                tracing::warn!(?e, channel = c.get(), "panic: exempting category failed");
+            }
+        }
+    }
+    (made, Ok(()))
+}
+
+/// Adds one exemption to the `panic_end` job. An overwrite that is in it already keeps its first
+/// entry, which has it as it was before panic. The end stays at least [`START_MARGIN_SECS`] ahead.
+async fn save_exemption(app: &App, gid: Id<GuildMarker>, saved: &Value, late: bool) -> Result<()> {
+    let at = json!([{ "channel": saved["channel"], "role": saved["role"] }]);
+    let n = sqlx::query(
+        "UPDATE scheduled_jobs SET
+           payload = CASE WHEN payload->'exempt' @> $3 THEN payload
+                     ELSE jsonb_set(payload, '{exempt}', coalesce(payload->'exempt', '[]') || jsonb_build_array($2::jsonb)) END,
+           run_at = CASE WHEN payload->'ended_by' IS NULL
+                         THEN greatest(run_at, now() + make_interval(secs => $4)) ELSE run_at END
+         WHERE guild_id = $1 AND kind = 'panic_end'
+           AND (NOT $5 OR locked_until IS NULL OR locked_until < now())",
+    )
+    .bind(gid.get() as i64)
+    .bind(saved)
+    .bind(at)
+    .bind(START_MARGIN_SECS as f64)
+    .bind(late)
+    .execute(&app.pool)
+    .await?
+    .rows_affected();
+    anyhow::ensure!(n == 1, "panic_end job missing");
+    Ok(())
+}
+
 /// `by`: who started it from the dashboard (0 when the job did not say); None for a trip.
 pub async fn start(app: &App, gid: Id<GuildMarker>, cfg: &PanicCfg, by: Option<u64>) -> Result<()> {
     // The check and the insert are one step: two trips at once must not start it twice, or the
@@ -399,53 +476,12 @@ pub async fn start(app: &App, gid: Id<GuildMarker>, cfg: &PanicCfg, by: Option<u
         app.panic_runs.lock().unwrap().remove(&gid.get());
         return Err(e);
     }
-    let mut exempted = vec![];
-    let mut saved = Ok(());
     // Only a lock panic makes takes anything a category needs back.
-    let categories = if cfg.lock_on_trigger {
-        cfg.whitelisted_categories.as_slice()
-    } else {
-        &[]
+    let categories = match cfg.lock_on_trigger {
+        true => cfg.whitelisted_categories.as_slice(),
+        false => &[],
     };
-    let taken = if categories.is_empty() {
-        vec![]
-    } else {
-        match lock_targets(app, gid).await {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::warn!(
-                    ?e,
-                    "panic: reading roles for the category exemptions failed"
-                );
-                vec![]
-            }
-        }
-    };
-    let quarantine_role = match app.cfg(gid.get()).await {
-        Ok(c) => c.antinuke.quarantine_role.map(|r| r.get()),
-        Err(_) => None,
-    };
-    'categories: for &c in categories {
-        let todo = match exemptions(app, gid, c, &taken, quarantine_role).await {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::warn!(?e, channel = c.get(), "panic: reading a category failed");
-                continue;
-            }
-        };
-        for one in todo {
-            // Saved before the change, so a crash or a lost answer still leaves a job that puts
-            // the overwrite back; putting back one that never changed does no harm.
-            exempted.push(one.saved.clone());
-            saved = end_payload(app, gid, payload(&exempted, false)).await;
-            if saved.is_err() {
-                break 'categories;
-            }
-            if let Err(e) = put_role(app, gid, one.category, one.role, one.allow, one.deny).await {
-                tracing::warn!(?e, channel = c.get(), "panic: exempting category failed");
-            }
-        }
-    }
+    let (exempted, mut saved) = open_categories(app, gid, categories, false).await;
     if saved.is_ok() {
         saved = end_payload(app, gid, payload(&exempted, cfg.unlock_when_ending)).await;
     }
@@ -527,7 +563,7 @@ async fn run_steps(
                 }
             }
             PanicStep::PingWarnedRoles => {
-                let log = triggered_log();
+                let log = triggered_log(cfg.lock_on_trigger);
                 if let Err(e) =
                     send_log_pinging(app, gid.get(), LogKind::Panic, log, &cfg.warned_roles).await
                 {
@@ -645,12 +681,17 @@ pub(crate) fn heat_log(raiders: usize, secs: i64) -> Log {
     )
 }
 
-pub(crate) fn triggered_log() -> Log {
+/// `locks`: panic mode locks the server.
+pub(crate) fn triggered_log(locks: bool) -> Log {
     let alert = format!("{PANIC} **An abnormal behaviour has been detected!**");
+    let next = match locks {
+        true => "Brim will lockdown the server and run a scan.",
+        false => "Brim will run a scan. It does not lock the server, because that is off in the panic mode settings.",
+    };
     brim_logging::overlay::security_log(
         "Panic Mode Triggered! [Anti Nuke]",
         "log.panic.triggered",
-        &[("alert", &alert)],
+        &[("alert", &alert), ("next_step", next)],
     )
 }
 
@@ -917,9 +958,24 @@ async fn take_waited(
     kind: LockKind,
     key: &'static str,
 ) -> Result<bool> {
+    // A category that the start could not open stays open for members now, as the settings say.
+    let opened = match key {
+        SERVER_LOCK => {
+            let cfg = app.cfg(gid.get()).await?;
+            let all = &cfg.panic.whitelisted_categories;
+            open_categories(app, gid, all, true).await.0
+        }
+        _ => vec![],
+    };
+    let ended = async || {
+        !app.panic_runs.lock().unwrap().contains_key(&gid.get()) || !ends_later(app, gid).await
+    };
     let mut saved = false;
     let r = lockdown::lock_marked(app, gid, kind.clone(), None, &mut saved, For::Panic(key)).await;
     if !saved {
+        if ended().await || matches!(r, Ok(false)) {
+            drop_exemptions(app, gid, &opened).await;
+        }
         return r.map(|_| false);
     }
     if let Err(e) = r {
@@ -930,8 +986,11 @@ async fn take_waited(
         );
     }
     let made = created(app, gid, &kind).await;
-    let ended =
-        !app.panic_runs.lock().unwrap().contains_key(&gid.get()) || !ends_later(app, gid).await;
+    let ended = ended().await;
+    if ended {
+        // The end read the job before these were in it, or while they were made.
+        drop_exemptions(app, gid, &opened).await;
+    }
     if ended && made.is_some() && created(app, gid, &kind).await == made {
         if let Err(e) = lockdown::unlock_now(app, gid, Some(&kind)).await {
             tracing::warn!(?e, "panic: lifting a lock after the end failed");
@@ -1024,8 +1083,8 @@ pub(crate) async fn ends_later(app: &App, gid: Id<GuildMarker>) -> bool {
     .unwrap_or(true)
 }
 
-/// Puts the categories back at once when panic's server lock was not made, and empties the job's
-/// list. Only logged on failure; the end puts back what is still listed.
+/// Puts the categories back at once when panic's server lock was not made, and takes them off the
+/// job's list. Only logged on failure; the end puts back what is still listed.
 async fn drop_exemptions(app: &App, gid: Id<GuildMarker>, exempted: &[Value]) {
     if exempted.is_empty() {
         return;
@@ -1041,10 +1100,13 @@ async fn drop_exemptions(app: &App, gid: Id<GuildMarker>, exempted: &[Value]) {
         return;
     }
     let r = sqlx::query(
-        "UPDATE scheduled_jobs SET payload = payload || jsonb_build_object('exempt', '[]'::jsonb)
-         WHERE guild_id = $1 AND kind = 'panic_end'",
+        "UPDATE scheduled_jobs SET payload = payload || jsonb_build_object('exempt',
+           (SELECT coalesce(jsonb_agg(e), '[]') FROM jsonb_array_elements(payload->'exempt') e
+            WHERE NOT e = ANY($2)))
+         WHERE guild_id = $1 AND kind = 'panic_end' AND jsonb_typeof(payload->'exempt') = 'array'",
     )
     .bind(gid.get() as i64)
+    .bind(exempted)
     .execute(&app.pool)
     .await;
     if let Err(e) = r {

@@ -1391,6 +1391,77 @@ async fn panic_stops_writing_and_puts_it_back() {
     t.cleanup().await;
 }
 
+/// Discord answers nothing while panic starts: its later lock leaves a whitelisted category open as
+/// the start would have, and the end puts the category back.
+#[tokio::test]
+async fn a_late_panic_lock_leaves_its_categories_open() {
+    let Some(t) = T::new(16).await else { return };
+    const SEND: u64 = 1 << 11;
+    const VIEW: u64 = 1 << 10;
+    const CAT: u64 = 52;
+    // Members do not see this one, and may not write in the next.
+    const PRIVATE: u64 = 53;
+    const READ_ONLY: u64 = 54;
+    let (g, gid) = (t.g(0).get(), t.g(0));
+    let panic = json!({"lock_on_trigger": true, "duration_secs": 600, "unlock_when_ending": true,
+                       "whitelisted_categories": [CAT.to_string(), PRIVATE.to_string(), READ_ONLY.to_string()]});
+    t.server_config(0, t.owner(), json!({ "panic": panic }))
+        .await;
+    t.set(|m| {
+        for (c, deny) in [(PRIVATE, VIEW), (READ_ONLY, SEND)] {
+            let ow =
+                json!({"id": g.to_string(), "type": 0, "allow": "0", "deny": deny.to_string()});
+            m.overwrites.insert(c, vec![ow]);
+            m.channel_guild.insert(c, g);
+        }
+        m.members.insert((g, crate::test_support::ME), vec![7]);
+        m.roles
+            .insert(g, vec![(g, false, SEND | VIEW, 0), (7, false, 8, 5)]);
+        m.channel_guild.insert(CAT, g);
+        m.overwrites.insert(CAT, vec![]);
+        m.fail_at = Some("GET /".into());
+    });
+    let cfg = t.app.cfg(g).await.unwrap().panic.clone();
+    crate::panic::start(&t.app, gid, &cfg, None).await.unwrap();
+    let end = async || pending(&t, 0, "panic_end").await[0].0.clone();
+    assert_eq!(end().await["exempt"], json!([]));
+    t.set(|m| {
+        m.fail_at = None;
+        m.log.clear();
+    });
+    crate::panic::lock_again(&t.app, gid).await.unwrap();
+    let log = t.mock.lock().unwrap().log.clone();
+    let at = |what: &str| log.iter().position(|l| l.starts_with(what));
+    let open = at(&format!("PUT /channels/{CAT}/permissions/{g}")).expect("the category is closed");
+    let locked = |l: &&String| l.starts_with(&format!("PATCH /guilds/{g}/roles/{g}"));
+    let last = log.iter().rposition(|l| locked(&l)).expect("no lock");
+    assert!(open < last, "{log:?}");
+    let now = end().await;
+    assert_eq!(now["locked_server"], true);
+    assert_eq!(now["exempt"].as_array().unwrap().len(), 2, "{now}");
+    let put = |c: u64| {
+        let mut all = log.iter();
+        all.find(|l| l.starts_with(&format!("PUT /channels/{c}/")))
+    };
+    assert!(
+        put(READ_ONLY).is_none(),
+        "members write where they could not"
+    );
+    let hidden = put(PRIVATE).unwrap().splitn(3, ' ').nth(2).unwrap();
+    let hidden: Value = serde_json::from_str(hidden).unwrap();
+    let bits = |k: &str| hidden[k].as_str().unwrap().parse::<u64>().unwrap();
+    assert_eq!(bits("allow") & VIEW, 0, "{hidden}");
+    assert_eq!(bits("deny"), VIEW, "{hidden}");
+    crate::panic::end(&t.app, gid, &now).await.unwrap();
+    assert_eq!(
+        t.calls(&format!("DELETE /channels/{CAT}/permissions/{g}")),
+        1
+    );
+    t.exec("DELETE FROM lock_snapshots WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+    t.cleanup().await;
+}
+
 /// A lock of the channels makes the quarantine channel read only for the quarantine role, which
 /// the main roles' lock does not reach, and the unlock puts its overwrite back.
 #[tokio::test]

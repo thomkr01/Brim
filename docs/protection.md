@@ -15,7 +15,7 @@ A nuke is a mass ban, a mass kick, or many changes to channels, roles or webhook
 
 ## Panic mode
 
-Panic mode starts when many accounts go into quarantine, or when Auto Mod punishes many members, in a short time. It locks the server for a short time. If Discord does not answer, Brim says so in the log and tries the lock again until panic mode ends or staff unlock the server. At the end, Brim sends one report. It tells you who it contained and what it restored. One page holds both triggers and the response.
+Panic mode starts when many accounts go into quarantine, or when Auto Mod punishes many members, in a short time. It locks the server for a short time, unless you turn that off. The categories you whitelist stay open for members, also when Brim can lock only later. If Discord does not answer, Brim says so in the log and tries the lock again until panic mode ends or staff unlock the server. At the end, Brim sends one report. It tells you who it contained and what it restored. One page holds both triggers and the response.
 
 ## Join gate and join raid
 

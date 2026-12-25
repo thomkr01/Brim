@@ -602,8 +602,11 @@ fn every_panic_log_reads_as_before() {
             .text(&format!(
                 "{ARROW} Brim will lockdown the server and run a scan."
             )),
-        panic::triggered_log(),
+        panic::triggered_log(true),
     );
+    let off = panic::triggered_log(false).build();
+    let off = off.description.unwrap();
+    assert!(off.contains("does not lock the server"), "{off}");
     check(
         Log::new("Panic Mode Lockdown", ALERT)
             .text(&format!("{YES} **The server has been locked down.**")),

@@ -1514,6 +1514,11 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
         "Flagged accounts joining for the next `10 minutes` will be **banned**.",
     ),
     (
+        "next_step",
+        "What Brim does now",
+        "Brim will lockdown the server and run a scan.",
+    ),
+    (
         "caught_link",
         "The link to every caught account (empty without a page)",
         "▸ [Every caught account](https://example.com)",
@@ -2990,7 +2995,7 @@ pub const SECURITY_LOGS: &[(&str, &str, u32, &[&str], &[(&str, &str, bool)])] = 
     ("log.anti_nuke.log_channel_lock_changed", "Anti-nuke: log channel lock changed", ALERT, &["{by} changed the permissions on the log channel #{channel.name} so others could delete messages or the channel. Brim put the lock back."], &[]),
     ("log.anti_nuke.log_messages_deleted", "Anti-nuke: messages deleted in a log channel", ALERT, &["{by} deleted {count} message(s) in the log channel {channel}. Deleted messages cannot be brought back."], &[]),
     ("log.panic.heat_panic", "Panic: heat panic mode triggered", ALERT, &["[arrow] {count} raiders will be timed out on every message for {duration}."], &[]),
-    ("log.panic.triggered", "Panic: panic mode triggered", ALERT, &["{alert}", "[arrow] Brim will lockdown the server and run a scan."], &[]),
+    ("log.panic.triggered", "Panic: panic mode triggered", ALERT, &["{alert}", "[arrow] {next_step}"], &[]),
     ("log.panic.lockdown", "Panic: server locked down", ALERT, &["{alert}"], &[]),
     ("log.panic.lock_waits", "Panic: server not locked yet", ALERT, &["The server is not fully locked yet, because Discord did not answer. Members may still write. Brim tries again in a minute."], &[]),
     ("log.panic.report", "Panic: panic mode report", DONE, &["{quarantined}", "**Backup System Report:**", "{backup_result}", "Error|{error}", "Failed|{failed_steps}"], &[("Roles", "{backup_roles}", true), ("Channels", "{backup_channels}", true), ("Categories", "{backup_categories}", true), ("Webhooks", "{backup_webhooks}", true), ("Settings", "{backup_settings}", true)]),
