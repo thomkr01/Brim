@@ -1588,3 +1588,81 @@ async fn a_spam_lock_waits_for_discord() {
     }
     end(&t).await;
 }
+
+/// A role that was deleted before the lock and is made again during it: the lock takes from it what
+/// it would have taken, and the unlock gives it back. The same for a staff role.
+#[tokio::test]
+async fn a_role_made_again_during_a_lock_is_locked_too() {
+    let Some(t) = T::new(19).await else { return };
+    const AGAIN: u64 = 71;
+    const PING: u64 = 1 << 17;
+    let kinds = [
+        LockKind::Server,
+        LockKind::Role,
+        LockKind::All,
+        LockKind::Blind,
+    ];
+    for (i, kind) in kinds.into_iter().enumerate() {
+        // Nobody but members with the main role may write or see.
+        let gid = table(&t, i as u64, true, 0, true).await;
+        let had = VIEW | SEND | PING;
+        for (old, perms) in [(STAFF, MANAGE), (MEMBER, had)] {
+            let at = format!("{kind:?} {old}");
+            let g = gid.get();
+            t.set(|m| {
+                let l = m.live.get_mut(&g).unwrap();
+                l.roles.retain(|r| bits(&r["id"]) != old);
+            });
+            lock(&t.app, gid, kind.clone()).await.unwrap();
+            t.set(|m| {
+                let made = json!({"permissions": perms.to_string(), "position": 1});
+                m.live.get_mut(&g).unwrap().role(AGAIN, made);
+            });
+            // As the restore does before: every setting names the new role.
+            if old == MEMBER {
+                let main = json!({"lockdown": {"main_roles": [AGAIN.to_string()]}});
+                sqlx::query("UPDATE guild_config SET config = config || $2 WHERE guild_id = $1")
+                    .bind(g as i64)
+                    .bind(main)
+                    .execute(&t.app.pool)
+                    .await
+                    .unwrap();
+                t.app.forget_cfg(g);
+            } else {
+                sqlx::query(
+                    "UPDATE permit_roles SET role_id = $2 WHERE guild_id = $1 AND role_id = 30",
+                )
+                .bind(g as i64)
+                .bind(AGAIN as i64)
+                .execute(&t.app.pool)
+                .await
+                .unwrap();
+            }
+            relink_roles(&t.app, gid, &[(old, AGAIN)].into_iter().collect()).await;
+            let now = || {
+                let all = state(&t, gid).0;
+                all.iter().find(|r| r.0 == AGAIN).unwrap().1
+            };
+            let taken = match (old, &kind) {
+                (STAFF, LockKind::Role | LockKind::All) => MANAGE,
+                (STAFF, _) => 0,
+                (_, LockKind::Role) => PING,
+                (_, LockKind::Blind) => had,
+                _ => SEND | PING,
+            };
+            assert_eq!(now() & perms, perms & !taken, "{at}");
+            if old == STAFF {
+                let writes = kind != LockKind::Role;
+                assert_eq!(now() & SEND != 0, writes, "{at}: staff cannot go on");
+            }
+            held_as_written(&t, gid, &at).await;
+            unlock(&t.app, gid, None).await.unwrap();
+            assert_eq!(now(), perms, "{at}");
+            t.set(|m| {
+                let l = m.live.get_mut(&g).unwrap();
+                l.roles.retain(|r| bits(&r["id"]) != AGAIN);
+            });
+        }
+    }
+    end(&t).await;
+}

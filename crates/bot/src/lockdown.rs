@@ -1437,7 +1437,8 @@ async fn forget_timers(app: &App, gid: Id<GuildMarker>, kind: &LockKind) {
 
 /// A role a restore made again (old id -> new id) under an active lock comes with the backup's
 /// permissions, so it would be the one main role still writing. Locks it as the lock locked the
-/// old one and moves the snapshot's entry to the new id, so the unlock gives it back. Only logged.
+/// old one and moves the snapshot's entry to the new id, so the unlock gives it back. A role that was
+/// gone before the lock is planned now, as the lock would have. Only logged.
 pub async fn relink_roles(
     app: &App,
     gid: Id<GuildMarker>,
@@ -1457,14 +1458,12 @@ async fn relink_roles_now(
     let locks = store::locks(&app.pool, gid.get()).await?;
     // The map also names what a restore found in its place. The lock knows those as they were.
     let moved_to = |r: &u64| map.get(r).copied().filter(|n| n != r);
-    let known = locks.iter().flat_map(|s| {
-        let roles = s.role_perms.iter().chain(&s.given).map(|r| r.0);
-        roles.chain(s.channel_denies.iter().map(|o| o.1))
-    });
-    if !known.into_iter().any(|r| moved_to(&r).is_some()) {
+    if locks.iter().all(|s| s.is_left()) || map.iter().all(|(old, new)| old == new) {
         return Ok(());
     }
-    let live = role_perms(app, gid).await?;
+    let seen = seen(app, gid).await?;
+    let free = seen.without(locks.iter());
+    let live: Vec<(u64, u64)> = seen.roles.iter().map(|r| (r.id, r.perms)).collect();
     // Every lock's entry moves to the new id first, so a failed PATCH or a crash still leaves an
     // unlock that knows the role; then one PATCH per role takes what all its locks take.
     let mut strip: std::collections::BTreeSet<u64> = Default::default();
@@ -1510,6 +1509,25 @@ async fn relink_roles_now(
         }
         for o in snap.prior.iter_mut() {
             o.1 = moved_to(&o.1).unwrap_or(o.1);
+        }
+        if let Some(kind) = snap.kind.clone() {
+            let all = plan(&kind, gid.get(), seen.who(), &free, snap.voice).snapshot;
+            let roles = map.iter().filter(|(old, new)| old != new).map(|m| *m.1);
+            for role in roles {
+                let mut known = snap.role_perms.iter().chain(&snap.given);
+                if known.any(|r| r.0 == role) {
+                    continue;
+                }
+                let of = |list: &[(u64, u64)]| list.iter().find(|r| r.0 == role).copied();
+                let (before, given) = (of(&all.role_perms), of(&all.given));
+                snap.role_perms.extend(before);
+                snap.masks.extend(before.and(of(&all.masks)));
+                snap.given.extend(given);
+                if before.or(given).is_some() {
+                    strip.insert(role);
+                    changed = true;
+                }
+            }
         }
         if changed {
             // Not `save_lock`: the lock keeps its state and its age, which tells it apart.
