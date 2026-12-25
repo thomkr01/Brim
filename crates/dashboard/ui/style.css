@@ -264,7 +264,8 @@ button.back { display:inline-flex; align-items:center; gap:var(--space-8); } but
 button.x .i, button.link .i, h3 > button.ghost .i { width:1.15em; height:1.15em; }
 /* Info icon (assets/icons/info.svg) with the design spec's tooltip card. */
 .tip { display:inline-grid; place-items:center; width:20px; height:20px; margin-left:8px; vertical-align:middle; position:relative; cursor:help; flex:none; border-radius:50%; }
-.tip .i, .tip svg { width:20px; height:20px; display:block; }
+/* The mark's size is set on its box (.tip .i) only; the drawing fills that box, so a smaller mark stays centred. */
+.tip .i { width:20px; height:20px; display:block; } .tip svg { display:block; width:100%; height:100%; }
 /* Only the icon grows: scaling the whole .tip would scale the card too and push it past the edge. */
 .tip:focus-visible { outline:2px solid var(--focus); }
 .tip .bubble, .copyvar .bubble { position:absolute; z-index:20; bottom:calc(100% + 12px); left:50%; transform:translate(calc(-50% + var(--dx, 0px)), 4px); width:max-content; max-width:min(280px, calc(80 * var(--vw))); background:#0c0c0c; border:1px solid var(--line); border-radius:var(--radius-row); padding:var(--space-12) var(--space-16); white-space:normal; color:#f5f5f5; font:400 var(--fs-caption)/1.5 Poppins, sans-serif; text-align:left; text-transform:none; box-shadow:0 10px 30px #0007; opacity:0; pointer-events:none; transition:opacity var(--dur) var(--ease), transform var(--dur) var(--ease); }
@@ -449,7 +450,7 @@ main > p:has(> .working:only-child) { display:grid; place-items:center; min-heig
 /* Info icons, Misc, AutoMod pause */
 .row label .tip { margin-left:8px; } .lw { white-space:nowrap; }
 .chip.warn { background:var(--warn); color:#000; }
-.chip.warn .tip { width:14px; height:14px; margin-left:4px; } .chip.warn .tip .i, .chip.warn .tip svg { width:14px; height:14px; }
+.chip.warn .tip { width:14px; height:14px; margin-left:4px; } .chip.warn .tip .i { width:14px; height:14px; }
 
 /* Security score fixes */
 .modal p.muted { white-space:pre-line; } .modal p.wrapline { overflow-wrap:anywhere; margin:0; }

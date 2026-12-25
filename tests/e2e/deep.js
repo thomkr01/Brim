@@ -765,6 +765,12 @@ const findOverflow = () => {
     const edges = [...new Set(firsts.map((x) => Math.round(x.left)))];
     if (edges.length > 1) bad.push(`lines of a list row start at ${edges.join(' and ')}: "${li.textContent.trim().slice(0, 30)}"`);
   }
+  // An icon is drawn inside its own box, so the box centres it: a larger drawing hangs out and stands off centre.
+  for (const svg of document.querySelectorAll('main .i > svg')) {
+    if (!vis(svg)) continue;
+    const r = svg.getBoundingClientRect(), b = svg.parentElement.getBoundingClientRect();
+    if (r.width > b.width + 1 || r.height > b.height + 1) bad.push(`icon drawn outside its box in ${name(svg.parentElement.parentElement)}${svg.closest('[aria-label]') ? ` ("${svg.closest('[aria-label]').getAttribute('aria-label').slice(0, 30)}")` : ''}`);
+  }
   // A hidden part takes no room in a row: an invisible item of a flex row leaves a hole between the parts around it.
   for (const el of document.querySelectorAll('main *')) {
     const c = getComputedStyle(el), p = el.parentElement && getComputedStyle(el.parentElement);
