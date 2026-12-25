@@ -411,17 +411,15 @@ async fn decide(
     Json(b): Json<Decision>,
 ) -> Res {
     writer(&st, &s, guild).await?;
+    let r = store::review(&st.db, guild, rid).await?;
     store::decide(&st.db, guild, id, rid, s.user_id, b.accept, &b.reason)
         .await?
         .map_err(bad)?;
     let what = if b.accept { "accepted" } else { "denied" };
-    audit(
-        &st,
-        &s,
-        guild,
-        format!("{what} response #{rid} of the form #{id}"),
-    )
-    .await?;
+    if let Some(r) = r {
+        let what = format!("{what} response #{} of the form “{}”", r.number, r.name);
+        audit(&st, &s, guild, what).await?;
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -482,7 +480,10 @@ async fn open_ticket(
         &st,
         &s,
         guild,
-        format!("asked for a ticket for response #{rid} of the form #{id}"),
+        format!(
+            "asked for a ticket for response #{} of the form “{}”",
+            r.number, r.name
+        ),
     )
     .await?;
     Ok(Json(json!({"ok": true})))
