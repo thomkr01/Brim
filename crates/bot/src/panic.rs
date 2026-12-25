@@ -24,7 +24,7 @@ use crate::{
     app::{App, PanicRun},
     backup,
     events::{send_log, send_log_pinging},
-    lockdown,
+    lockdown::{self, For},
 };
 
 /// True while heat panic is on for the guild and `user` is one of its raiders.
@@ -918,7 +918,7 @@ async fn take_waited(
     key: &'static str,
 ) -> Result<bool> {
     let mut saved = false;
-    let r = lockdown::lock_marked(app, gid, kind.clone(), None, &mut saved, Some(key)).await;
+    let r = lockdown::lock_marked(app, gid, kind.clone(), None, &mut saved, For::Panic(key)).await;
     if !saved {
         return r.map(|_| false);
     }
@@ -1001,7 +1001,7 @@ async fn covered(app: &App, gid: Id<GuildMarker>, kind: &LockKind) -> bool {
 async fn take_lock(app: &App, gid: Id<GuildMarker>, kind: LockKind, key: &'static str) -> bool {
     own_lock(app, gid, key, true).await;
     let mut saved = false;
-    let r = lockdown::lock_marked(app, gid, kind, None, &mut saved, Some(key)).await;
+    let r = lockdown::lock_marked(app, gid, kind, None, &mut saved, For::Panic(key)).await;
     if let Err(e) = r {
         tracing::warn!(?e, key, "panic: locking the server failed");
     }

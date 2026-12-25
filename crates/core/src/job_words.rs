@@ -198,6 +198,11 @@ pub const WORDS: &[Words] = &[
         "undoing changes from the Revert Center",
         Do("Open the Revert Center and undo what is left there."),
     ),
+    whole(
+        "auto_lock",
+        "locking the server against spam",
+        Do("Lock the server on the dashboard's Lockdown page while the spam goes on."),
+    ),
     one(
         "raid_punish",
         "removing a raider",
@@ -473,6 +478,7 @@ pub const WORDS: &[Words] = &[
 pub const DROPPED_ON_RETURN: &[&str] = &[
     // They lock, punish or take something away.
     "lock",
+    "auto_lock",
     "panic_start",
     "panic_resume",
     "panic_lock",
@@ -699,7 +705,7 @@ pub async fn unlocked(
         "DELETE FROM jobs_given_up WHERE guild_id = $1 AND (
            (kind = 'unlock' AND ($3 OR payload->'lock' = ANY($2)))
            OR (kind = 'lock' AND payload ? 'finish' AND ($3 OR payload->'finish' = ANY($2)))
-           OR (kind IN ('panic_end', 'panic_lock') AND $3))",
+           OR (kind IN ('panic_end', 'panic_lock', 'auto_lock') AND $3))",
     )
     .bind(guild)
     .bind(open)

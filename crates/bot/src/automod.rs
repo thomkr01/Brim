@@ -1,5 +1,5 @@
 //! Message heat -> strikes -> timeouts, mention-triggered lockdown.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use brim_automod::{
     filters,
     heat::{heat, Breakdown, HeatCfg, MsgFacts, Post, Whitelist, STRIKE_RANK},
@@ -181,19 +181,118 @@ async fn check(app: &App, m: &Message, pass: Pass) -> Result<()> {
     r
 }
 
-/// The mention spam lockdown, and its log once the lock is on. A failure is only logged.
+/// The mention spam lockdown.
 async fn mention_lock(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>, kind: LockKind) {
-    let locked = lockdown::lock(app, gid, kind).await.unwrap_or_else(|e| {
-        tracing::warn!(?e, "mention spam lockdown failed");
-        false
-    });
-    if locked {
-        lockdown::count(app, gid, "lockdown", "automod", 1);
-        let log = locked_log(user.get(), "Mention spam");
+    let why = Some((user.get().to_string(), "Mention spam".into()));
+    let cause = "automod".into();
+    auto_lock(app, gid, AutoLock { kind, cause, why }).await;
+}
+
+/// A lock that a rule makes by itself, not staff.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct AutoLock {
+    #[serde(rename = "lock")]
+    pub kind: LockKind,
+    /// The cause in the stats.
+    pub cause: String,
+    /// The member's id and the reason, for the log. None: no log of its own.
+    pub why: Option<(String, String)>,
+}
+
+/// The job that makes an [`AutoLock`] when Discord did not answer at the first try.
+pub(crate) const LOCK_JOB: &str = "auto_lock";
+/// When it runs first.
+const LOCK_AGAIN: i64 = 10;
+
+/// Locks the server now, or leaves it to [`LOCK_JOB`]. A failure is only logged.
+pub(crate) async fn auto_lock(app: &App, gid: Id<GuildMarker>, lock: AutoLock) {
+    let Err(e) = auto_lock_now(app, gid, &lock, lockdown::For::Asked).await else {
+        return;
+    };
+    tracing::warn!(?e, "an automatic lockdown failed, its job tries again");
+    // One job per lock: each message of the spam asks for it again.
+    let queued = sqlx::query(
+        "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
+         SELECT $1, $2, $3, now() + make_interval(secs => $4)
+         WHERE NOT EXISTS (SELECT 1 FROM scheduled_jobs
+                           WHERE guild_id = $1 AND kind = $2 AND payload->'lock' = $3->'lock')",
+    )
+    .bind(gid.get() as i64)
+    .bind(LOCK_JOB)
+    .bind(sqlx::types::Json(&lock))
+    .bind(LOCK_AGAIN as f64)
+    .execute(&app.pool)
+    .await;
+    if let Err(e) = queued {
+        tracing::warn!(?e, "queueing the next try of an automatic lockdown failed");
+    }
+}
+
+/// Runs [`LOCK_JOB`]. The scheduler tries it again when Discord still does not answer.
+pub(crate) async fn auto_lock_job(
+    app: &App,
+    gid: Id<GuildMarker>,
+    job: &brim_core::jobs::Job,
+) -> Result<()> {
+    let lock: AutoLock =
+        serde_json::from_value(job.payload.clone()).context("bad auto_lock payload")?;
+    auto_lock_now(app, gid, &lock, lockdown::For::Job(job.id)).await
+}
+
+async fn auto_lock_now(
+    app: &App,
+    gid: Id<GuildMarker>,
+    lock: &AutoLock,
+    who: lockdown::For<'_>,
+) -> Result<()> {
+    if !lockdown::lock_job(app, gid, lock.kind.clone(), None, who).await? {
+        return Ok(());
+    }
+    let cause = match lock.cause.as_str() {
+        "discord_automod" => "discord_automod",
+        _ => "automod",
+    };
+    lockdown::count(app, gid, "lockdown", cause, 1);
+    if let Some((member, reason)) = &lock.why {
+        let whole = !lockdown::is_cut(app, gid, &lock.kind)
+            .await
+            .unwrap_or(false);
+        let log = locked_log(member.parse().unwrap_or_default(), reason, whole);
         if let Err(e) = send_log(app, gid.get(), LogKind::Panic, log).await {
             tracing::warn!(?e, "lockdown log failed");
         }
     }
+    Ok(())
+}
+
+/// Staff unlocked `which` (or everything): a lock of that part that still waits is not made.
+pub(crate) async fn forget_auto_locks(
+    app: &App,
+    gid: Id<GuildMarker>,
+    which: Option<&LockKind>,
+) -> Result<()> {
+    let waits: Vec<(i64, serde_json::Value)> = sqlx::query_as(
+        "SELECT id, payload->'lock' FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2",
+    )
+    .bind(gid.get() as i64)
+    .bind(LOCK_JOB)
+    .fetch_all(&app.pool)
+    .await?;
+    let ended = |lock: serde_json::Value| {
+        let kind = serde_json::from_value::<LockKind>(lock);
+        which.is_none_or(|w| kind.is_ok_and(|k| k.overlaps(w)))
+    };
+    let ids: Vec<i64> = waits
+        .into_iter()
+        .filter_map(|(id, lock)| ended(lock).then_some(id))
+        .collect();
+    if !ids.is_empty() {
+        sqlx::query("DELETE FROM scheduled_jobs WHERE id = ANY($1)")
+            .bind(ids)
+            .execute(&app.pool)
+            .await?;
+    }
+    Ok(())
 }
 
 /// `slow` gets the auto slowmode settings when this message tripped one, `lock` the lock kind
@@ -1125,18 +1224,9 @@ async fn strike_member(
             tracing::warn!(?e, "automod log failed");
         }
     }
-    let locked = strike_cap_lock(app, cfg, gid, user, act.strike).await;
+    strike_cap_lock(app, cfg, gid, user, act.strike).await;
     // The strike is saved: whatever failed since, this pass punished.
-    match failed {
-        // The failed timeout is what the caller must see; the lockdown error is only logged then.
-        Some(e) => {
-            if let Err(l) = locked {
-                tracing::warn!(?l, "strike-cap lockdown failed");
-            }
-            Err(punished(e))
-        }
-        None => locked.map_err(punished),
-    }
+    failed.map_or(Ok(()), |e| Err(punished(e)))
 }
 
 /// Test mode: the punishment of the member's next strike, in words. The strike is not saved; the
@@ -1184,27 +1274,22 @@ pub(crate) async fn strike_cap_lock(
     gid: Id<GuildMarker>,
     user: Id<UserMarker>,
     strike: u32,
-) -> Result<()> {
+) {
     let lock = &cfg.automod.auto_lockdown;
-    if lock.enabled
-        && lock.strikes.is_some_and(|n| strike >= n)
-        && lockdown::lock(app, gid, cfg.lockdown_prefs.kind()).await?
-    {
-        lockdown::count(app, gid, "lockdown", "automod", 1);
-        send_log(
-            app,
-            gid.get(),
-            LogKind::Panic,
-            locked_log(user.get(), &format!("Reached strike `{strike}`")),
-        )
-        .await?;
+    if lock.enabled && lock.strikes.is_some_and(|n| strike >= n) {
+        let kind = cfg.lockdown_prefs.kind();
+        let why = Some((user.get().to_string(), format!("Reached strike `{strike}`")));
+        let cause = "automod".into();
+        auto_lock(app, gid, AutoLock { kind, cause, why }).await;
     }
-    Ok(())
 }
 
-/// The panic log of a lockdown automod started.
-pub(crate) fn locked_log(member: u64, reason: &str) -> Log {
-    let alert = format!("{YES} **The server has been locked down.**");
+/// The panic log of a lockdown automod started. `whole`: Discord did all of it.
+pub(crate) fn locked_log(member: u64, reason: &str, whole: bool) -> Log {
+    let alert = match whole {
+        true => format!("{YES} **The server has been locked down.**"),
+        false => "**The server is not fully locked yet, because Discord did not answer.** Members may still write. Brim tries again in a minute.".into(),
+    };
     brim_logging::overlay::security_log(
         "Server Locked",
         "log.panic.server_locked",
@@ -1490,7 +1575,7 @@ async fn filter_action(
                     let mut st = store::load_strikes(&app.pool, gid.get(), uid.get()).await?;
                     let act = strike(&mut st, &cfg.automod.strike, now_ms());
                     store::save_strikes(&app.pool, gid.get(), uid.get(), &st).await?;
-                    strike_cap_lock(app, cfg, gid, uid, act.strike).await?;
+                    strike_cap_lock(app, cfg, gid, uid, act.strike).await;
                 }
                 anyhow::Ok(())
             };

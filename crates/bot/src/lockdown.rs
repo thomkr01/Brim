@@ -162,6 +162,7 @@ async fn put_overwrite(
 
 /// Locks the guild unless an active lock already covers the same part (its snapshot would save
 /// locked perms).
+#[cfg(test)]
 pub async fn lock(app: &App, gid: Id<GuildMarker>, kind: LockKind) -> Result<bool> {
     lock_for(app, gid, kind, None).await
 }
@@ -189,7 +190,18 @@ pub async fn lock_saving(
     secs: Option<i64>,
     saved: &mut bool,
 ) -> Result<bool> {
-    lock_marked(app, gid, kind, secs, saved, None).await
+    lock_marked(app, gid, kind, secs, saved, For::Asked).await
+}
+
+/// Who a lock is for ([`lock_marked`]).
+#[derive(Clone, Copy)]
+pub(crate) enum For<'a> {
+    /// Whoever asked for it now.
+    Asked,
+    /// Panic mode: the key that marks the lock as its own (`panic::own_lock`).
+    Panic(&'a str),
+    /// The scheduled job with this id. An unlock that took the job away ended what it was for.
+    Job(i64),
 }
 
 /// [`lock_for`] for a job. Once the lock is saved, or meets one that Discord cut off, its `finish`
@@ -200,31 +212,37 @@ pub(crate) async fn lock_job(
     gid: Id<GuildMarker>,
     kind: LockKind,
     secs: Option<i64>,
+    who: For<'_>,
 ) -> Result<bool> {
     let mut saved = false;
-    let e = match lock_saving(app, gid, kind.clone(), secs, &mut saved).await {
+    let e = match lock_marked(app, gid, kind.clone(), secs, &mut saved, who).await {
         Ok(locked) => return Ok(locked),
         Err(e) => e,
     };
-    let cut = store::locking(&app.pool, gid.get()).await?;
-    let mut cut = cut.iter().filter_map(|s| s.kind.as_ref());
-    if !saved && !cut.any(|k| k.overlaps(&kind)) {
+    if !saved && !is_cut(app, gid, &kind).await? {
         return Err(e);
     }
     tracing::warn!(?e, "a lock was cut off, its own job finishes it");
     Ok(saved)
 }
 
-/// [`lock_saving`] that, with `panic_key`, marks the lock as panic's own (`panic::own_lock`) right
-/// after its snapshot is saved, while no other lock or unlock of the guild can run: an unlock or a
-/// second lock then always sees the mark.
-pub async fn lock_marked(
+/// Whether Discord cut off a lock of this part that is still not finished.
+pub(crate) async fn is_cut(app: &App, gid: Id<GuildMarker>, kind: &LockKind) -> Result<bool> {
+    let cut = store::locking(&app.pool, gid.get()).await?;
+    let mut cut = cut.iter().filter_map(|s| s.kind.as_ref());
+    Ok(cut.any(|k| k.overlaps(kind)))
+}
+
+/// [`lock_saving`] that, for panic mode, marks the lock as panic's own right after its snapshot is
+/// saved, while no other lock or unlock of the guild can run: an unlock or a second lock then
+/// always sees the mark.
+pub(crate) async fn lock_marked(
     app: &App,
     gid: Id<GuildMarker>,
     kind: LockKind,
     secs: Option<i64>,
     saved: &mut bool,
-    panic_key: Option<&str>,
+    who: For<'_>,
 ) -> Result<bool> {
     // A typed or dashboard duration has no upper bound; a huge one would overflow the end time.
     let secs = secs.map(|s| s.min(MAX_LOCK_SECS));
@@ -243,6 +261,16 @@ pub async fn lock_marked(
     crate::discord_edit::protection(app, gid).await;
     // Held until the lock is applied: a second lock waits, then sees this one as active.
     let _one = exclusive(app, gid).await;
+    if let For::Job(id) = who {
+        let there = "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE id = $1)";
+        let there: bool = sqlx::query_scalar(there)
+            .bind(id)
+            .fetch_one(&app.pool)
+            .await?;
+        if !there {
+            return Ok(false);
+        }
+    }
     keep_stopped(app, gid).await?;
     // A lock of this part that Discord or a restart cut off is no reason to do nothing: it is
     // finished first (the retry of a failed lock job, or a second press).
@@ -278,7 +306,7 @@ pub async fn lock_marked(
     forget_locks(gid.get());
     r?;
     *saved = true;
-    if let Some(key) = panic_key {
+    if let For::Panic(key) = who {
         crate::panic::own_lock(app, gid, key, true).await;
     }
     let done = apply(app, gid, plan.snapshot, ops).await;
@@ -288,7 +316,7 @@ pub async fn lock_marked(
         finish_later(app, gid, &kind).await?;
     }
     locked(app, gid, &kind, plan.kept, &done?).await?;
-    if panic_key.is_some() {
+    if matches!(who, For::Panic(_)) {
         count(app, gid, "lockdown", "panic", 1);
     }
     Ok(true)
@@ -1547,6 +1575,17 @@ pub async fn unlock(app: &App, gid: Id<GuildMarker>, which: Option<&LockKind>) -
     Ok(n)
 }
 
+/// [`unlock`] that staff asked for: it also ends the wait of a lock that a rule still wants to make
+/// ([`crate::automod::auto_lock`]). The end of panic mode or of a timer does not.
+pub(crate) async fn unlock_by_staff(
+    app: &App,
+    gid: Id<GuildMarker>,
+    which: Option<&LockKind>,
+) -> Result<usize> {
+    crate::automod::forget_auto_locks(app, gid, which).await?;
+    unlock(app, gid, which).await
+}
+
 /// How often Brim tries a part of an unlock that Discord refuses, and the wait in between. A try
 /// that Discord did not answer does not count.
 const UNLOCK_TRIES: u8 = 4;
@@ -2276,7 +2315,7 @@ pub async fn command(
                 .collect::<Vec<_>>()
                 .join(" + "),
         };
-        return Ok(match unlock(app, gid, kind.as_ref()).await? {
+        return Ok(match unlock_by_staff(app, gid, kind.as_ref()).await? {
             0 => fail_key(app, gid, lift, "reply.lock.nothing_to_unlock", &[]).await,
             n => {
                 count(app, gid, "unlock", "staff", n);

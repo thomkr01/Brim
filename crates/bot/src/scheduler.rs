@@ -102,6 +102,7 @@ async fn dispatch(app: &Arc<App>, job: &Job) -> Result<()> {
         job.kind.as_str(),
         "lock"
             | "raid_lock"
+            | crate::automod::LOCK_JOB
             | "raid_punish"
             | "panic_start"
             | "panic_resume"
@@ -152,7 +153,14 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
                 .or_else(|| p["channel"].as_str()?.parse().ok());
             let kind = kind_from(p["kind"].as_str().unwrap_or_default(), channel)
                 .context("job payload has no valid lock kind")?;
-            let locked = lockdown::lock_job(app, gid, kind, p["duration_s"].as_i64()).await?;
+            let locked = lockdown::lock_job(
+                app,
+                gid,
+                kind,
+                p["duration_s"].as_i64(),
+                lockdown::For::Asked,
+            )
+            .await?;
             lockdown::count(app, gid, "lockdown", "staff", locked.into());
         }
         // Timed unlocks name their lock; older jobs and the dashboard's lift everything.
@@ -162,8 +170,10 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
                 lockdown::channel_gone(app, gid, k).await?;
                 return Ok(true);
             }
+            let staff = which.is_none() || !job.payload["by"].is_null();
             let n = match job.payload["left"] == true {
                 true => lockdown::unlock_left(app, gid, which.as_ref()).await?,
+                false if staff => lockdown::unlock_by_staff(app, gid, which.as_ref()).await?,
                 false => lockdown::unlock(app, gid, which.as_ref()).await?,
             };
             let by = if which.is_some() { "timer" } else { "staff" };
@@ -192,6 +202,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             }
         }
         "panic_end" => panic::end(app, gid, &job.payload).await?,
+        crate::automod::LOCK_JOB => crate::automod::auto_lock_job(app, gid, job).await?,
         panic::LOCK_JOB => Box::pin(panic::lock_again(app, gid)).await?,
         panic::RESUME_JOB => Box::pin(panic::resume(app, gid)).await?,
         "panic_start" => {

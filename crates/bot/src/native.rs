@@ -25,7 +25,7 @@ use crate::{
     commands::timeout,
     events::send_log,
     joingate::punish,
-    lockdown, reports,
+    reports,
 };
 
 /// Recent hits of rules with a mention scope, by (guild, rule, member or 0 for the server).
@@ -628,8 +628,13 @@ async fn native_action(
                 "" => Some(cfg.lockdown_prefs.kind()),
                 _ => kind_from(sub, e.channel_id.map(|c| c.get())),
             } {
-                let locked = lockdown::lock(app, gid, kind).await?;
-                lockdown::count(app, gid, "lockdown", "discord_automod", locked.into());
+                let cause = "discord_automod".into();
+                let lock = crate::automod::AutoLock {
+                    kind,
+                    cause,
+                    why: None,
+                };
+                crate::automod::auto_lock(app, gid, lock).await;
             }
         }
     }

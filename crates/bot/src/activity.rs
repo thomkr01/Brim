@@ -147,7 +147,8 @@ async fn heat_up(
         if let Err(e) = send_log(app, gid.get(), LogKind::AutoMod, log).await {
             tracing::warn!(?e, "automod log failed");
         }
-        return strike_cap_lock(app, cfg, gid, user, act.strike).await;
+        strike_cap_lock(app, cfg, gid, user, act.strike).await;
+        return Ok(());
     }
     // As for messages: a failed timeout, case or log never skips the strike-cap lockdown.
     let timed = timeout(app, gid, user, secs, "Automod").await;
@@ -177,7 +178,7 @@ async fn heat_up(
             }
         }
     }
-    strike_cap_lock(app, cfg, gid, user, act.strike).await?;
+    strike_cap_lock(app, cfg, gid, user, act.strike).await;
     timed
 }
 

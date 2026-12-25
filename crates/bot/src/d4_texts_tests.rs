@@ -622,7 +622,7 @@ fn every_panic_log_reads_as_before() {
                 .text(&format!("{YES} **The server has been locked down.**"))
                 .user("Member", 6)
                 .line("Reason", reason),
-            automod::locked_log(6, reason),
+            automod::locked_log(6, reason, true),
         );
     }
 }

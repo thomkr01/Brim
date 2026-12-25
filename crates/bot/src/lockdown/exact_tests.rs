@@ -1457,3 +1457,67 @@ async fn a_lost_answer_leaves_no_second_notice() {
     assert_eq!(t.calls(&format!("DELETE /channels/{own}")), 0);
     end(&t).await;
 }
+
+/// A lock against spam that Discord did not answer is made by its job, once, and not after staff
+/// unlocked the server.
+#[tokio::test]
+async fn a_spam_lock_waits_for_discord() {
+    use crate::automod::{auto_lock, auto_lock_job, AutoLock, LOCK_JOB};
+    let Some(t) = T::new(15).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let before = state(&t, gid);
+    let spam = || {
+        let why = Some((MEMBER.to_string(), "Mention spam".into()));
+        let cause = "automod".into();
+        let kind = LockKind::Server;
+        auto_lock(&t.app, gid, AutoLock { kind, cause, why })
+    };
+    let said = || t.calls("POST /channels/88/messages");
+    let job = async || {
+        let q = "SELECT id, guild_id, kind, payload, attempts FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2";
+        let one: Option<(i64, i64, String, Value, i32)> = sqlx::query_as(q)
+            .bind(gid.get() as i64)
+            .bind(LOCK_JOB)
+            .fetch_optional(&t.app.pool)
+            .await
+            .unwrap();
+        one.map(
+            |(id, guild_id, kind, payload, attempts)| brim_core::jobs::Job {
+                id,
+                guild_id,
+                kind,
+                payload,
+                attempts,
+            },
+        )
+    };
+    let roles = format!("GET /guilds/{gid}/roles");
+    for staff_unlock in [false, true] {
+        let was = said();
+        t.set(|m| m.fail_at = Some(roles.clone()));
+        spam().await;
+        spam().await;
+        let one = job().await.expect("the lock is lost");
+        auto_lock_job(&t.app, gid, &one).await.unwrap_err();
+        t.set(|m| m.fail_at = None);
+        assert_eq!((state(&t, gid), said()), (before.clone(), was));
+        if staff_unlock {
+            unlock(&t.app, gid, None).await.unwrap();
+            assert!(job().await.is_some(), "a timer ends no wait");
+            unlock_by_staff(&t.app, gid, None).await.unwrap();
+            // The worker had taken the job already.
+            auto_lock_job(&t.app, gid, &one).await.unwrap();
+            assert!(job().await.is_none());
+            assert_eq!(state(&t, gid), before);
+        } else {
+            auto_lock_job(&t.app, gid, &one).await.unwrap();
+            assert_eq!(may(&t, gid, &[MEMBER], PLAIN) & SEND, 0);
+            let logs = t.mock.lock().unwrap().log.clone();
+            let logs = logs.iter().filter(|l| l.contains("Mention spam"));
+            assert_eq!(logs.count(), 1);
+            assert_eq!(t.take(LOCK_JOB).await.len(), 1);
+            unlock(&t.app, gid, None).await.unwrap();
+        }
+    }
+    end(&t).await;
+}

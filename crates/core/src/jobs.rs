@@ -126,8 +126,9 @@ pub const HEAVY: [&str; 23] = [
 /// Kinds that protect the server. They have their own worker, so a lock, a timed unlock, the end of
 /// panic mode or a raid punishment never waits behind the server's other jobs, also not behind the
 /// ones that were claimed before it (owner rule 2026-12-05: protection goes first).
-pub const PROTECT: [&str; 6] = [
+pub const PROTECT: [&str; 7] = [
     "lock",
+    "auto_lock",
     "unlock",
     "panic_end",
     "panic_lock",
