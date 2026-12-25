@@ -81,7 +81,7 @@ pub const WORDS: &[Words] = &[
     one(
         "restore_main_roles",
         "giving a member's roles back after a timeout",
-        Do("Give the member their roles back in Discord."),
+        Do("Look at the member's roles in Discord and give back the ones that are missing."),
     ),
     one(
         "staff_lift",
@@ -125,7 +125,7 @@ pub const WORDS: &[Words] = &[
     one(
         "sticky_restore",
         "giving a member who came back their roles",
-        Do("Give the member their roles back in Discord."),
+        Do("Look at the member's roles in Discord and give back the ones that are missing."),
     ),
     one(
         "quarantine_dm",
