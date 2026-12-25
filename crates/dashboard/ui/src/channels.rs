@@ -965,7 +965,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         let nodrop =
             ticket || deleted || parent(&t, &n).is_some_and(|c| gone(&t, &c)) || gone(&t, &id);
         let menu = (!deleted && !ticket).then(|| {
-            let (m1, m2, m3) = (id.clone(), id.clone(), id.clone());
+            let (m1, m2, m3, m4, m5) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
             let (p1, p2) = (pv.clone(), pv.clone());
             let close = |e: &leptos::ev::MouseEvent| {
                 if let Some(d) = event_target::<web_sys::Element>(e).closest("details").ok().flatten() {
@@ -974,6 +974,8 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             };
             view! { <details class="rowmenu" class:up=up on:click=|e| e.stop_propagation() on:touchstart=|e| e.stop_propagation()
                 on:keydown=|e| { e.stop_propagation(); if e.key() == "Escape" { if let Some(d) = event_target::<web_sys::Element>(&e).closest("details").ok().flatten() { let _ = d.remove_attribute("open"); } } }><summary class="link" title="More" aria-label="more actions">"⋮"</summary><div>
+                // Rename and Delete live here and not as row buttons: a row holds nothing hidden, so its badges stand next to this menu.
+                <button on:click=move |e| { close(&e); editing.set(Some((m4.clone(), false))) }>"Rename"</button>
                 <button disabled={at == 0} on:click=move |e| { close(&e); step(m1.clone(), p1.clone(), false) }>"Move up"</button>
                 <button disabled={at >= last} on:click=move |e| { close(&e); step(m2.clone(), p2.clone(), true) }>"Move down"</button>
                 // A picker in the menu itself: focusing the panel's picker from here did nothing on iOS
@@ -990,6 +992,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                             ask_move(m3.clone(), np, at)
                         }) /></label> }
                 })}
+                <button on:click=move |e| { close(&e); set_delete(m5.clone(), true) }>"Delete"</button>
             </div></details> }
         });
         let name = if ed {
@@ -1024,7 +1027,8 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 <span class="sp"></span>
                 {temp.map(|k| view! { <span class="mini" title=temp_note(&k)>{k.clone()}</span> })}
                 {chips(&n)}</span>
-                <span class="acts">{(!ticket).then(|| acts(i5, deleted, false))}</span>
+                // A deleted row keeps its Undo button in sight.
+                {deleted.then(|| view! { <span class="acts">{acts(i5, true, false)}</span> })}
                 {menu}
             </div>
         }

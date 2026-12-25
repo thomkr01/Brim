@@ -701,6 +701,7 @@ async function contrast(browser) {
 // Text that leaves its box, is cut off, or lies on top of other text. Returns one line per problem.
 const findOverflow = () => {
   const vis = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  const checkVis = vis;
   const isBox = (el) => {
     const c = getComputedStyle(el);
     const bg = c.backgroundColor !== 'rgba(0, 0, 0, 0)' && c.backgroundColor !== 'transparent';
@@ -763,6 +764,29 @@ const findOverflow = () => {
     const firsts = [...r.getClientRects()].filter((x) => x.width > 1).reduce((a, x) => (a.length && Math.abs(a[a.length - 1].top - x.top) < 2 ? a : [...a, x]), []);
     const edges = [...new Set(firsts.map((x) => Math.round(x.left)))];
     if (edges.length > 1) bad.push(`lines of a list row start at ${edges.join(' and ')}: "${li.textContent.trim().slice(0, 30)}"`);
+  }
+  // A hidden part takes no room in a row: an invisible item of a flex row leaves a hole between the parts around it.
+  for (const el of document.querySelectorAll('main *')) {
+    const c = getComputedStyle(el), p = el.parentElement && getComputedStyle(el.parentElement);
+    if (!p || !/flex/.test(p.display) || /absolute|fixed/.test(c.position) || el.closest('[aria-hidden=true]')) continue;
+    if (!(c.visibility === 'hidden' || c.opacity === '0')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width > 4 && r.height > 4 && checkVis(el.parentElement)) bad.push(`hidden ${name(el)} takes room in ${name(el.parentElement)}`);
+  }
+  // A channel row's badges stand next to its menu, and go under the name only when the line is full.
+  for (const tr of document.querySelectorAll('main .cs .tr')) {
+    const menu = tr.querySelector(':scope > .rowmenu'), minis = [...tr.querySelectorAll('.nmline > .mini')].filter(vis);
+    const nm = tr.querySelector('.nmw > .nm');
+    if (!menu || !minis.length || !nm || !vis(tr)) continue;
+    const m = menu.getBoundingClientRect(), last = minis[minis.length - 1].getBoundingClientRect(), first = minis[0].getBoundingClientRect();
+    const gap = parseFloat(getComputedStyle(tr).columnGap) || 0, label = `"${tr.textContent.trim().slice(0, 30)}"`;
+    const rr = document.createRange(); rr.selectNodeContents(nm); const lines = [...rr.getClientRects()].filter((x) => x.width > 1);
+    if (!lines.length) continue;
+    const nameRight = Math.max(...lines.filter((x) => Math.abs(x.top - lines[0].top) < 2).map((x) => x.right));
+    if (first.top > lines[0].bottom - 2) {
+      const width = minis.reduce((w, e) => w + e.getBoundingClientRect().width + gap, 0);
+      if (m.left - gap - nameRight >= width + gap) bad.push(`badge under the name while the line has room: ${label}`);
+    } else if (m.left - last.right > 2 * gap + 2) bad.push(`badge stands away from the row menu: ${label}`);
   }
   // text on top of other text
   for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
