@@ -265,17 +265,18 @@ async fn auto_lock_now(
     Ok(())
 }
 
-/// Staff unlocked `which` (or everything): a lock of that part that still waits is not made.
-pub(crate) async fn forget_auto_locks(
+/// Staff unlocked `which` (or everything): a lock of that part that a rule or a raid still waits to
+/// make is not made.
+pub(crate) async fn forget_waiting_locks(
     app: &App,
     gid: Id<GuildMarker>,
     which: Option<&LockKind>,
 ) -> Result<()> {
     let waits: Vec<(i64, serde_json::Value)> = sqlx::query_as(
-        "SELECT id, payload->'lock' FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2",
+        "SELECT id, payload->'lock' FROM scheduled_jobs WHERE guild_id = $1 AND kind = ANY($2)",
     )
     .bind(gid.get() as i64)
-    .bind(LOCK_JOB)
+    .bind([LOCK_JOB, crate::joingate::RAID_LOCK])
     .fetch_all(&app.pool)
     .await?;
     let ended = |lock: serde_json::Value| {

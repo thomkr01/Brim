@@ -213,7 +213,9 @@ async fn a_lock_says_what_it_had_to_leave() {
     let gid = server(&t, VIEW | MANAGE | (1 << 28)).await;
     let before = state(&t, gid);
     let said = || t.calls("POST /channels/88/messages");
-    let take = would_take(&t.app, gid, &LockKind::Server).await.unwrap();
+    let take = would_take(&t.app, gid, &LockKind::Server)
+        .await
+        .unwrap();
     assert_eq!(take, [], "a panic category gets no more");
     for kind in [LockKind::Server, LockKind::Blind] {
         let was = said();
@@ -865,6 +867,50 @@ async fn an_outage_never_ends_an_unlock() {
     end(&t).await;
 }
 
+/// A raid lock that Discord did not answer is not made after staff unlocked the server.
+#[tokio::test]
+async fn a_raid_lock_ends_with_the_unlock_of_staff() {
+    use crate::joingate::{raid_lock, RAID_LOCK};
+    let Some(t) = T::new(18).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let before = state(&t, gid);
+    let until = (now_secs() + 600) * 1000;
+    let raid = json!({"lock": LockKind::Server, "until_ms": until, "code": "x"});
+    for (which, ends) in [
+        (LockKind::Join(JoinLock::Kick), false),
+        (LockKind::Server, true),
+    ] {
+        t.set(|m| m.fail_at = Some(format!("GET /guilds/{gid}/roles")));
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at) VALUES ($1, $2, $3, now()) RETURNING id",
+        )
+        .bind(gid.get() as i64)
+        .bind(RAID_LOCK)
+        .bind(&raid)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        let job = brim_core::jobs::Job {
+            id,
+            guild_id: gid.get() as i64,
+            kind: RAID_LOCK.into(),
+            payload: raid.clone(),
+            attempts: 1,
+        };
+        raid_lock(&t.app, gid, &job).await.unwrap_err();
+        t.set(|m| m.fail_at = None);
+        unlock(&t.app, gid, None).await.unwrap();
+        unlock_by_staff(&t.app, gid, Some(&which)).await.unwrap();
+        // The worker had taken the job already.
+        raid_lock(&t.app, gid, &job).await.unwrap();
+        assert_eq!(t.take(RAID_LOCK).await.is_empty(), ends);
+        assert_eq!(state(&t, gid) == before, ends);
+        unlock(&t.app, gid, None).await.unwrap();
+        t.take("unlock").await;
+    }
+    end(&t).await;
+}
+
 /// The time a caller asks for goes only on the lock that this caller made.
 #[tokio::test]
 async fn a_raid_gives_no_end_to_the_lock_of_staff() {
@@ -885,9 +931,8 @@ async fn a_raid_gives_no_end_to_the_lock_of_staff() {
     .unwrap();
     let until = (now_secs() + 600) * 1000;
     let raid = json!({"lock": LockKind::Server, "until_ms": until, "code": "x"});
-    crate::joingate::raid_lock(&t.app, gid, &raid)
-        .await
-        .unwrap();
+    let ends = work(&t, gid, crate::joingate::RAID_LOCK, raid, 1).await;
+    assert_eq!(ends, None);
     assert_eq!(holding(&t.app, gid).await.unwrap(), [LockKind::Server]);
     assert!(t.take("unlock").await.is_empty(), "staff set no end");
     assert!(t.take("raid_end").await[0].1["lock"].is_null());

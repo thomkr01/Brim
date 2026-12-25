@@ -705,7 +705,7 @@ pub async fn unlocked(
         "DELETE FROM jobs_given_up WHERE guild_id = $1 AND (
            (kind = 'unlock' AND ($3 OR payload->'lock' = ANY($2)))
            OR (kind = 'lock' AND payload ? 'finish' AND ($3 OR payload->'finish' = ANY($2)))
-           OR (kind IN ('panic_end', 'panic_lock', 'auto_lock') AND $3))",
+           OR (kind IN ('panic_end', 'panic_lock', 'auto_lock', 'raid_lock') AND $3))",
     )
     .bind(guild)
     .bind(open)

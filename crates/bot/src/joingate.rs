@@ -732,12 +732,9 @@ pub(crate) const RAID_LOCK: &str = "raid_lock";
 
 /// Takes the join raid's lock until the raid's active time ends. The lock's own timer lifts it,
 /// and the raid report says so. A raid already over takes no lock.
-pub(crate) async fn raid_lock(
-    app: &App,
-    gid: Id<GuildMarker>,
-    p: &serde_json::Value,
-) -> Result<()> {
+pub(crate) async fn raid_lock(app: &App, gid: Id<GuildMarker>, job: &jobs::Job) -> Result<()> {
     use anyhow::Context;
+    let p = &job.payload;
     let kind: brim_automod::lockdown::LockKind =
         serde_json::from_value(p["lock"].clone()).context("job payload has no lock")?;
     let until = p["until_ms"]
@@ -747,7 +744,15 @@ pub(crate) async fn raid_lock(
     if left <= 0 {
         return Ok(());
     }
-    if !lockdown::lock_job(app, gid, kind.clone(), Some(left), lockdown::For::Asked).await? {
+    if !lockdown::lock_job(
+        app,
+        gid,
+        kind.clone(),
+        Some(left),
+        lockdown::For::Job(job.id),
+    )
+    .await?
+    {
         // Staff or panic hold that part already: their lock stays as it is.
         return Ok(());
     }

@@ -1596,14 +1596,14 @@ pub async fn unlock(app: &App, gid: Id<GuildMarker>, which: Option<&LockKind>) -
     Ok(n)
 }
 
-/// [`unlock`] that staff asked for: it also ends the wait of a lock that a rule still wants to make
-/// ([`crate::automod::auto_lock`]). The end of panic mode or of a timer does not.
+/// [`unlock`] that staff asked for: it also ends the wait of a lock that a rule or a raid still wants
+/// to make ([`crate::automod::auto_lock`], [`crate::joingate::raid_lock`]). The end of panic mode or of a timer does not.
 pub(crate) async fn unlock_by_staff(
     app: &App,
     gid: Id<GuildMarker>,
     which: Option<&LockKind>,
 ) -> Result<usize> {
-    crate::automod::forget_auto_locks(app, gid, which).await?;
+    crate::automod::forget_waiting_locks(app, gid, which).await?;
     unlock(app, gid, which).await
 }
 

@@ -350,7 +350,7 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             crate::joingate::raid_count(app, gid, "raid_stopped", "join_raid", 1);
         }
         "voice_raid_end" => crate::voice_raid::end(app, gid, &job.payload).await?,
-        crate::joingate::RAID_LOCK => crate::joingate::raid_lock(app, gid, &job.payload).await?,
+        crate::joingate::RAID_LOCK => crate::joingate::raid_lock(app, gid, job).await?,
         _ => return Ok(false),
     }
     Ok(true)
