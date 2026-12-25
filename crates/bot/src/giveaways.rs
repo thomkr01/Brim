@@ -3003,7 +3003,7 @@ pub(crate) async fn command(
         }
         Sub::Time(id, secs) => {
             let n = id.to_string();
-            let Some(ends) = store::shift(&app.pool, g, id, secs).await? else {
+            let Some((ends, moved)) = store::shift(&app.pool, g, id, secs).await? else {
                 return text(match find(id).await? {
                     Some(_) => say("reply.giveaway.not_running", &[("id", &n)]).await,
                     None => say("reply.giveaway.not_found", &[("id", &n)]).await,
@@ -3013,7 +3013,7 @@ pub(crate) async fn command(
                 if let Err(e) = refresh(app, &gw).await {
                     tracing::warn!(?e, id, "writing the new end time failed");
                 }
-                let what = format!("moved the end of {} {}", named(&gw), store::moved_by(secs));
+                let what = format!("moved the end of {} {}", named(&gw), store::moved_by(moved));
                 history(app, &gw, Some(invoker), &what).await;
             }
             text(say("reply.giveaway.time", &[("id", &n), ("ends", &when(ends))]).await)

@@ -412,7 +412,7 @@ async fn time(
 ) -> Res {
     writer(&st, &s, guild).await?;
     let secs = b.secs.clamp(-store::DURATION.1, store::DURATION.1);
-    let Some(ends) = store::shift(&st.db, guild, id, secs).await? else {
+    let Some((ends, moved)) = store::shift(&st.db, guild, id, secs).await? else {
         return Err(bad("this giveaway is not running"));
     };
     sqlx::query("UPDATE giveaways SET shown_entries = -1 WHERE id = $1 AND guild_id = $2")
@@ -427,7 +427,7 @@ async fn time(
         guild,
         format!(
             "moved the end of the giveaway #{id} {}",
-            store::moved_by(secs)
+            store::moved_by(moved)
         ),
     )
     .await?;

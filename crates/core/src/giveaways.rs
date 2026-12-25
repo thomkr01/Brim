@@ -1360,14 +1360,21 @@ pub fn moved_by(secs: i64) -> String {
 }
 
 /// Moves the end of a running giveaway by `secs` (negative: earlier) and its end job with it. The
-/// new end is at least a minute from now and at most 90 days after the start. Returns the new end,
-/// or None when the giveaway is not running.
-pub async fn shift(pool: &PgPool, guild: i64, id: i64, secs: i64) -> Result<Option<DateTime<Utc>>> {
+/// new end is at least a minute from now and at most 90 days after the start. Returns the new end
+/// and the seconds it really moved, or None when the giveaway is not running.
+pub async fn shift(
+    pool: &PgPool,
+    guild: i64,
+    id: i64,
+    secs: i64,
+) -> Result<Option<(DateTime<Utc>, i64)>> {
     let mut tx = pool.begin().await?;
-    let ends: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "UPDATE giveaways SET ends_at = LEAST(created_at + make_interval(secs => $4),
-             GREATEST(now() + interval '1 minute', ends_at + make_interval(secs => $3)))
-         WHERE id = $1 AND guild_id = $2 AND status = 'running' RETURNING ends_at",
+    let ends: Option<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "UPDATE giveaways g SET ends_at = LEAST(g.created_at + make_interval(secs => $4),
+             GREATEST(now() + interval '1 minute', o.ends_at + make_interval(secs => $3)))
+         FROM (SELECT id, ends_at FROM giveaways
+               WHERE id = $1 AND guild_id = $2 AND status = 'running' FOR UPDATE) o
+         WHERE g.id = o.id RETURNING g.ends_at, o.ends_at",
     )
     .bind(id)
     .bind(guild)
@@ -1375,12 +1382,17 @@ pub async fn shift(pool: &PgPool, guild: i64, id: i64, secs: i64) -> Result<Opti
     .bind(DURATION.1 as f64)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(ends) = ends else {
+    let Some((ends, old)) = ends else {
         return Ok(None);
     };
     move_end_job(&mut tx, guild, id, ends).await?;
     tx.commit().await?;
-    Ok(Some(ends))
+    // A move that met a limit is told in whole minutes.
+    let moved = match (ends - old).num_seconds() {
+        m if m == secs || m.abs() < 60 => m,
+        m => (m as f64 / 60.0).round() as i64 * 60,
+    };
+    Ok(Some((ends, moved)))
 }
 
 /// Puts the end job of giveaway `id` at `ends`, also one that waits for its next try, or queues one
@@ -1979,7 +1991,13 @@ mod tests {
         );
 
         let c = create(&pool, &new(gid), 25).await.unwrap().unwrap();
-        assert!(shift(&pool, gid, c.id, -7200).await.unwrap().is_some());
+        let left = (c.ends_at - Utc::now()).num_minutes() * 60;
+        let (_, later) = shift(&pool, gid, c.id, 7200).await.unwrap().unwrap();
+        let (_, back) = shift(&pool, gid, c.id, -7200).await.unwrap().unwrap();
+        assert_eq!((later, back), (7200, -7200));
+        // Less time is left than the move: it stops a minute from now.
+        let (_, cut) = shift(&pool, gid, c.id, -DURATION.1).await.unwrap().unwrap();
+        assert!((-left - 60..=0).contains(&cut) && cut % 60 == 0, "{cut}");
         assert!(cancel(&pool, gid, c.id).await.unwrap());
         assert!(!cancel(&pool, gid, c.id).await.unwrap());
         let jobs: i64 = sqlx::query_scalar(
@@ -2140,7 +2158,7 @@ mod tests {
             .await
             .unwrap()
         };
-        let ends = shift(&pool, gid, g.id, 60).await.unwrap().unwrap();
+        let (ends, _) = shift(&pool, gid, g.id, 60).await.unwrap().unwrap();
         let moved = end_jobs(&pool, gid, g.id).await;
         assert_eq!(moved.len(), 1, "a second end job");
         assert!((moved[0].1 - ends.timestamp()).abs() <= 1, "at the new end");
