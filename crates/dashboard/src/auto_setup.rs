@@ -1214,7 +1214,7 @@ fn block(kind: &str, text: String, fix: &str, url: Option<String>, may_skip: boo
     json!({"kind": kind, "text": text, "fix": fix, "url": url, "may_skip": may_skip})
 }
 
-fn names(l: &[String]) -> String {
+pub(crate) fn names(l: &[String]) -> String {
     let (show, more) = l.split_at(l.len().min(5));
     match more.len() {
         0 => show.join(", "),

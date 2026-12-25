@@ -1149,15 +1149,20 @@ pub(crate) async fn fix(
 ) -> Res {
     let run = b.run.as_ref().map(|r| format!("{}:{r}", s.user_id));
     let (st2, user) = (st.clone(), s.user_id);
-    let makes = [MEMBER_ROLE, crate::way_in::WAY_IN, "enable_verification"];
-    let way_in = makes.iter().any(|k| b.setting.as_deref() == Some(*k));
+    let makes = [
+        MEMBER_ROLE,
+        crate::way_in::WAY_IN,
+        "enable_verification",
+        QUARANTINE_ROLE,
+    ];
+    let makes = makes.iter().any(|k| b.setting.as_deref() == Some(*k));
     // What the Fix wrote goes into the saved layout: Brim's own change, not "made in Discord".
     let (out, t) = crate::discord::recording(FIX_RUN.scope(run, fix_in(st, s, guild, b))).await;
     if out.is_ok() {
         crate::layout::record_own(&st2, guild, user, "Overview Fix", &t).await;
     }
     // Also after a refusal: what it made by then is Brim's.
-    if way_in {
+    if makes {
         crate::way_in::note_made(&st2.db, guild, user, &t).await?;
     }
     out
@@ -1494,12 +1499,19 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
             .into_iter()
             .map(|r| r as u64)
             .collect();
-        failed += crate::channel_access::info_access(&st, guild, &c, &staff)
-            .await
-            .unwrap_or(1);
-        failed += crate::channel_access::verify_access(&st, guild, &c)
-            .await
-            .unwrap_or(1);
+        // A part that Discord did not answer counts as one, with no channel to name.
+        let mut unread = 0;
+        let info = crate::channel_access::info_access(&st, guild, &c, &staff).await;
+        let door = crate::channel_access::verify_access(&st, guild, &c).await;
+        for part in [info, door] {
+            match part {
+                Ok(l) => failed.extend(l),
+                Err(_) => unread += 1,
+            }
+        }
+        let at = l.image.channels.iter().filter(|c| failed.contains(&c.id));
+        let at: Vec<String> = at.map(|c| c.name.clone()).collect();
+        let (failed, at) = (failed.len() + unread, crate::auto_setup::names(&at));
         let mut moves = vec![];
         let catch_stays = match crate::channel_access::move_catch(&st, guild, &c, &mut moves).await
         {
@@ -1513,7 +1525,7 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
         log_by(&st, &s, guild, &c, None, &format!("gave the open channels, Information, the golden channel and the verification channel the standard permissions from the security score ({failed} failed)"))
         .await;
         return Ok(Json(
-            json!({"ok": true, "failed": failed, "catch_stays": catch_stays}),
+            json!({"ok": true, "failed": failed, "where": at, "catch_stays": catch_stays}),
         ));
     }
     if b.setting.as_deref() == Some(KEEP_STAFF) {
@@ -1851,8 +1863,19 @@ async fn setup_fix(
     match setting {
         QUARANTINE_ROLE => {
             // A picked or taken-over role loses its permissions: back it up first.
-            let backup = backup(st, guild, &live(st, guild, &config).await?).await?;
+            let l = live(st, guild, &config).await?;
+            let backup = backup(st, guild, &l).await?;
             let role = crate::sections::quarantine_role(st, guild, &config).await?;
+            // One that the server made keeps its place, as in a setup.
+            let new = !l.image.roles.iter().any(|r| r.id.to_string() == role);
+            if new
+                || crate::auto_setup::made(&st.db, guild)
+                    .await?
+                    .roles
+                    .contains(&role)
+            {
+                crate::sections::lift_quarantine(st, guild, &role).await;
+            }
             config["antinuke"]["quarantine_role"] = json!(role);
             let version =
                 save_fix(st, s, guild, cur, &config, "set up the quarantine role").await?;

@@ -739,28 +739,28 @@ fn verify_overwrites(c: &ChannelImg, guild: u64, given: &[u64]) -> Vec<Overwrite
         .collect()
 }
 
-/// Applies [`verify_overwrites`] to the verification channel. Returns how many overwrites it
-/// could not set.
+/// Applies [`verify_overwrites`] to the verification channel. Returns the channel of each overwrite
+/// that it could not set.
 pub(crate) async fn verify_access(
     st: &AppState,
     guild: i64,
     config: &Value,
-) -> Result<usize, ApiError> {
+) -> Result<Vec<u64>, ApiError> {
     // Only while verification gives a main role: then the roles it gives mean verified.
     let Some(id) =
         id_of(&config["verification"]["channel"]).filter(|_| config_gate(config).is_none())
     else {
-        return Ok(0);
+        return Ok(vec![]);
     };
     let chans = channels(st, guild).await?;
     let Some(c) = chans.iter().find(|c| c.id == id) else {
-        return Ok(0);
+        return Ok(vec![]);
     };
     let given = alive(&given_roles(config), &roles(st, guild).await?);
-    let mut failed = 0;
+    let mut failed = vec![];
     for o in verify_overwrites(c, guild as u64, &given) {
         if put(st, id, &o).await.is_err() {
-            failed += 1;
+            failed.push(id);
         }
     }
     Ok(failed)
@@ -801,15 +801,15 @@ fn info_channels<'a>(chans: &'a [ChannelImg], cat: u64, config: &Value) -> Vec<&
 }
 
 /// Makes Information verified-only ([`info_overwrites`]), for one made open while [`blocked`].
-/// Callers check [`blocked`] first. Returns how many overwrites it could not set.
+/// Callers check [`blocked`] first. Returns the channel of each overwrite that it could not set.
 pub(crate) async fn info_access(
     st: &AppState,
     guild: i64,
     config: &Value,
     staff: &[u64],
-) -> Result<usize, ApiError> {
+) -> Result<Vec<u64>, ApiError> {
     let Some(cat) = id_of(&config["catch"]["category"]) else {
-        return Ok(0);
+        return Ok(vec![]);
     };
     let get = |p: String| async move { st.discord.call(Method::GET, &p, None).await };
     let (roles, list) = (
@@ -821,7 +821,7 @@ pub(crate) async fn info_access(
     // A main role that was deleted in Discord gets no write.
     rules.main = alive(&rules.main, &img.roles);
     let staff = live_staff(staff, &img.roles);
-    let mut failed = 0;
+    let mut failed = vec![];
     for ch in info_channels(&img.channels, cat, config) {
         // Staff first: the main roles lose Send here, and staff hold a main role too.
         let staff_in = staff
@@ -831,12 +831,12 @@ pub(crate) async fn info_access(
         // members out of Information, so only the member and bot writes stop the channel.
         for o in staff_in {
             if put(st, ch.id, &o).await.is_err() {
-                failed += 1;
+                failed.push(ch.id);
             }
         }
         for o in rules.info(ch) {
             if put(st, ch.id, &o).await.is_err() {
-                failed += 1;
+                failed.push(ch.id);
                 // @everyone's deny comes last: skip it when a role could not be let in.
                 break;
             }
@@ -1620,8 +1620,8 @@ pub(crate) async fn carried(
 }
 
 /// Gives every open channel the standard set: @everyone cannot view, the main roles (and the
-/// bot roles) view and read history, and the bot roles send. Returns how many overwrites it could not set (the
-/// bot lacks Manage Roles there) and the channels it opened for a main role, for
+/// bot roles) view and read history, and the bot roles send. Returns the channel of each overwrite it
+/// could not set (the bot lacks Manage Roles there) and the channels it opened for a main role, for
 /// [`crate::auto_setup::Made::open`]; `None` when the
 /// channels could not be listed. Callers check
 /// [`blocked`] first. Runs after a commit, so a failure here loses no setup.
@@ -1629,7 +1629,7 @@ pub(crate) async fn standard_access(
     st: &AppState,
     guild: i64,
     config: &Value,
-) -> Option<(usize, BTreeMap<u64, (u64, u64)>)> {
+) -> Option<(Vec<u64>, BTreeMap<u64, (u64, u64)>)> {
     let get = |p: String| async move { st.discord.call(Method::GET, &p, None).await.ok() };
     let (roles, list) = (
         get(format!("/guilds/{guild}/roles")).await?,
@@ -1642,12 +1642,12 @@ pub(crate) async fn standard_access(
         .ok()?;
     let s = rules.standard();
     let changes = plan(&img.channels, &s);
-    let (mut failed, mut open) = (0, BTreeMap::new());
+    let (mut failed, mut open) = (vec![], BTreeMap::new());
     // The old automatic allow of a booster or integration role goes (not what Channel Setup gave).
     for (c, role) in stray_managed(&img.channels, &s, &rules.other) {
         let at = format!("/channels/{c}/permissions/{role}");
         if locked(st, c).await || st.discord.call(Method::DELETE, &at, None).await.is_err() {
-            failed += 1;
+            failed.push(c);
         }
     }
     let mut refused = None;
@@ -1656,7 +1656,7 @@ pub(crate) async fn standard_access(
         // or the channel ends hidden from members and later reads as private (owner decision, 11-18).
         let everyone = o.is_role && o.target == guild as u64;
         if (everyone && refused == Some(c)) || put(st, c, &o).await.is_err() {
-            failed += 1;
+            failed.push(c);
             refused = Some(c);
         } else if rules.main.contains(&o.target) {
             open.insert(c, (o.target, o.deny));
@@ -1788,7 +1788,7 @@ mod tests {
         // A refused staff write (59) still lets the members into Information.
         assert_eq!(
             info_access(&st, 1, &config, &[59, 30, 77]).await.unwrap(),
-            1
+            [900]
         );
         verify_access(&st, 1, &config).await.unwrap();
         let writes: Vec<String> = seen
@@ -1817,7 +1817,7 @@ mod tests {
         run("delete from lock_snapshots where guild_id = 7311")
             .await
             .unwrap();
-        assert!(failed > 0);
+        assert!(!failed.is_empty() && failed.iter().all(|c| *c == 7311020));
         let writes = seen.lock().unwrap();
         assert!(!writes.is_empty());
         assert!(
@@ -1833,7 +1833,10 @@ mod tests {
         let open = |id: &str| json!({"id": id, "type": 0, "name": id, "position": 0, "permission_overwrites": []});
         let (st, seen) = mock(json!([open("20"), open("21")])).await;
         let config = json!({"lockdown": {"main_roles": ["2", "59"]}});
-        assert_eq!(standard_access(&st, 1, &config).await.unwrap().0, 4);
+        assert_eq!(
+            standard_access(&st, 1, &config).await.unwrap().0,
+            [20, 20, 21, 21]
+        );
         let writes: Vec<String> = seen
             .lock()
             .unwrap()

@@ -3697,3 +3697,55 @@ async fn with_one_room(n: i64, name: &str) -> Option<(World, Value)> {
     owner_makes(&w, "channels", room).await;
     Some((w, role))
 }
+
+/// The quarantine role that a Fix makes is Brim's own: it goes right under Brim at once, and a later
+/// setup moves it there again.
+#[tokio::test]
+async fn a_quarantine_role_of_a_fix_goes_under_brim() {
+    let Some(w) = World::new(243, json!({"world": "new"})).await else {
+        return;
+    };
+    let staff = json!({"name": "Boss", "permissions": "0"});
+    owner_makes(&w, "roles", staff).await;
+    drag_to_top(&w).await;
+    let under = async || {
+        let s = w.d.state().await;
+        let l = s["roles"].as_array().unwrap();
+        let at = |r: &Value| r["position"].as_i64().unwrap();
+        let brim = l.iter().find(|r| r["id"] == *w.d.bot_role).unwrap();
+        let mut l: Vec<_> = l.iter().filter(|r| at(r) < at(brim)).collect();
+        l.sort_by_key(|r| -at(r));
+        l[0]["name"].as_str().unwrap().to_string()
+    };
+    assert_eq!(under().await, "Boss");
+    w.press(brim_antinuke::security::QUARANTINE_ROLE)
+        .await
+        .unwrap();
+    assert_eq!(under().await, "Quarantine");
+    let id = id_of(&w, "roles", "Quarantine").await;
+    let ours = made(&w.st.db, w.g).await.unwrap().roles;
+    assert!(ours.contains(&id));
+}
+
+/// The Fix for the standard access names each channel that it could not change.
+#[tokio::test]
+async fn the_access_fix_names_what_it_could_not_change() {
+    let Some(w) = World::new(244, json!({"world": "new"})).await else {
+        return;
+    };
+    all_ok(&w.run(one_click()).await);
+    let r = w
+        .press(brim_antinuke::security::STANDARD_ACCESS)
+        .await
+        .unwrap();
+    assert_eq!((&r["failed"], &r["where"]), (&json!(0), &json!("")));
+    owner_edits(&w, "general", json!({"permission_overwrites": []})).await;
+    let no = json!([{"routes": "PUT /channels/*/permissions/*", "nth": 1, "times": 9, "status": 403, "code": 50013}]);
+    w.d.fault(no).await;
+    let r = w
+        .press(brim_antinuke::security::STANDARD_ACCESS)
+        .await
+        .unwrap();
+    assert!(r["failed"].as_u64().unwrap() > 0, "{r}");
+    assert_eq!(r["where"], "general", "{r}");
+}

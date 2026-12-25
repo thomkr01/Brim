@@ -216,14 +216,18 @@ fn SystemToggle(
 }
 
 /// What a fix that answered ok still could not do, in plain words: Discord refused some
-/// changes (`failed`), or the golden channel kept its access (`catch_stays`). Such a fix is not
+/// changes (`failed`, in the channels `where`), or the golden channel kept its access (`catch_stays`). Such a fix is not
 /// counted as done (the test server, 2026-11-18).
 fn refused(v: &Value) -> Option<String> {
     let mut why = vec![];
+    let at = match v["where"].as_str() {
+        Some("") | None => String::new(),
+        Some(l) => format!(" ({l})"),
+    };
     match v["failed"].as_u64() {
         Some(0) | None => {}
-        Some(1) => why.push("Discord refused or limited 1 change. Wait a minute and try again. If it repeats, check Brim's permissions".to_string()),
-        Some(n) => why.push(format!("Discord refused or limited {n} changes. Wait a minute and try again. If it repeats, check Brim's permissions")),
+        Some(1) => why.push(format!("Discord refused or limited 1 change{at}. Wait a minute and try again. If it repeats, check Brim's permissions")),
+        Some(n) => why.push(format!("Discord refused or limited {n} changes{at}. Wait a minute and try again. If it repeats, check Brim's permissions")),
     }
     if let Some(c) = v["catch_stays"].as_str() {
         why.push(format!("the golden channel kept its access: {c}"));

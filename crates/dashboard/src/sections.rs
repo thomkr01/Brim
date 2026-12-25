@@ -564,7 +564,7 @@ pub(crate) async fn open_channels(
         return json!({"skipped": "Discord did not answer in time. Wait a minute"});
     };
     match channel_access::standard_access(st, guild, config).await {
-        Some((n, _)) => json!({"failed": n + info}),
+        Some((n, _)) => json!({"failed": n.len() + info.len()}),
         None => json!({"skipped": "Brim could not list the channels"}),
     }
 }
@@ -732,6 +732,18 @@ pub(crate) async fn order_roles(
         .filter(|(id, _)| brim(id))
         .collect();
     place_roles(st, guild, quarantine, &first, main).await
+}
+
+/// Puts the quarantine role that Brim made right under the bot, as a setup does. Best effort: the
+/// Overview has a row while it stands lower.
+pub(crate) async fn lift_quarantine(st: &AppState, guild: i64, role: &str) {
+    let first = [(role, vec![])];
+    if let Some(why) = place_roles(st, guild, Some(role), &first, None).await {
+        tracing::warn!(
+            guild,
+            "the quarantine role was not put under the bot's role: {why}"
+        );
+    }
 }
 
 /// Puts the roles `first` right under the bot's highest role, each below the roles named with it
