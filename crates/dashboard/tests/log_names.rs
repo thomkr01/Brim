@@ -77,7 +77,7 @@ const HAND_WRITTEN: &[(&str, usize)] = &[
     ("bot/src/exempt_roles.rs", 1),
     ("bot/src/forms.rs", 3),
     ("bot/src/general.rs", 2),
-    ("bot/src/giveaways.rs", 11),
+    ("bot/src/giveaways.rs", 10),
     ("bot/src/greetings.rs", 2),
     ("bot/src/invite_cmds.rs", 2),
     ("bot/src/lockdown.rs", 3),
