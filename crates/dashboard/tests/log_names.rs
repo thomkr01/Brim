@@ -113,7 +113,7 @@ const HAND_WRITTEN: &[(&str, usize)] = &[
     ("dashboard/src/raiders/mod.rs", 3),
     ("dashboard/src/secure.rs", 1),
     ("dashboard/src/store.rs", 1),
-    ("logging/src/botmsg.rs", 4),
+    ("logging/src/botmsg.rs", 5),
     ("logging/src/embed.rs", 1),
 ];
 
