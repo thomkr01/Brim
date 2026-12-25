@@ -3170,3 +3170,83 @@ async fn the_commands_are_sent_only_when_they_changed() {
     assert_eq!(sent(), 2);
     t.drop_database().await;
 }
+
+/// A load whose log post fails is done: only the post is tried again. A second load would undo what
+/// staff changed after the first.
+#[tokio::test]
+async fn a_failed_log_does_not_load_a_backup_again() {
+    let Some(t) = T::new(899).await else { return };
+    let g = t.g(0);
+    let cfg = json!({"logging": {"fallback": "42"}, "backups": {"enabled": true}});
+    t.server_config(0, t.owner(), cfg).await;
+    t.app
+        .log_public
+        .lock()
+        .unwrap()
+        .insert((g, Id::new(42)), (false, std::time::Instant::now()));
+    let guild = g.get() as i64;
+    t.set(|m| {
+        m.roles.insert(g.get(), vec![(g.get(), false, 0, 0)]);
+        m.channels.insert(g.get(), json!([]));
+        m.fail_message_5xx = true;
+    });
+    let code = crate::backup::save(&t.app, g, Some(t.owner()))
+        .await
+        .unwrap();
+    let id: i64 = sqlx::query_scalar("SELECT id FROM backups WHERE guild_id = $1 AND code = $2")
+        .bind(guild)
+        .bind(&code)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+    let by = t.owner();
+    let later = now_secs() + 86_400;
+    let waiting = async || -> Vec<(String, Value)> {
+        sqlx::query_as("SELECT kind, payload FROM scheduled_jobs WHERE guild_id = $1 AND kind IN ('backup_load', 'load_log')")
+            .bind(guild)
+            .fetch_all(&t.app.pool)
+            .await
+            .unwrap()
+    };
+    let run = async |id: i64, kind: &str, payload: Value| {
+        let job = jobs::Job {
+            id,
+            guild_id: guild,
+            kind: kind.into(),
+            payload,
+            attempts: 1,
+        };
+        super::settle(&t.app, jobs::Lane::of(kind), job).await;
+    };
+    for (load, title) in [
+        (json!({"id": id, "by": by}), "Server: Backup loaded"),
+        (
+            json!({"layout": true, "by": by}),
+            "Server: Layout not loaded",
+        ),
+    ] {
+        t.set(|m| m.fail_message_5xx = true);
+        let row = jobs::enqueue(&t.app.pool, guild, "backup_load", load.clone(), later)
+            .await
+            .unwrap();
+        run(row, "backup_load", load).await;
+        let left = waiting().await;
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].0, "load_log", "the load is not queued again");
+        let log: i64 = sqlx::query_scalar(
+            "SELECT id FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'load_log'",
+        )
+        .bind(guild)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        run(log, "load_log", left[0].1.clone()).await;
+        assert_eq!(waiting().await.len(), 1, "the post is tried again");
+        t.set(|m| m.fail_message_5xx = false);
+        run(log, "load_log", left[0].1.clone()).await;
+        assert_eq!(waiting().await.len(), 0);
+        let log = t.mock.lock().unwrap().log.clone();
+        assert!(log.iter().any(|l| l.contains(title)), "{title}: {log:?}");
+    }
+    t.cleanup().await;
+}

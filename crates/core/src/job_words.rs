@@ -346,6 +346,11 @@ pub const WORDS: &[Words] = &[
         "loading a backup",
         Do("Look at the server, then load the backup again on the dashboard's Backups page."),
     ),
+    one(
+        "load_log",
+        "the log of a loaded backup or layout file",
+        Do(NOTHING),
+    ),
     whole(
         "auto_backup",
         "an automatic backup",
@@ -521,6 +526,7 @@ pub const DROPPED_ON_RETURN: &[&str] = &[
     "case_log",
     "case_delete_log",
     "old_cases_log",
+    "load_log",
     "report_post",
     "lock_update",
     "quarantine_dm",

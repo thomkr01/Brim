@@ -10,7 +10,7 @@ use brim_logging::{
     embed::{DONE, NO, RED, YES},
     Log, LogKind,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     sync::{atomic::Ordering::Relaxed, Arc},
     time::Duration,
@@ -251,7 +251,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         "backup_load" if job.payload["layout"].as_bool() == Some(true) => {
             let by = need(&job.payload, "by")?;
             let text = crate::layout_import::run(app, gid, by).await?;
-            send_log(app, gid.get(), LogKind::Server, layout_log(&text)).await?;
+            queue_load_log(app, gid, json!({"text": text})).await;
         }
         "backup_load" => {
             let id = job.payload["id"]
@@ -261,7 +261,16 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             let by = need(&job.payload, "by")?;
             let text = backup::load(app, gid, &id.to_string(), true, by).await?;
             // `load` answers a refusal (locked, panic, no such backup) as text.
-            let log = loaded_log(id, &text);
+            queue_load_log(app, gid, json!({"id": id, "text": text})).await;
+        }
+        LOAD_LOG => {
+            let text = job.payload["text"]
+                .as_str()
+                .context("job payload has no text")?;
+            let log = match job.payload["id"].as_i64() {
+                Some(id) => loaded_log(id, text),
+                None => layout_log(text),
+            };
             send_log(app, gid.get(), LogKind::Server, log).await?;
         }
         "appeal_accept" => crate::appeals::accept_job(app, gid, &job.payload).await?,
@@ -595,7 +604,19 @@ fn may_lock(level: &Level, perm: &str, kinds: &[LockKind], mods_locked: bool) ->
     }
 }
 
-/// "Backup Loaded", or "Backup Not Loaded" with `load`'s refusal.
+/// Posts what a load of a backup (`id`) or of a layout file did (`text`).
+const LOAD_LOG: &str = "load_log";
+
+/// Queues the log of a load as a job of its own: a post that fails is tried again alone. The load
+/// has run, so an error here never fails its job, which would load everything again over what staff
+/// changed since.
+async fn queue_load_log(app: &App, gid: Id<GuildMarker>, payload: Value) {
+    let guild = gid.get() as i64;
+    if let Err(e) = jobs::enqueue(&app.pool, guild, LOAD_LOG, payload, now_secs()).await {
+        tracing::warn!(?e, guild, "the log of a load was not queued");
+    }
+}
+
 /// The log of a layout file load.
 fn layout_log(text: &str) -> Log {
     let (title, color, mark, key) = match text.starts_with("Loaded") {
@@ -608,6 +629,7 @@ fn layout_log(text: &str) -> Log {
         .var("result", text)
 }
 
+/// "Backup Loaded", or "Backup Not Loaded" with `load`'s refusal.
 pub(crate) fn loaded_log(id: i64, text: &str) -> Log {
     let (title, color, mark, key) = match text.starts_with("Restored") {
         true => ("Backup Loaded", DONE, YES, "log.server.backup_loaded"),
