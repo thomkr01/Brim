@@ -329,11 +329,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
         RwSignal::new(Vec::<String>::new()),
     );
     let answers = RwSignal::new(Vec::<(String, Value)>::new());
-    let (loaded, tab, msg) = (
-        RwSignal::new(false),
-        crate::common::url_tab("tab", &["graphs", "recent"], "graphs"),
-        Msg::default(),
-    );
+    let (loaded, msg) = (RwSignal::new(false), Msg::default());
     let edit = RwSignal::new(None::<Edit>);
     let items = Memo::new(move |_| layout.with(|l| ever.with(|e| l.shown(e, owner))));
     // The owner page: the most active servers, and the one server the graphs are about (none: all).
@@ -614,34 +610,6 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
         }
     };
 
-    let recent = RwSignal::new(None::<Vec<Value>>);
-    let open_recent = move || {
-        spawn_local(async move {
-            let path = format!("/api/guilds/{}/stats/recent", g.get_value());
-            match api("GET", &path, None).await {
-                Ok(v) => recent.set(v.as_array().cloned()),
-                Err(e) => msg.err(e),
-            }
-        });
-    };
-    let recent_tab = move || {
-        let Some(rows) = recent.get() else {
-            return view! { <p><Working /></p> }.into_any();
-        };
-        if rows.is_empty() {
-            return view! { <p class="card empty muted">"Nothing counted yet."</p> }.into_any();
-        }
-        view! {
-            <div class="card"><ul class="stat-recent">{rows.into_iter().map(|r| {
-                let at = r["at"].as_str().unwrap_or("").chars().take(16).collect::<String>().replace('T', " ");
-                let n = r["n"].as_i64().filter(|n| *n != 1).map(|n| format!(" × {n}")).unwrap_or_default();
-                let case = r["case_no"].as_i64().map(|c| view! { " "<a href=format!("#/{}/cases/{c}", g.get_value())>{format!("case #{c}")}</a> });
-                view! { <li><span class="muted">{at}</span>" "<b>{display_name(r["kind"].as_str().unwrap_or(""))}</b>{n}<span class="muted">" · "{display_name(r["feature"].as_str().unwrap_or(""))}</span>{case}</li> }
-            }).collect_view()}</ul></div>
-        }
-        .into_any()
-    };
-
     // The colour choice is personal: kept in this browser only, never on the server.
     let palette = RwSignal::new(saved_palette());
     let pick_palette = move |k: &'static str| {
@@ -653,69 +621,89 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
 
     view! {
         <div data-palette=move || palette.get()>
-        {(!owner).then(|| view! {
-            <PageTabs tabs=vec![Tab::state("graphs", "Graphs"), Tab::state("recent", "Recent")]
-                active=Signal::derive(move || tab.get().to_string())
-                on_pick=Callback::new(move |k| { tab.set(k); if k == "recent" { open_recent() } }) />
+        <div class="row stat-bar">
+            <Show when=admin>
+                <button class="add" on:click=move |_| open_form(Edit::new())><span class="plus" aria-hidden="true">"+"</span>"Add graph"</button>
+                <button class="ghost" on:click=reset>"Reset to default"</button>
+            </Show>
+            <div class="seg" role="group" aria-label="colours">
+                {PALETTES.into_iter().map(|(k, name)| view! {
+                    <button class:on=move || palette.get() == k on:click=move |_| pick_palette(k)>{name}</button>
+                }).collect_view()}
+            </div>
+        </div>
+        {owner.then(|| view! {
+            <div class="row stat-only">
+                <label for="stat-only">"Servers"</label>
+                <select id="stat-only" on:change=move |e| { only.set(event_target_value(&e)); load() }>
+                    <option value="" prop:selected=move || only.get().is_empty()>"All servers together"</option>
+                    {move || top.with(|t| t["servers"].as_array().cloned().unwrap_or_default()).into_iter().map(|s| {
+                        let id = s["guild_id"].as_str().unwrap_or("").to_string();
+                        let name = s["name"].as_str().map_or_else(|| id.clone(), String::from);
+                        let sel = id.clone();
+                        view! { <option value=id prop:selected=move || only.get() == sel>{name}</option> }
+                    }).collect_view()}
+                </select>
+            </div>
         })}
-        {move || if tab.get() == "recent" {
-            recent_tab()
-        } else {
-            view! {
-                <div class="row stat-bar">
-                    <Show when=admin>
-                        <button class="add" on:click=move |_| open_form(Edit::new())><span class="plus" aria-hidden="true">"+"</span>"Add graph"</button>
-                        <button class="ghost" on:click=reset>"Reset to default"</button>
-                    </Show>
-                    <div class="seg" role="group" aria-label="colours">
-                        {PALETTES.into_iter().map(|(k, name)| view! {
-                            <button class:on=move || palette.get() == k on:click=move |_| pick_palette(k)>{name}</button>
-                        }).collect_view()}
-                    </div>
-                </div>
-                {owner.then(|| view! {
-                    <div class="row stat-only">
-                        <label for="stat-only">"Servers"</label>
-                        <select id="stat-only" on:change=move |e| { only.set(event_target_value(&e)); load() }>
-                            <option value="" prop:selected=move || only.get().is_empty()>"All servers together"</option>
-                            {move || top.with(|t| t["servers"].as_array().cloned().unwrap_or_default()).into_iter().map(|s| {
-                                let id = s["guild_id"].as_str().unwrap_or("").to_string();
-                                let name = s["name"].as_str().map_or_else(|| id.clone(), String::from);
-                                let sel = id.clone();
-                                view! { <option value=id prop:selected=move || only.get() == sel>{name}</option> }
-                            }).collect_view()}
-                        </select>
-                    </div>
-                })}
-                {form}
-                <Show when=move || loaded.get() && items.with(|i| i.is_empty()) fallback=|| ()>
-                    <p class="card empty muted">"Nothing counted yet. Graphs show up here as Brim counts things."</p>
-                </Show>
-                <div class="stat-cards">{move || items.get().into_iter().map(card).collect_view()}</div>
-                {owner.then(|| view! {
-                    <Show when=move || only.get().is_empty() && top.with(|t| t["servers"].as_array().is_some_and(|s| !s.is_empty()))>
-                        <div class="card scroll stat-top"><h3>"Most active servers, last 30 days"</h3>
-                            <table class="data stats">
-                                <thead><tr><th>"Server"</th><th>"Members"</th><th>"Actions"</th></tr></thead>
-                                <tbody>{move || top.with(|t| t["servers"].as_array().cloned().unwrap_or_default()).into_iter().map(|s| view! { <tr>
-                                    <td>{s["name"].as_str().map_or_else(|| s["guild_id"].as_str().unwrap_or("").to_string(), String::from)}</td>
-                                    <td data-label="Members">{s["members"].as_i64().map(|m| m.to_string()).unwrap_or_default()}</td>
-                                    <td data-label="Actions">{s["n"].as_i64().unwrap_or(0).to_string()}</td>
-                                </tr> }).collect_view()}</tbody>
-                            </table></div>
-                    </Show>
-                })}
-                <Show when=move || admin() && layout.with(|l| !l.hidden.is_empty())>
-                    <div class="card">
-                        <h3>"Hidden graphs"</h3>
-                        <div class="row">{move || layout.with(|l| l.hidden_cards(owner)).into_iter().map(|c| { let id = c.id.clone(); view! { <button class="ghost" on:click=move |_| restore(id.clone())>{format!("Show: {}", c.title)}</button> } }).collect_view()}</div>
-                    </div>
-                </Show>
-            }.into_any()
-        }}
+        {form}
+        <Show when=move || loaded.get() && items.with(|i| i.is_empty()) fallback=|| ()>
+            <p class="card empty muted">"Nothing counted yet. Graphs show up here as Brim counts things."</p>
+        </Show>
+        <div class="stat-cards">{move || items.get().into_iter().map(card).collect_view()}</div>
+        {owner.then(|| view! {
+            <Show when=move || only.get().is_empty() && top.with(|t| t["servers"].as_array().is_some_and(|s| !s.is_empty()))>
+                <div class="card scroll stat-top"><h3>"Most active servers, last 30 days"</h3>
+                    <table class="data stats">
+                        <thead><tr><th>"Server"</th><th>"Members"</th><th>"Actions"</th></tr></thead>
+                        <tbody>{move || top.with(|t| t["servers"].as_array().cloned().unwrap_or_default()).into_iter().map(|s| view! { <tr>
+                            <td>{s["name"].as_str().map_or_else(|| s["guild_id"].as_str().unwrap_or("").to_string(), String::from)}</td>
+                            <td data-label="Members">{s["members"].as_i64().map(|m| m.to_string()).unwrap_or_default()}</td>
+                            <td data-label="Actions">{s["n"].as_i64().unwrap_or(0).to_string()}</td>
+                        </tr> }).collect_view()}</tbody>
+                    </table></div>
+            </Show>
+        })}
+        <Show when=move || admin() && layout.with(|l| !l.hidden.is_empty())>
+            <div class="card">
+                <h3>"Hidden graphs"</h3>
+                <div class="row">{move || layout.with(|l| l.hidden_cards(owner)).into_iter().map(|c| { let id = c.id.clone(); view! { <button class="ghost" on:click=move |_| restore(id.clone())>{format!("Show: {}", c.title)}</button> } }).collect_view()}</div>
+            </div>
+        </Show>
         <Toast msg />
         </div>
     }
+}
+
+/// The newest actions of the server, by Brim and by staff.
+#[component]
+pub fn Recent(guild: String) -> impl IntoView {
+    let (rows, msg) = (RwSignal::new(None::<Vec<Value>>), Msg::default());
+    let path = format!("/api/guilds/{guild}/stats/recent");
+    spawn_local(async move {
+        match api("GET", &path, None).await {
+            Ok(v) => _ = rows.try_set(v.as_array().cloned()),
+            Err(e) => msg.err(e),
+        }
+    });
+    let list = move || {
+        let Some(rows) = rows.get() else {
+            return view! { <p><Working /></p> }.into_any();
+        };
+        if rows.is_empty() {
+            return view! { <p class="card empty muted">"Nothing counted yet."</p> }.into_any();
+        }
+        view! {
+            <div class="card"><ul class="stat-recent">{rows.into_iter().map(|r| {
+                let at = r["at"].as_str().unwrap_or("").chars().take(16).collect::<String>().replace('T', " ");
+                let n = r["n"].as_i64().filter(|n| *n != 1).map(|n| format!(" × {n}")).unwrap_or_default();
+                let case = r["case_no"].as_i64().map(|c| view! { " "<a href=format!("#/{guild}/cases/{c}")>{format!("case\u{a0}#{c}")}</a> });
+                view! { <li><span class="muted">{at}</span>" "<b>{display_name(r["kind"].as_str().unwrap_or(""))}</b>{n}<span class="muted">" · "{display_name(r["feature"].as_str().unwrap_or(""))}</span>{case}</li> }
+            }).collect_view()}</ul></div>
+        }
+        .into_any()
+    };
+    view! { {list}<Toast msg /> }
 }
 
 #[cfg(test)]

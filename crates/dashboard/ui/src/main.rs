@@ -162,7 +162,6 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("report_list", "Reports"),
             ("notes", "Notes"),
             ("stats", "Statistics"),
-            ("mod_stats", "Staff activity"),
             ("mod_settings", "Settings"),
         ],
     ),
@@ -237,7 +236,7 @@ fn page_icon(p: &str) -> &'static str {
         "verification" => "qr_code",
         "Moderation" => "moderator",
         "cases" => "case",
-        "mod_stats" | "stats" => "analytics",
+        "stats" => "analytics",
         "notes" => "note",
         "report_list" => "report",
         "tickets" | "Tickets" => "ticket",
@@ -283,6 +282,11 @@ const VERIFY_TABS: &[(&str, &str)] = &[
     ("not_alt", "Not an Alt"),
 ];
 const GATE_TABS: &[(&str, &str)] = &[("joingate", "Settings"), ("joingate_log", "Join Gate Log")];
+const STATS_TABS: &[(&str, &str)] = &[
+    ("stats", "Server"),
+    ("mod_stats", "Staff activity"),
+    ("stats/recent", "Recent"),
+];
 const REPORT_TABS: &[(&str, &str)] = &[("report_list", "List"), ("report_blacklist", "Blacklist")];
 const WL_TABS: &[(&str, &str)] = &[
     ("whitelist", "Spam"),
@@ -334,7 +338,6 @@ fn title(p: &str) -> (String, Option<String>) {
     let two = |a: &str, b: &str| (a.to_string(), Some(b.to_string()));
     match p {
         "permits" => two("Permits", "Who may do what with Brim"),
-        "stats" => two("Statistics", "What Brim and your staff did."),
         "logging" => ("Logging".into(), None),
         _ if p.starts_with("lockdown") => two("Lockdown", "Manage your lockdown modes"),
         _ if p.starts_with("appeal") => ("Appeals".into(), None),
@@ -357,7 +360,7 @@ fn title(p: &str) -> (String, Option<String>) {
             NAV.iter()
                 .flat_map(|(_, i)| i.iter())
                 .chain(TOP)
-                .find(|(k, _)| *k == p)
+                .find(|(k, _)| *k == nav_key(p))
                 .map_or_else(|| p.replace('_', " "), |(_, t)| t.to_string()),
             None,
         ),
@@ -398,6 +401,7 @@ pub(crate) fn section_name(section: &str) -> Option<String> {
 fn nav_key(p: &str) -> &str {
     match p {
         "raid_log" => "joinraid",
+        "mod_stats" => "stats",
         "automation" => "embeds",
         "joingate_log" => "joingate",
         "verification_log" | "not_alt" => "verification",
@@ -828,7 +832,8 @@ fn App() -> impl IntoView {
     let pages = StoredValue::new(
         TOP.iter()
             .chain(NAV.iter().flat_map(|(_, i)| i.iter()))
-            .copied()
+            .map(|(k, t)| (*k, t.to_string()))
+            .chain(tab_pages())
             .collect::<Vec<_>>(),
     );
     let guild = Signal::derive(move || {
@@ -1366,27 +1371,38 @@ fn App() -> impl IntoView {
 fn tab_key(p: &str, part: Option<&str>) -> String {
     match part {
         Some(s) if p == "filters" || p == "whitelist" => format!("{p}/{s}"),
+        Some("recent") if p == "stats" => "stats/recent".into(),
         _ => p.to_string(),
     }
+}
+
+/// Every route tab row.
+const TAB_ROWS: &[&[(&str, &str)]] = &[
+    LOCK_TABS,
+    MSG_TABS,
+    APPEAL_TABS,
+    RAID_TABS,
+    RAIDER_TABS,
+    GATE_TABS,
+    VERIFY_TABS,
+    STATS_TABS,
+    REPORT_TABS,
+    WL_TABS,
+    SPAM_TABS,
+];
+
+/// The tab pages behind the first tab of their row, for the search: "Statistics · Staff activity".
+fn tab_pages() -> impl Iterator<Item = (&'static str, String)> {
+    TAB_ROWS.iter().flat_map(|row| row.iter().skip(1)).map(|(k, t)| {
+        let page = nav_key(k).split('/').next().unwrap_or(k);
+        (*k, format!("{} · {t}", modules::label(page)))
+    })
 }
 
 /// The route tab row a page belongs to.
 fn tab_group(p: &str, part: Option<&str>) -> Option<&'static [(&'static str, &'static str)]> {
     let key = tab_key(p, part);
-    [
-        LOCK_TABS,
-        MSG_TABS,
-        APPEAL_TABS,
-        RAID_TABS,
-        RAIDER_TABS,
-        GATE_TABS,
-        VERIFY_TABS,
-        REPORT_TABS,
-        WL_TABS,
-        SPAM_TABS,
-    ]
-    .into_iter()
-    .find(|t| t.iter().any(|(k, _)| *k == key))
+    TAB_ROWS.iter().copied().find(|t| t.iter().any(|(k, _)| *k == key))
 }
 
 /// The address without the parts a page switches itself (the tabs of Tickets and Logging).
@@ -1476,6 +1492,7 @@ fn page_body(
         ("cases", Some(no)) => view! { <CasePage guild=g.clone() no=no.clone() /> }.into_any(),
         ("cases", _) => view! { <CaseList guild=g.clone() /> }.into_any(),
         ("mod_stats", _) => view! { <ModStats guild=g.clone() /> }.into_any(),
+        ("stats", Some(s)) if s == "recent" => view! { <stats_page::Recent guild=g.clone() /> }.into_any(),
         ("stats", _) => view! { <stats_page::Stats guild=g.clone() /> }.into_any(),
         ("notes", _) => view! { <NoteList guild=g.clone() /> }.into_any(),
         ("report_list", _) => view! { <ReportList guild=g.clone() /> }.into_any(),
@@ -1659,6 +1676,24 @@ fn NavSection(name: &'static str, here: bool, children: ChildrenFn) -> impl Into
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every tab page belongs to a page of the menu and is in the search. Its address opens its own row.
+    #[test]
+    fn every_tab_page_is_found_from_the_menu_and_the_search() {
+        for row in TAB_ROWS {
+            for (k, _) in *row {
+                let mut parts = k.split('/');
+                let (p, part) = (parts.next().unwrap(), parts.next());
+                assert!(modules::group_of(p).is_some(), "{k} is in no menu group");
+                assert_eq!(tab_key(p, part), *k);
+                assert_eq!(tab_group(p, part), Some(*row), "{k}");
+            }
+        }
+        let named: Vec<_> = tab_pages().collect();
+        for want in [("mod_stats", "Statistics · Staff activity"), ("raid_log", "Join Raid · Raid Log")] {
+            assert!(named.iter().any(|(k, t)| (*k, t.as_str()) == want), "{want:?}");
+        }
+    }
 
     /// A page that waits for Brim goes on after one failed answer, and asks Discord before it says
     /// that Brim is not there.

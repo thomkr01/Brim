@@ -755,7 +755,7 @@ pub fn ModStats(guild: String) -> impl IntoView {
                         <Show when=move || !detail.get().is_empty() fallback=|| view! { <p><Working /></p> }>
                             <ul>{move || detail.get().into_iter().map(|r| {
                                 let t = s(&r["target_id"]);
-                                let case = r["case_no"].as_i64().map(|n| format!(" (case #{n})")).unwrap_or_default();
+                                let case = r["case_no"].as_i64().map(|n| format!(" (case\u{a0}#{n})")).unwrap_or_default();
                                 let at = s(&r["at"]).chars().take(16).collect::<String>().replace('T', " ");
                                 view! { <li><span class="muted">{at}</span>" "<b>{sentence(&s(&r["kind"]))}</b>" "{who(names, t)}{case}<span class="muted">{format!(" · {}", s(&r["source"]))}</span></li> }
                             }).collect_view()}</ul>
@@ -774,7 +774,7 @@ pub fn ModStats(guild: String) -> impl IntoView {
         </div>
         <p class="muted">"Actions per staff member in the period, against the period before. Bans, kicks and timeouts done in the Discord app count too. Staff with nothing in the period are dimmed. Click a row for their last 50 actions."</p>
         <Show when=empty fallback=move || view! {
-            <div class="card scroll"><table class="data stats">
+            <div class="card scroll"><table class="data stats people">
                 <thead><tr><th>"Staff"</th>{move || kinds().into_iter().map(|k| view! { <th>{crate::common::plural(&k)}</th> }).collect_view()}<th>"Total"</th><th>"Change"</th><th>"Last action"</th><th>"Over time"</th></tr></thead>
                 <tbody>{rows}</tbody>
             </table></div>

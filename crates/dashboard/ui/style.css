@@ -107,7 +107,7 @@ main :has(.wait-below, .cards[data-wait]) ~ *, main :is(.wait-below, .cards[data
 /* Wide windows (owner decision 2026-11-21): the screen scale stops at 1.25, so text and controls stay normal size and the page uses the width instead. Every page has the same width (owner decision 2026-11-21, "universally"): --w-wide is set here on :root, never per page, so a page does not change width when it finishes loading. Cards get 3 columns from 2300 px and 4 from 3200 px (--cols, the third and fourth .col box show). */
 @media (min-width:2300px) { :root { --w-wide:1600px; } .cards { --cols:3; } .cards > .col:nth-child(3) { display:flex; } }
 @media (min-width:3200px) { :root { --w-wide:min(2300px, calc(100 * var(--vw) - 360px)); } .cards { --cols:4; } .cards > .col:nth-child(4) { display:flex; } }
-.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; } .row > .row { margin:0; } .grow > .row:first-child { margin-top:0; } /* a row in a row has only the outer space, so a card is even above and below */ .row.person { flex-wrap:nowrap; } .row.person > .grow { min-width:0; overflow-wrap:anywhere; } /* a person and the action on them stay on one line */ .sp { flex:1; }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; } .row > :is(.row, .chips) { margin:0; } .grow > .row:first-child { margin-top:0; } /* a row in a row has only the outer space, so a card is even above and below */ .row.person { flex-wrap:nowrap; } .row.person > .grow { min-width:0; overflow-wrap:anywhere; } /* a person and the action on them stay on one line */ .sp { flex:1; }
 /* A heading with a button beside it: the heading has no bottom margin, so both sit level; a heading after text or a list keeps a card gap above. */
 .row > h2 { margin:0; }
 /* Buttons that belong together in a heading row: one group, so a narrow screen moves the pair under the heading as one, side by side when they fit. */
@@ -406,7 +406,7 @@ p > button.link.info { display:inline; color:var(--info); text-decoration:underl
 .bk .ttlrow { display:flex; align-items:center; gap:8px; margin:0 0 8px; } .bk .ttlrow .ttl { flex:1; margin:0; } .bk .compact-btn { padding:var(--space-4) var(--space-12); font-size:var(--fs-caption); } .bk .tree.compact .tr { padding:0; line-height:1.25; font-size:var(--fs-caption); } .bk .tree.compact .tr .i { display:none; } .bk .tree.compact .tr.cat { margin-top:4px; font-size:var(--fs-caption); } .bk .tree.compact .tr.child, .bk .tree.compact .perms.child { padding-left:var(--space-12); }
 /* Anti Nuke rule coverage: read-only, so the last column is text, not buttons. */
 /* Staff activity: the table scrolls inside its card on narrow screens; quiet staff are dimmed. */
-.card.scroll { overflow-x:auto; } table.stats td, table.stats th { white-space:nowrap; }
+.card.scroll { overflow-x:auto; } table.stats td, table.stats th { white-space:nowrap; } table.stats td:first-child { white-space:normal; } table.people tr.click > td:first-child :is(b, .skel) { display:block; } /* every ID stands under its name */
 table.stats tr.click { cursor:pointer; } table.stats tr.click:hover { background:color-mix(in srgb, var(--b3) 50%, transparent); } table.stats tr.quiet { opacity:.55; }
 table.stats tr.detail ul { margin:0; padding-left:var(--space-20); white-space:normal; } svg.bars { width:96px; height:20px; display:block; fill:var(--primary); }
 /* Item pulse: the one rule for a placeholder or step that is itself loading; a loading message uses Working instead (owner decision 2026-11-18). */
@@ -936,6 +936,7 @@ main[data-old] *, main[data-old] *::before, main[data-old] *::after { animation:
 @media (max-width:600px) {
   table.data:not(.matrix) thead { display:none; } table.data:not(.matrix), table.data:not(.matrix) tbody { display:block; }
   table.data:not(.matrix) tr { display:grid; grid-template-columns:1fr 1fr; gap:var(--space-4) var(--space-12); padding:var(--space-12) 0; border-top:1px solid var(--line); }
+  table.data:not(.matrix) tbody tr:first-child { padding-top:0; border-top:0; }
   table.data:not(.matrix) td { display:block; padding:0; border:0; white-space:normal; } table.data:not(.matrix) td:is(:first-child, :not([data-label])) { grid-column:1 / -1; }
   table.data:not(.matrix) .tact { text-align:left; } table.data:not(.matrix) td[data-label]::before { content:attr(data-label); display:block; color:var(--muted); font-size:var(--fs-caption); }
 }

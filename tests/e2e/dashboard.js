@@ -127,6 +127,8 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
   // tabs that no sidebar link reaches
   links.push(links[0].replace(/^(#\/\d+\/).*/, '$1raid_log'));
   links.push(links[0].replace(/^(#\/\d+\/).*/, '$1raider_matches'));
+  links.push(links[0].replace(/^(#\/\d+\/).*/, '$1mod_stats'));
+  links.push(links[0].replace(/^(#\/\d+\/).*/, '$1stats/recent'));
   links.push('#/commands', '#/update', '#/raiders', '#/raider-appeal');
   console.log(`${links.length} pages`);
   const check = async (page, errors, h) => {
@@ -1927,7 +1929,16 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       await settle(page);
       await page.click('.tabs >> text=Recent');
       await page.waitForSelector('.stat-recent li, .card.empty', { timeout: 10000 }).catch(() => failed.push('stats: the Recent tab shows nothing'));
-      await page.click('.tabs >> text=Graphs');
+      await page.click('.tabs >> text=Staff activity');
+      await page.waitForSelector('table.stats, .card.empty', { timeout: 10000 }).catch(() => failed.push('stats: the Staff activity tab shows nothing'));
+      await settle(page);
+      if ((await page.$$eval('main .tabs a', (as) => as.map((a) => a.textContent).join())) !== 'Server,Staff activity,Recent') failed.push('stats: the page has not its three tabs');
+      if ((await page.$eval('nav a.on', (a) => a.textContent).catch(() => '')) !== 'Moderation') failed.push('stats: the Staff activity tab has no selected menu link');
+      await page.fill('input[aria-label="search settings"]', 'staff activity');
+      await page.locator('.search .results a', { hasText: 'Statistics · Staff activity' }).waitFor({ timeout: 5000 }).catch(() => failed.push('search: the Staff activity tab is not found'));
+      await page.fill('input[aria-label="search settings"]', '');
+      await page.click('.tabs >> text=Server');
+      await page.waitForSelector('.stat-card', { timeout: 10000 }).catch(() => failed.push('stats: the Server tab shows no graph again'));
       await page.click('text=Reset to default');
       await page.click('button:has-text("Reset"):not(:has-text("default"))');
       await page.waitForFunction(() => document.querySelector('.stat-card h3')?.textContent === 'All actions' && !document.body.innerText.includes('E2E bans'), null, { timeout: 10000 }).catch(() => failed.push('stats: Reset to default does not bring back the premade graphs'));

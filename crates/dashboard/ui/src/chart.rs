@@ -93,6 +93,10 @@ pub fn display_name(k: &str) -> String {
     {
         return t.to_string();
     }
+    // An action is named like the others (Ban, Kick), not like its page ("Quarantined").
+    if k == "quarantine" {
+        return words(k);
+    }
     let page = crate::title(k).0;
     if page == k.replace('_', " ") {
         words(k)
@@ -498,6 +502,7 @@ mod tests {
             ("raider_list", "Raider List"),
             ("discord_automod", "Discord built-in AutoMod"),
             ("staff", "Staff"),
+            ("quarantine", "Quarantine"),
             ("raid_caught", "Raid caught"),
             ("Other", "Other"),
         ] {

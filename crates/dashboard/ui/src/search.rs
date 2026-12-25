@@ -102,7 +102,7 @@ pub fn counts(s: Search) -> std::collections::HashMap<String, usize> {
 #[component]
 pub fn SearchBox(
     guild: Signal<Option<String>>,
-    pages: Vec<(&'static str, &'static str)>,
+    pages: Vec<(&'static str, String)>,
 ) -> impl IntoView {
     let s = expect_context::<Search>();
     let open = RwSignal::new(false);
