@@ -1311,18 +1311,28 @@ fn doors<'a>(
     chans.iter().filter(lets).collect()
 }
 
+/// What [`other_way_in`] found.
+pub(crate) struct Other {
+    /// The role that verification gives.
+    pub role: String,
+    /// A role that opens the channels and that Brim may not give as it is.
+    pub ping: Option<String>,
+    /// The channels, when each role opens only one: the one real channel of a small server, or a
+    /// private room. Only a person knows which.
+    pub rooms: Vec<String>,
+}
+
 /// The role that verification gives, when it opens none of the server's own channels and another
 /// role of the server does: the members get in with that one. Also before a setup made anything,
 /// on the picture it planned. A role for staff, or one with a dangerous permission, is no such role;
-/// Mention @everyone alone is common on a role for all members. The second name is such a role, which
-/// Brim may not give as it is.
+/// Mention @everyone alone is common on a role for all members.
 pub(crate) async fn other_way_in(
     st: &AppState,
     guild: i64,
     config: &Value,
     roles: &[RoleImg],
     chans: &[ChannelImg],
-) -> Result<Option<(String, Option<String>)>, ApiError> {
+) -> Result<Option<Other>, ApiError> {
     let held = alive(&given_roles(config), roles);
     let Some(role) = roles.iter().find(|r| held.contains(&r.id)) else {
         return Ok(None);
@@ -1367,16 +1377,28 @@ pub(crate) async fn other_way_in(
         return Ok(None);
     }
     let staff = brim_core::permits::all_staff_roles(&st.db, guild).await?;
-    let mut others = l
-        .iter()
-        .filter(|(r, l)| !staff.contains(&(*r as i64)) && l.iter().any(own))
-        .filter_map(|(r, _)| roles.iter().find(|x| x.id == *r))
-        .peekable();
-    if others.peek().is_none() {
+    let mut ways = vec![];
+    for (r, l) in l.iter().filter(|(r, _)| !staff.contains(&(*r as i64))) {
+        let l: Vec<_> = l.iter().filter(|c| own(c)).map(|c| c.id).collect();
+        if !l.is_empty() {
+            ways.push((r, l));
+        }
+    }
+    if ways.is_empty() {
         return Ok(None);
     }
-    let ping = others.find(|r| r.permissions & brim_antinuke::MENTION_EVERYONE != 0);
-    Ok(Some((role.name.clone(), ping.map(|r| r.name.clone()))))
+    let ping = roles.iter().find(|r| {
+        r.permissions & brim_antinuke::MENTION_EVERYONE != 0 && ways.iter().any(|w| *w.0 == r.id)
+    });
+    let one = ways.iter().all(|w| w.1.len() == 1);
+    let rooms = chans
+        .iter()
+        .filter(|c| one && ways.iter().any(|w| w.1.contains(&c.id)));
+    Ok(Some(Other {
+        role: role.name.clone(),
+        ping: ping.map(|r| r.name.clone()),
+        rooms: rooms.map(|c| c.name.clone()).collect(),
+    }))
 }
 
 /// The role with which, or without which, a new member gets nowhere, where Brim closed the channels to
@@ -1413,7 +1435,13 @@ pub(crate) async fn shut_out(
     }
     let made = crate::auto_setup::made(&st.db, guild).await?;
     if on {
-        return Ok((!made.open.is_empty()).then(|| role.name.clone()));
+        // Information is to read, so it says nothing about a way in.
+        let info = id_of(&config["catch"]["category"]);
+        let lost = |c: &ChannelImg| {
+            let read = info.is_some() && c.parent == info;
+            c.kind != CATEGORY && !read && made.open.contains_key(&c.id)
+        };
+        return Ok((other || chans.iter().any(lost)).then(|| role.name.clone()));
     }
     let ours = |id: &u64| made.open.get(id).is_some_and(|(r, _)| main.contains(r));
     let ours = made.roles.contains(&role.id.to_string()) || chans.iter().any(|c| ours(&c.id));

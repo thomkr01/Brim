@@ -1217,6 +1217,15 @@ async fn without_the_role_no_channel_is_hidden() {
         assert_eq!(left[0]["step"], "Member-only channels");
         let text = left[0]["text"].as_str().unwrap();
         assert!(text.contains(says) && text.contains("stay open"), "{text}");
+        // Not the new ones: they were closed from the start.
+        assert!(
+            text.contains("closed to members") && text.contains("Information"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("general") && !text.contains("Staff"),
+            "{text}"
+        );
         assert!(!v["on"].as_array().unwrap().contains(&json!("verification")));
         assert!(w.still_open().await);
         let button = how == BOT_REFUSED || how == BOT_BUSY;
@@ -3597,4 +3606,94 @@ async fn no_fix_writes_to_a_locked_channel() {
             .await;
         assert!(press().await.is_ok(), "{b}");
     }
+}
+
+/// One channel that only a role of the server opens is the real channel of a small server or a private
+/// room. Setup asks which: the role is picked, or the setup goes on without it and the Overview goes on
+/// saying that the members see none of the channels, until somebody keeps it.
+#[tokio::test]
+async fn one_closed_channel_is_asked_about() {
+    for (n, name, pick) in [(241, "chat", true), (245, "hideout", false)] {
+        let Some((w, role)) = with_one_room(n, name).await else {
+            return;
+        };
+        w.sql("delete from overview_kept where guild_id = $1").await;
+        let mut b = one_click();
+        b["skip_above"] = json!(false);
+        let v = w.start(b.clone()).await.unwrap();
+        let l = v["blocks"].as_array().unwrap();
+        assert!(l.len() == 1 && l[0]["kind"] == "members", "{v:#}");
+        assert_eq!(l[0]["may_skip"], true);
+        let text = l[0]["text"].as_str().unwrap();
+        assert!(
+            text.contains(name) && text.contains("private room"),
+            "{text}"
+        );
+        assert!(w.writes().await.is_empty());
+        if pick {
+            let set = b["set"].as_array_mut().unwrap();
+            set.push(json!(["lockdown.main_roles", [role]]));
+        } else {
+            b["skip_above"] = json!(true);
+        }
+        all_ok(&w.run(b).await);
+        let row = "way_in_one_room";
+        let left = async || w.rows().await.iter().any(|r| r.starts_with("way_in"));
+        assert_eq!(left().await, !pick);
+        if !pick {
+            // The owner says once that it is private.
+            let keep = row_of(&w.overview().await, row)["keep"].clone();
+            assert_eq!(keep["label"], "Keep", "{keep:#}");
+            let kept = crate::ops::press(&w.st, &w.s, w.g, keep).await;
+            assert!(kept.is_ok());
+            assert!(!left().await, "kept");
+            // Another name: it asks again.
+            owner_edits(&w, name, json!({"name": "den"})).await;
+            assert!(left().await);
+            owner_edits(&w, "den", json!({"name": name})).await;
+            assert!(!left().await);
+        }
+        let s = w.d.state().await;
+        let gets = |r: u64| may(&s, w.g, name, &[r]) & VIEW != 0;
+        assert_eq!(gets(main_role(&w.config().await)), pick);
+        assert!(gets(role.as_str().unwrap().parse().unwrap()));
+    }
+}
+
+/// On a server with no channel of its own, the Member role opens Information and nothing is wrong.
+#[tokio::test]
+async fn a_server_with_no_channels_has_no_row() {
+    let Some(w) = World::new(242, json!({"world": "new"})).await else {
+        return;
+    };
+    without_channels(&w).await;
+    for _ in 0..2 {
+        let v = w.check(one_click()).await;
+        assert_eq!(v["blocks"], json!([]), "{v:#}");
+        let says = v["says"].to_string();
+        assert!(!says.contains("opens no channel"), "{says}");
+        all_ok(&w.run(one_click()).await);
+        let left = w.rows().await;
+        assert!(!left.contains(&"way_in".into()), "{left:?}");
+    }
+}
+
+async fn without_channels(w: &World) {
+    for name in ["general", "General", "Text Channels", "Voice Channels"] {
+        owner_deletes(w, "channels", name).await;
+    }
+    everyone_may(w, VIEW | SEND | (1 << 16) | (1 << 20)).await;
+}
+
+/// A server whose only channel is open to one role, and that role.
+async fn with_one_room(n: i64, name: &str) -> Option<(World, Value)> {
+    let w = World::new(n, json!({"world": "new"})).await?;
+    without_channels(&w).await;
+    let role = json!({"name": "Friends", "permissions": "0"});
+    let role = owner_makes(&w, "roles", role).await;
+    drag_to_top(&w).await;
+    let lets = json!({"id": role, "type": 0, "allow": "1024", "deny": "0"});
+    let room = json!({"name": name, "permission_overwrites": [shut_to(w.g), lets]});
+    owner_makes(&w, "channels", room).await;
+    Some((w, role))
 }

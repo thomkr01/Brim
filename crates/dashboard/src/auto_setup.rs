@@ -471,6 +471,9 @@ struct Plan {
     left: Vec<Value>,
     /// The channels become Member-only, so members without the role get the time limit.
     shuts: bool,
+    /// The new channels that only members with the role see, also when no other channel is closed yet.
+    #[serde(default)]
+    inside: Vec<String>,
     /// What stops the setup, or what the person must know first.
     #[serde(default)]
     blocks: Vec<Value>,
@@ -561,12 +564,46 @@ async fn design(
     ];
     changes.sort_channels(&end, vec![3], front);
     out.changes = changes;
+    out.inside = inside(st, guild, (&first, &end), &main, golden).await?;
     let more = blocks(st, guild, &first, &end, &out).await?;
     out.blocks.extend(more);
     if first.mine_may() & ADMINISTRATOR == 0 {
         out.says.push("Brim does not have Administrator, so Discord does not show it the channels it cannot see. Setup leaves those as they are.".into());
     }
     Ok(out)
+}
+
+/// The names of [`Plan::inside`]: made by this run or an earlier one, and closed now. A category
+/// stands for the channels in it.
+async fn inside(
+    st: &AppState,
+    guild: i64,
+    (first, end): (&Picture, &Picture),
+    main: &[u64],
+    golden: Option<u64>,
+) -> Result<Vec<String>, ApiError> {
+    const VIEW: u64 = 1 << 10;
+    let ours = made(&st.db, guild).await?.channels;
+    let image =
+        |p: &Picture| crate::recovery::live_image(guild, &json!(p.roles), &json!(p.channels));
+    let (was, end) = (image(first), image(end));
+    let shut = |img: &brim_antinuke::Image, c: &brim_antinuke::ChannelImg| {
+        brim_antinuke::reach::perms_in(c, &img.roles, guild as u64, &[], None) & VIEW == 0
+    };
+    let new = |c: &&brim_antinuke::ChannelImg| {
+        let before = was.channels.iter().find(|x| x.id == c.id);
+        let closed = match before {
+            Some(x) => ours.contains(&c.id.to_string()) && shut(&was, x),
+            None => shut(&end, c),
+        };
+        let may = brim_antinuke::reach::perms_in(c, &end.roles, guild as u64, main, None);
+        closed && may & VIEW != 0 && Some(c.id) != golden
+    };
+    let l: Vec<_> = end.channels.iter().filter(new).collect();
+    let alone = l
+        .iter()
+        .filter(|c| !l.iter().any(|p| Some(p.id) == c.parent));
+    Ok(alone.map(|c| c.name.clone()).collect())
 }
 
 const ADMINISTRATOR: u64 = 1 << 3;
@@ -650,14 +687,21 @@ impl Design<'_> {
         let on = crate::overview::on(config, "verification");
         // The main role of this plan is Brim's own pick. One that was there can be on purpose.
         if other.is_some() && config["lockdown"]["main_roles"] != picked {
+            let rooms = other
+                .iter()
+                .flat_map(|o| o.rooms.clone())
+                .collect::<Vec<_>>();
             let mut why = "Your channels are open only to a role of yours, so your members get in with that role. Brim does not know which one.".to_string();
-            if let Some((_, Some(r))) = &other {
+            if !rooms.is_empty() {
+                why = format!("Members would see none of your channels, because only a role of yours opens this: {}. If your members get in with that role, pick it. If it is a private room, press Set up anyway.", names(&rooms));
+            }
+            if let Some(r) = other.as_ref().and_then(|o| o.ping.as_ref()) {
                 why.push_str(&format!(" The role {r} may mention @everyone. Take that permission from it in Discord first, because Brim gives nobody such a role."));
             }
-            self.asks_role(&why);
+            self.asks_role(&why, !rooms.is_empty());
         } else if let Some(role) = shut
             .as_ref()
-            .or(other.as_ref().map(|o| &o.0))
+            .or(other.as_ref().map(|o| &o.role))
             .filter(|_| on)
         {
             self.out.says.push(format!("Members who verify get the role {role}, but it opens no channel. Pick the role that opens your channels, under Verification and as the main role."));
@@ -749,12 +793,12 @@ impl Design<'_> {
         let new = main.is_some_and(plan::is_temp);
         let sees = self.out.every & (VIEW_CHANNEL | ADMINISTRATOR) != 0;
         if new && !sees && !emptied {
-            self.asks_role("On this server @everyone cannot see channels, so your members get in with a role of yours. Brim does not know which one.");
+            self.asks_role("On this server @everyone cannot see channels, so your members get in with a role of yours. Brim does not know which one.", false);
         }
     }
 
-    /// Stops the setup until a person picked the main role.
-    fn asks_role(&mut self, why: &str) {
+    /// Stops the setup until a person picked the main role, or said that none is needed (`may_skip`).
+    fn asks_role(&mut self, why: &str, may_skip: bool) {
         if self.out.blocks.iter().any(|b| b["kind"] == "members") {
             return;
         }
@@ -763,7 +807,7 @@ impl Design<'_> {
             why.into(),
             "Go back and press Choose myself. Under Verification, pick the role that lets your members in as the main role.",
             None,
-            false,
+            may_skip,
         ));
     }
 
@@ -1811,7 +1855,10 @@ impl Run {
                 false => "",
             };
             match shuts {
-                true => format!("{on}Your channels stay open to everyone. {why}"),
+                true if plan.inside.is_empty() => {
+                    format!("{on}Your channels stay open to everyone. {why}")
+                }
+                true => format!("{on}Your channels stay open to everyone. Only these new channels stay closed to members until the setup can go on: {}. {why}", names(&plan.inside)),
                 false => format!("{on}{why}"),
             }
         }));

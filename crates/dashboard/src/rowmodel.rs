@@ -3,6 +3,7 @@
 //! after it ran (`done`), its line in the Fix all list (`line`) and whether Fix all runs it (`all`).
 //! Fix all runs only security rows (owner decision 2026-12-09, question 8). A row that is the
 //! owner's own choice gets a Keep: a kept row counts as passed while it says the same thing.
+use crate::way_in::ONE_ROOM;
 use crate::{access::Level, auth::Sess, ApiError, AppState};
 use axum::Json;
 use brim_antinuke::security::{
@@ -92,6 +93,7 @@ fn choice(id: &str) -> bool {
                 | "notifications"
                 | "jobs_given_up"
                 | "logging_off"
+                | ONE_ROOM
         )
 }
 
@@ -143,6 +145,7 @@ pub(crate) fn need(setting: Option<&str>, role_id: Option<&str>) -> Level {
                     .unwrap_or_default(),
             ),
             Some("restore_off") => section("backups"),
+            Some(ONE_ROOM) => section("verification"),
             Some(r) => off_row(r).map_or(Level::Admin, section),
             None => Level::Admin,
         },
@@ -459,8 +462,8 @@ pub(crate) async fn kept(st: &AppState, guild: i64) -> Result<Vec<(String, Strin
 pub(crate) fn finish(rows: &mut [Value], kept: &[(String, String)]) {
     for r in rows.iter_mut() {
         let id = r["id"].as_str().unwrap_or_default().to_string();
-        // A part that Brim cannot turn on yet has no Fix, but a Keep.
-        if !r["fix"].is_object() && off_row(&id).is_none() {
+        // A part that Brim cannot turn on yet has no Fix, but a Keep. So has a room only a person knows.
+        if !r["fix"].is_object() && off_row(&id).is_none() && id != ONE_ROOM {
             continue;
         }
         let setting = r["fix"]["setting"].as_str().unwrap_or_default().to_string();

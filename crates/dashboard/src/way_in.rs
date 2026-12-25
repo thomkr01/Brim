@@ -28,6 +28,9 @@ use std::{
 
 /// The row and the Fix of a verification that is on and lets nobody in.
 pub(crate) const WAY_IN: &str = "way_in";
+/// The row in its place when one closed channel can be a private room: only a person knows, so it has
+/// a Keep.
+pub(crate) const ONE_ROOM: &str = "way_in_one_room";
 
 const VIEW: u64 = 1 << 10;
 const ADMINISTRATOR: u64 = 1 << 3;
@@ -429,6 +432,21 @@ pub(crate) async fn row(
     }
     if says.is_empty() {
         return Ok(None);
+    }
+    if let Some(name) = shut.as_ref().filter(|_| !none) {
+        let other = channel_access::other_way_in(st, guild, config, roles, chans).await?;
+        // The names are in the text, so a Keep ends when another channel is meant.
+        if let Some(o) = other.filter(|o| !o.rooms.is_empty()) {
+            return Ok(Some(check(
+                ONE_ROOM,
+                Severity::Bad,
+                "New members see none of your channels",
+                format!("Members who verify get the role {name}. Only another role of yours opens this: {}. If it is a private room, press Keep.", o.rooms.join(", ")),
+                None,
+                vec!["If your members get in with that role, pick it under Lockdown as the main role and under Verification.".into()],
+                Some(("verification", "Verification")),
+            )));
+        }
     }
     let (title, label) = match role {
         _ if shut.is_some() => ("New members see no channels", "Let them in"),
