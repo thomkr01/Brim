@@ -836,6 +836,20 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       await page.locator('[role="dialog"] button:text-is("Cancel")').click().catch(() => failed.push('history: no Cancel in the Roll back box'));
       await page.waitForSelector('[role="dialog"][aria-label="Roll back"]', { state: 'detached', timeout: 3000 }).catch(() => failed.push('history: Cancel did not close the box'));
     }
+    // An ordinary change shows only here, so the lines past the first 50 are on the next page.
+    psql(`insert into dashboard_audit (guild_id, user_id, text, at) select ${gid}, 0, 'e2e old line ' || n, now() - interval '80 days' from generate_series(1, 60) n`);
+    await page.reload();
+    const lines = page.locator('main .actionlist .card');
+    await lines.first().waitFor({ timeout: 8000 }).catch(() => failed.push('history: the other changes did not load'));
+    await settle(page);
+    if ((await lines.count()) !== 50) failed.push(`history: ${await lines.count()} other changes on the first page, not 50`);
+    const first = await lines.first().innerText().catch(() => '');
+    const next = page.locator('main .pager button[aria-label="next page"]').last();
+    if (await next.isEnabled().catch(() => false)) {
+      await next.click();
+      await page.waitForFunction((t) => document.querySelector('main .actionlist .card')?.innerText !== t, first, { timeout: 5000 }).catch(() => failed.push('history: the next page shows the same other changes'));
+    } else failed.push('history: no next page of the other changes');
+    psql(`delete from dashboard_audit where guild_id = ${gid} and text like 'e2e old line %'`);
   });
   await part('Backups', async () => {
     // Backups (layout PR 6): no browser frame around the settings; a backup's own page is a route with a crumb

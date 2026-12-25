@@ -584,17 +584,22 @@ fn History(guild: String) -> impl IntoView {
     // Counts the opens, so a slow answer to an earlier click cannot fill a later one.
     let diff_seq = StoredValue::new(0u32);
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    // The current version and its name, from the newest page: the rows show one page.
     let version = RwSignal::new(0i64);
+    let current = RwSignal::new(String::new());
+    let (page, action_page) = (RwSignal::new(0i64), RwSignal::new(0i64));
+    let base = StoredValue::new(format!("/api/guilds/{guild}/history"));
     // The version the Roll back box is open for.
     let roll = RwSignal::new(None::<i64>);
     let access = expect_context::<Access>();
     let msg = Msg::default();
     let load = {
-        let g = guild.clone();
+        let g = StoredValue::new(guild.clone());
         move || {
-            let g = g.clone();
+            let at = page.get_untracked();
             spawn_local(async move {
-                match api("GET", &format!("/api/guilds/{g}/history"), None).await {
+                let g = g.get_value();
+                match api("GET", &format!("{}?page={at}", base.get_value()), None).await {
                     Ok(v) => {
                         let ids = v
                             .as_array()
@@ -603,10 +608,14 @@ fn History(guild: String) -> impl IntoView {
                             .map(|r| r["changed_by"].as_str().unwrap_or_default().to_string())
                             .collect();
                         records::learn_names(g.clone(), ids, names).await;
-                        if version.is_disposed() {
+                        // A slow answer for a page that was left is dropped.
+                        if version.is_disposed() || page.get_untracked() != at {
                             return;
                         }
-                        version.set(v[0]["version"].as_i64().unwrap_or(0));
+                        if at == 0 {
+                            version.set(v[0]["version"].as_i64().unwrap_or(0));
+                            current.set(v[0]["name"].as_str().unwrap_or_default().to_string());
+                        }
                         set_rows.set(v.as_array().cloned().unwrap_or_default());
                     }
                     Err(e) if !version.is_disposed() => {
@@ -631,16 +640,19 @@ fn History(guild: String) -> impl IntoView {
     }
     // The changes that made no settings version, with the names of the members in them.
     let actions = RwSignal::new(Vec::<Value>::new());
-    {
-        let g = guild.clone();
-        spawn_local(async move {
-            match api("GET", &format!("/api/guilds/{g}/history/actions"), None).await {
+    let load_actions = {
+        let g = StoredValue::new(guild.clone());
+        move || {
+            let at = action_page.get_untracked();
+            spawn_local(async move {
+            let g = g.get_value();
+            match api("GET", &format!("{}/actions?page={at}", base.get_value()), None).await {
                 Ok(v) => {
                     let mut ids = lockdown::members_in(&v);
                     let rows = v.as_array().cloned().unwrap_or_default();
                     ids.extend(rows.iter().filter_map(|r| r["by"].as_str().map(String::from)));
                     records::learn_names(g, ids, names).await;
-                    if !actions.is_disposed() {
+                    if !actions.is_disposed() && action_page.get_untracked() == at {
                         actions.set(rows);
                     }
                 }
@@ -649,12 +661,14 @@ fn History(guild: String) -> impl IntoView {
                 }
                 Err(_) => {}
             }
-        });
-    }
+            })
+        }
+    };
+    load_actions();
     let (g1, layout_guild) = (guild.clone(), guild);
     view! {
         <recovery::RecoveryLinks guild=layout_guild.clone() here="history" />
-        <rollback::RollbackBox guild=layout_guild.clone() version rows open=roll done=Callback::new({ let load = load.clone(); move |_| load() }) />
+        <rollback::RollbackBox guild=layout_guild.clone() version rows open=roll done=Callback::new(move |_| { page.set(0); load() }) />
         <div class="stack caselist"><For each=move || rows.get() key=|r| r["version"].as_i64() let:r>
             {
                 let v = r["version"].as_i64().unwrap_or(0);
@@ -688,15 +702,16 @@ fn History(guild: String) -> impl IntoView {
                 }
             }
         </For></div>
+        {records::pager(page, move || rows.get().len(), load)}
         <Toast msg />
-        <Fade when=Signal::derive(move || diff.get().is_some())>{move || diff_shown.get().map(|(v, cur, body)| {
+        <Fade when=Signal::derive(move || diff.get().is_some())>{move || diff_shown.get().map(|(v, _, body)| {
             view! { <crate::common::Modal label="Diff vs current" close=Callback::new(move |_| { diff.set(None) })><div class="card">
                 <b>{format!("Diff of {} vs current", rows.with(|r| version_name(r, v)))}</b>
                 {match body {
                     None => view! { <p><Working /></p> }.into_any(),
                     Some(Ok(l)) if l.is_empty() => view! { <p class="muted">"No differences."</p> }.into_any(),
                     Some(Ok(l)) => {
-                        let (was, now) = rows.with(|r| (version_name(r, v), format!("Current ({})", version_name(r, cur))));
+                        let (was, now) = rows.with(|r| (version_name(r, v), format!("Current ({})", current.get())));
                         view! { <table class="data diffs"><thead><tr><th>"Setting"</th><th>{was.clone()}</th><th>{now.clone()}</th></tr></thead><tbody>
                             {l.into_iter().map(|l| view! { <tr><td><b>{l.what}</b></td><td class="err" data-label=was.clone()>{l.old}</td><td class="ok" data-label=now.clone()>{l.new}</td></tr> }).collect_view()}
                         </tbody></table> }.into_any()
@@ -710,20 +725,21 @@ fn History(guild: String) -> impl IntoView {
         // A viewer does not see who changed what, as in the versions above.
         {move || (access.rank() > 1).then(|| view! {
             <h3>"Other changes"</h3>
-            <p class="muted">"What staff did on the dashboard besides the settings, such as feeds, forms, backups and locks. These cannot be rolled back here. Newest 200, kept 90 days."</p>
+            <p class="muted">"Changes that are not settings, such as feeds, forms, giveaways and backups. Settings changes older than the versions above are here too. Kept 90 days, and cannot be rolled back here."</p>
             {move || actions.get().is_empty().then(|| view! { <p class="muted">"No other changes yet."</p> })}
-            <div class="stack actionlist"><For each=move || actions.get() key=|r| r["id"].as_i64() let:r>
+            <div class="stack caselist actionlist"><For each=move || actions.get() key=|r| r["id"].as_i64() let:r>
                 {
                     let text = r["text"].as_str().unwrap_or("").to_string();
                     let by = r["by"].as_str().map(String::from);
                     view! {
-                        <div class="card">
+                        <div class="card bl">
                             <div>{move || lockdown::named(&text, &names.with(|n| json!({"members": n.iter().filter(|(_, name)| !name.is_empty()).map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()})))}</div>
                             <div class="muted small">"by "{match by { Some(id) => records::who(names, id).into_any(), None => view! { <b>"Brim"</b> }.into_any() }}<span class="nowrap">" at "{datareq::when(&r["at"])}</span></div>
                         </div>
                     }
                 }
             </For></div>
+            {records::pager(action_page, move || actions.get().len(), load_actions)}
         })}
         <h3>"AI reads (MCP)"</h3>
         <p class="muted">"Each time an AI client read this server's data through Brim's MCP server. Newest 100, kept 90 days."</p>
@@ -731,7 +747,7 @@ fn History(guild: String) -> impl IntoView {
         <For each=move || reads.get() key=|r| r.to_string() let:r>
             <div class="card row">
                 <b>{r["tool"].as_str().unwrap_or("").to_string()}</b>
-                <span class="muted">{format!("by {} at {}", r["via"].as_str().unwrap_or("?"), r["at"].as_str().unwrap_or(""))}</span>
+                <span class="muted">{format!("by {} at {}", r["via"].as_str().unwrap_or("?"), datareq::when(&r["at"]))}</span>
             </div>
         </For>
     }

@@ -1219,7 +1219,13 @@ async fn keep_exemptions(
     Ok(())
 }
 
-pub async fn history(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+/// The settings versions, newest first, 50 a page.
+pub async fn history(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Query(p): Query<crate::records::Page>,
+) -> Res {
     let level = require(&st, &s, guild, Level::Viewer, false).await?;
     // Viewers do not see who on the staff changed what (the ids of Owners, Extra Owners and TAs).
     let hide = level <= Level::Viewer;
@@ -1241,9 +1247,10 @@ pub async fn history(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>
                               '<@[0-9]+>', '@member', 'g'), '`|\\*\\*', '', 'g') from dashboard_audit a
                       where a.guild_id = c.guild_id and a.config_version = c.version),
                     {VERSION_NAME}
-               from guild_config c where c.guild_id = $1 order by c.version desc limit 200",
+               from guild_config c where c.guild_id = $1 order by c.version desc limit 50 offset $2",
     )))
     .bind(guild)
+    .bind(crate::records::offset(p.page))
     .fetch_all(&st.db)
     .await?;
     Ok(Json(json!(rows
@@ -1258,18 +1265,26 @@ pub async fn history(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>
         .collect::<Vec<_>>())))
 }
 
-/// The change lines that made no settings version (a feed, a backup, a rescue key): the newest 200,
-/// kept 90 days. Viewers get none, as in [`history`]. With the versions, every change line of the
-/// server is on the History page, also when no log channel gets it.
-pub async fn history_actions(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+/// The change lines that made no settings version (a feed, a backup, a rescue key), or one that is
+/// not kept any more (the newest 200 are, `guild_config_cap`), 50 a page, kept 90 days. Viewers get none, as in [`history`]. With the versions, every change line of the server
+/// is on the History page: an ordinary one shows nowhere else.
+pub async fn history_actions(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Query(p): Query<crate::records::Page>,
+) -> Res {
     if require(&st, &s, guild, Level::Viewer, false).await? <= Level::Viewer {
         return Ok(Json(json!([])));
     }
     let rows: Vec<(i64, i64, chrono::DateTime<chrono::Utc>, String)> = sqlx::query_as(
-        "select id, user_id, at, text from dashboard_audit
-         where guild_id = $1 and config_version is null order by id desc limit 200",
+        "select a.id, a.user_id, a.at, a.text from dashboard_audit a
+         where a.guild_id = $1 and not exists (select 1 from guild_config c
+             where c.guild_id = a.guild_id and c.version = a.config_version)
+         order by a.id desc limit 50 offset $2",
     )
     .bind(guild)
+    .bind(crate::records::offset(p.page))
     .fetch_all(&st.db)
     .await?;
     // Names only: the page shows the lines without them too.
@@ -3366,6 +3381,50 @@ pub(crate) mod g3_handler_tests {
         brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 
+    fn page(page: i64) -> Query<crate::records::Page> {
+        Query(crate::records::Page { page })
+    }
+
+    /// An ordinary change shows on no other place than the History page, so every kept line and
+    /// version has a page there.
+    #[tokio::test]
+    async fn every_history_line_has_a_page() {
+        let Some((st, s, g)) = setup(9_879_530_000).await else {
+            return;
+        };
+        sqlx::query("insert into dashboard_audit (guild_id, user_id, text) select $1, 7, 'line ' || n from generate_series(1, 230) n")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        sqlx::query("delete from guild_config where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        sqlx::query("insert into guild_config (guild_id, version, config) select $1, n, '{}' from generate_series(1, 230) n")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        // The newest 200 versions are kept: the line of version 5 is with the other changes then,
+        // the line of version 230 is not.
+        for v in [5, 230] {
+            log_by(&st, &s, g, &json!({}), Some(v), "changed `tickets`").await;
+        }
+        for (p, lines, versions) in [(0, 50, 50), (3, 50, 50), (4, 31, 0)] {
+            let Json(l) = history_actions(State(st.clone()), s.clone(), Path(g), page(p))
+                .await
+                .unwrap();
+            assert_eq!(l.as_array().unwrap().len(), lines, "lines, page {p}");
+            let Json(v) = history(State(st.clone()), s.clone(), Path(g), page(p))
+                .await
+                .unwrap();
+            assert_eq!(v.as_array().unwrap().len(), versions, "versions, page {p}");
+        }
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+    }
+
     /// The History page shows the change line without Discord markup.
     #[tokio::test]
     async fn history_lines_have_no_mention_or_version_note() {
@@ -3382,13 +3441,13 @@ pub(crate) mod g3_handler_tests {
             "set `a` in <#5> and <@&6> for <@7> **now**",
         )
         .await;
-        let Json(v) = history(State(st.clone()), s.clone(), Path(g))
+        let Json(v) = history(State(st.clone()), s.clone(), Path(g), page(0))
             .await
             .unwrap();
         assert_eq!(v[0]["lines"], "set a in #channel and @role for @member now");
         // A line that made no version is in the list of actions, with who, what and when.
         log_by(&st, &s, g, &json!({}), None, "deleted backup #3").await;
-        let Json(v) = history_actions(State(st.clone()), s, Path(g))
+        let Json(v) = history_actions(State(st.clone()), s.clone(), Path(g), page(0))
             .await
             .unwrap();
         assert_eq!(v.as_array().unwrap().len(), 1, "{v}");

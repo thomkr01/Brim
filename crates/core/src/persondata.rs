@@ -297,7 +297,7 @@ pub const NOT_ASKED: &[(&str, &str, &str)] = &[
     (
         "dashboard_audit",
         "user_id",
-        "who changed settings on the dashboard, a staff action",
+        "who changed something on the dashboard or with Brim in Discord, a staff action",
     ),
     ("role_give_runs", "raiders", "a count, not a user id"),
     (

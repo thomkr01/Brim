@@ -163,6 +163,7 @@ pub fn LayoutVersions(guild: String) -> impl IntoView {
     let blocking = RwSignal::new(Vec::<Value>::new());
     let (msg, need) = (Msg::default(), step_up());
     let busy = RwSignal::new(false);
+    let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let g = StoredValue::new(guild);
     let load = move || {
         let p = format!("/api/guilds/{}/layout/versions", g.get_value());
@@ -172,7 +173,13 @@ pub fn LayoutVersions(guild: String) -> impl IntoView {
                 return;
             }
             match r {
-                Ok(v) => data.set(v),
+                Ok(v) => {
+                    let ids = list(&v["versions"]).iter().map(|r| s(&r["by"])).collect();
+                    crate::records::learn_names(g.get_value(), ids, names).await;
+                    if !data.is_disposed() {
+                        data.set(v);
+                    }
+                }
                 Err(e) => msg.err(format!("Server layout versions could not be loaded: {e}")),
             }
         });
@@ -221,7 +228,7 @@ pub fn LayoutVersions(guild: String) -> impl IntoView {
         view! {
             <div class="card row">
                 <b>{format!("Layout v{v}")}</b>
-                <span class="muted">{format!("{}, by {} at {}", source(&r), s(&r["by"]), s(&r["at"]))}</span>
+                <span class="muted">{source(&r)}", by "{crate::records::who(names, s(&r["by"]))}" at "{s(&r["at"])}</span>
                 {(!note.is_empty()).then(|| view! { <span class="muted">{note}</span> })}
                 {if current {
                     view! { <span class="chip green">"Current"</span> }.into_any()
