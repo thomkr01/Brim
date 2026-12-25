@@ -118,7 +118,14 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
             c.topic = Some(t);
         }
     }
-    let left = check(app, gid, &want, &keep, add_only).await?;
+    // The load is done. From here an error does not fail the job: it would load everything again
+    // over what staff changed since.
+    let left = check(app, gid, &want, &keep, add_only).await;
+    let unchecked = left.is_err();
+    let left = left.unwrap_or_else(|e| {
+        tracing::warn!(?e, guild = g, "a loaded layout could not be compared");
+        vec![]
+    });
     let report = json!({
         "backup": code,
         "changes": sum.total(),
@@ -127,14 +134,21 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
         "settings": moved,
         "extras": made.added,
         "differs": left,
+        "unchecked": unchecked,
         "left_out": file.left_out,
     });
-    end(app, g, "done", report).await?;
+    if let Err(e) = end(app, g, "done", report).await {
+        tracing::warn!(?e, guild = g, "the report of a loaded layout was not saved");
+    }
     let mut text = format!(
         "Loaded the layout file ({} changes",
         sum.total() + made.added
     );
-    if left.is_empty() {
+    if unchecked {
+        text.push_str(
+            "; Discord did not answer, so Brim could not compare the server with the file",
+        );
+    } else if left.is_empty() {
         text.push_str("; the server matches the file");
     } else {
         text.push_str(&format!("; {} things still differ", left.len()));
@@ -701,6 +715,29 @@ mod tests {
             "roles made in their order need no order call"
         );
         assert_eq!(live.channels.len(), 4);
+
+        // Only the compare after the load fails (the last read of the channels): the load is done,
+        // and its job does not run again.
+        let reads = || t.calls(&format!("GET /guilds/{to}/channels"));
+        load("match").await;
+        let before = reads();
+        run(&t.app, to, t.owner()).await.unwrap();
+        let all = reads() - before;
+        load("match").await;
+        t.set(|m| {
+            m.fail_after = Some((format!("GET /guilds/{to}/channels"), all - 1));
+        });
+        let text = run(&t.app, to, t.owner()).await.unwrap();
+        assert!(text.starts_with("Loaded"), "{text}");
+        assert!(text.contains("could not compare"), "{text}");
+        assert_eq!(report().await["unchecked"], true);
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM layout_imports WHERE guild_id = $1")
+                .bind(to.get() as i64)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "done");
     }
 
     /// Emojis, stickers and sounds of the file are added once, a forum tag and a sound name the

@@ -32,6 +32,8 @@ pub(crate) struct Mock {
     pub(crate) joined: HashMap<(u64, u64), i64>,
     /// Requests that begin with this text ("GET /guilds/5/roles") fail with 502.
     pub(crate) fail_at: Option<String>,
+    /// The same, once this many of them went through.
+    pub(crate) fail_after: Option<(String, usize)>,
     /// The next request that begins with this text is done, but its answer is lost (502).
     pub(crate) lose_at: Option<String>,
     pub(crate) owners: HashMap<u64, u64>,
@@ -637,6 +639,14 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             m.audit_by_guild.entry(g).or_default().push(entry);
         }
         return (502, String::new());
+    }
+    if let Some((f, left)) = &mut m.fail_after {
+        if format!("{method} {path}").starts_with(f.as_str()) {
+            match *left {
+                0 => return (502, String::new()),
+                _ => *left -= 1,
+            }
+        }
     }
     if let Some(answer) = live_route(m, method, &parts, body) {
         return answer;

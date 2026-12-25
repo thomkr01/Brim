@@ -63,7 +63,7 @@ fn report(v: &Value) -> Option<AnyView> {
             );
             view! {
                 <p class="muted">{head}</p>
-                {if differs.is_empty() { view! { <p class="info" role="status">"The server matches the file."</p> }.into_any() } else { view! { <p class="info" role="note">{format!("{} things still differ from the file:", differs.len())}</p><pre>{differs.join("\n")}</pre> }.into_any() }}
+                {if r["unchecked"] == true { view! { <p class="info" role="note">"Discord did not answer after the load, so Brim could not compare the server with the file."</p> }.into_any() } else if differs.is_empty() { view! { <p class="info" role="status">"The server matches the file."</p> }.into_any() } else { view! { <p class="info" role="note">{format!("{} things still differ from the file:", differs.len())}</p><pre>{differs.join("\n")}</pre> }.into_any() }}
             }.into_any()
         }
     })

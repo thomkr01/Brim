@@ -401,6 +401,34 @@ async fn preview(
     Ok(Json(plan_load(&st, guild, &b).await?))
 }
 
+/// Whether the job of the server's layout load (`$1`) still waits or runs. A job that was dropped,
+/// given up or undone leaves the state of its load behind, which must not block the next file.
+const LOAD_WAITS: &str = "EXISTS (SELECT 1 FROM scheduled_jobs WHERE guild_id = $1
+    AND kind = 'backup_load' AND payload->>'layout' = 'true' AND NOT undone)";
+
+/// Stores the file of a load. False while another one waits or runs.
+async fn keep_file(
+    db: &mut sqlx::PgConnection,
+    guild: i64,
+    file: &Value,
+    mode: &str,
+    parts: &Value,
+) -> sqlx::Result<bool> {
+    let done = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO layout_imports (guild_id, file, mode, parts, state) VALUES ($1, $2, $3, $4, 'queued')
+         ON CONFLICT (guild_id) DO UPDATE SET file = $2, mode = $3, parts = $4, state = 'queued',
+           backup_id = NULL, report = NULL, created_at = now()
+         WHERE layout_imports.state NOT IN ('queued', 'running') OR NOT {LOAD_WAITS}"
+    )))
+    .bind(guild)
+    .bind(file)
+    .bind(mode)
+    .bind(parts)
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 /// Stores the file and queues the load. Owner or Extra Owner with a fresh 2FA, as a backup load.
 async fn import(
     State(st): State<AppState>,
@@ -418,20 +446,11 @@ async fn import(
         messages = crate::embeds::import_list(&st, &s, guild, list, true).await?;
     }
     let mut tx = st.db.begin().await?;
-    let stored = sqlx::query(
-        "INSERT INTO layout_imports (guild_id, file, mode, parts, state) VALUES ($1, $2, $3, $4, 'queued')
-         ON CONFLICT (guild_id) DO UPDATE SET file = $2, mode = $3, parts = $4, state = 'queued',
-           backup_id = NULL, report = NULL, created_at = now()
-         WHERE layout_imports.state NOT IN ('queued', 'running')",
-    )
-    .bind(guild)
-    .bind(sqlx::types::Json(&b.file))
-    .bind(if b.add_only() { "add" } else { "match" })
-    .bind(json!({"settings": b.settings}))
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if stored == 0 {
+    let mode = if b.add_only() { "add" } else { "match" };
+    let file = serde_json::to_value(&b.file).map_err(anyhow::Error::from)?;
+    let parts = json!({"settings": b.settings});
+    let stored = keep_file(&mut tx, guild, &file, mode, &parts).await?;
+    if !stored {
         return Err(ApiError::Busy("A layout file is already loading"));
     }
     brim_core::jobs::enqueue(
@@ -451,15 +470,23 @@ async fn import(
 /// The last load: queued, running, done or failed, and its report.
 async fn state(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     require(&st, &s, guild, Level::Owner, false).await?;
-    let row: Option<(String, Option<Value>)> =
-        sqlx::query_as("SELECT state, report FROM layout_imports WHERE guild_id = $1")
-            .bind(guild)
-            .fetch_optional(&st.db)
-            .await?;
-    Ok(Json(match row {
-        Some((state, report)) => json!({"state": state, "report": report}),
+    Ok(Json(last_load(&st.db, guild).await?))
+}
+
+async fn last_load(db: &sqlx::PgPool, guild: i64) -> sqlx::Result<Value> {
+    let row: Option<(String, Option<Value>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT state, report, {LOAD_WAITS} FROM layout_imports WHERE guild_id = $1"
+    )))
+    .bind(guild)
+    .fetch_optional(db)
+    .await?;
+    Ok(match row {
+        Some((state, _, false)) if state == "queued" || state == "running" => {
+            json!({"state": "failed", "report": {"error": "it stopped before it was done. Look at the server, then load the file again."}})
+        }
+        Some((state, report, _)) => json!({"state": state, "report": report}),
         None => json!({"state": null}),
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -480,5 +507,50 @@ mod tests {
         assert!(brim_is_admin(&roles(0, 8, 0), 1, 9));
         // Another bot's Administrator does not count.
         assert!(!brim_is_admin(&roles(1024, 0, 8), 1, 9));
+    }
+
+    /// A load whose job is gone (dropped, given up, undone) shows as failed, and the next file loads.
+    #[tokio::test]
+    async fn a_stopped_load_does_not_block_the_next_file() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let pool = brim_core::db::connect(&url).await.unwrap();
+        let guild = 9_100_000_000_000_425_i64;
+        for sql in [
+            "DELETE FROM layout_imports WHERE guild_id = $1",
+            "DELETE FROM scheduled_jobs WHERE guild_id = $1",
+        ] {
+            sqlx::query(sql).bind(guild).execute(&pool).await.unwrap();
+        }
+        let mut db = pool.acquire().await.unwrap();
+        let (file, parts) = (json!({}), json!({"settings": false}));
+        assert!(keep_file(&mut db, guild, &file, "add", &parts)
+            .await
+            .unwrap());
+        let payload = json!({"layout": true, "by": 1});
+        // Far in the future: no worker of another test takes it.
+        let at = chrono::Utc::now().timestamp() + 86_400;
+        let job = brim_core::jobs::enqueue(&pool, guild, "backup_load", payload, at)
+            .await
+            .unwrap();
+        assert_eq!(last_load(&pool, guild).await.unwrap()["state"], "queued");
+        assert!(!keep_file(&mut db, guild, &file, "add", &parts)
+            .await
+            .unwrap());
+        sqlx::query("DELETE FROM scheduled_jobs WHERE id = $1")
+            .bind(job)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(last_load(&pool, guild).await.unwrap()["state"], "failed");
+        assert!(keep_file(&mut db, guild, &file, "add", &parts)
+            .await
+            .unwrap());
+        sqlx::query("DELETE FROM layout_imports WHERE guild_id = $1")
+            .bind(guild)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 }
