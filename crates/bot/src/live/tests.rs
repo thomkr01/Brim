@@ -532,3 +532,130 @@ async fn an_unsure_copy_is_the_second_choice() {
     same(&t, gid, "an event that could not be read").await;
     end(&t).await;
 }
+
+/// Discord takes a deleted role out of every channel and tells it with the one event of the role.
+fn delete_role(t: &T, gid: Id<GuildMarker>, role: u64) {
+    let id = json!(role.to_string());
+    t.set(|m| {
+        let l = m.live.get_mut(&gid.get()).unwrap();
+        l.roles.retain(|r| r["id"] != id);
+        for c in &mut l.channels {
+            let ows = c["permission_overwrites"].as_array_mut().unwrap();
+            ows.retain(|o| o["id"] != id);
+        }
+    });
+    let gone = json!({"guild_id": gid.to_string(), "role_id": id});
+    see(t, "GUILD_ROLE_DELETE", &gone);
+}
+
+/// The (allow, deny) of `role` in each channel.
+fn access(t: &T, gid: Id<GuildMarker>, role: &Value) -> Vec<(u64, u64, u64)> {
+    let num = |v: &Value| v.as_str().unwrap().parse::<u64>().unwrap();
+    let all = t.mock.lock().unwrap().live[&gid.get()].channels.clone();
+    let of = |c: &Value| {
+        let mut ows = c["permission_overwrites"].as_array().unwrap().iter();
+        let o = ows.find(|o| o["id"] == *role)?;
+        Some((num(&c["id"]), num(&o["allow"]), num(&o["deny"])))
+    };
+    all.iter().filter_map(of).collect()
+}
+
+/// A nuke deleted the Member role: the role comes back with what it could do in the channels that
+/// are still there. Never more than it had when it was deleted, also from an older backup. In a
+/// lock it stays locked, and the unlock gives everything back, also to the roles nobody deleted.
+#[tokio::test]
+async fn a_role_made_again_gets_its_channels_back() {
+    const SEND: u64 = 1 << 11;
+    let Some(t) = T::new(652).await else { return };
+    let gid = server(&t).await;
+    let g = gid.get();
+    t.set(|m| {
+        let l = m.live.get_mut(&g).unwrap();
+        let hidden = |more: Vec<Value>| {
+            let all = [vec![ow(g, false, 0, VIEW)], more].concat();
+            json!({"permission_overwrites": all})
+        };
+        l.channel(710, hidden(vec![ow(MEMBER, false, VIEW | SEND, 0)]));
+        l.channel(711, hidden(vec![ow(MEMBER, false, VIEW, 0)]));
+        l.channel(
+            712,
+            json!({"permission_overwrites": [ow(MEMBER, false, 0, SEND)]}),
+        );
+    });
+    let save = async || {
+        let image = crate::backup::snapshot(&t.app.http, gid).await.unwrap();
+        sqlx::query("INSERT INTO backups (guild_id, image) VALUES ($1, $2)")
+            .bind(g as i64)
+            .bind(sqlx::types::Json(image))
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+    };
+    let back = async |role: u64| -> Value {
+        let ids = [role].into_iter().collect();
+        let r = crate::backup::recreate(&t.app, gid, &ids, None).await;
+        assert!(r.unwrap().back.contains(&role));
+        let l = &t.mock.lock().unwrap().live[&g];
+        l.roles.iter().find(|r| r["position"] == 1).unwrap()["id"].clone()
+    };
+    let is = |v: &Value| v.as_str().unwrap().parse::<u64>().unwrap();
+    save().await;
+    // Since the backup staff took 711 from the members.
+    t.set(|m| {
+        let l = m.live.get_mut(&g).unwrap();
+        let c = l.channels.iter_mut().find(|c| c["id"] == "711").unwrap();
+        c["permission_overwrites"] = json!([ow(g, false, 0, VIEW)]);
+    });
+    see(&t, "GUILD_CREATE", &whole(&t, gid));
+    let want = [(701, VIEW, 0), (710, VIEW | SEND, 0), (712, 0, SEND)];
+    assert_eq!(access(&t, gid, &json!(MEMBER.to_string())), want);
+    delete_role(&t, gid, MEMBER);
+    // Discord sends the server again after an outage.
+    see(&t, "GUILD_CREATE", &whole(&t, gid));
+    // A backup that was taken after the nuke does not have the role.
+    save().await;
+    let new = back(MEMBER).await;
+    assert_eq!(access(&t, gid, &new), want, "after the nuke");
+
+    // Again, now under a lock of one channel and a lock of the server.
+    save().await;
+    see(&t, "GUILD_CREATE", &whole(&t, gid));
+    t.app.forget_cfg(g);
+    let perms = |role: &Value| {
+        let m = t.mock.lock().unwrap();
+        let mut all = m.live[&g].roles.iter();
+        is(&all.find(|r| r["id"] == *role).unwrap()["permissions"])
+    };
+    let everyone = json!(g.to_string());
+    for k in [LockKind::Channel(710), LockKind::Blind] {
+        assert!(crate::lockdown::lock(&t.app, gid, k).await.unwrap());
+    }
+    see(&t, "GUILD_CREATE", &whole(&t, gid));
+    let locked = access(&t, gid, &new);
+    assert_ne!(locked, want);
+    assert_eq!(perms(&everyone) & (VIEW | SEND), 0);
+    delete_role(&t, gid, is(&new));
+    let new = back(is(&new)).await;
+    assert_eq!(access(&t, gid, &new), locked, "it came back unlocked");
+    assert_eq!(perms(&new) & (VIEW | SEND), 0);
+    crate::lockdown::unlock(&t.app, gid, None).await.unwrap();
+    assert_eq!(access(&t, gid, &new), want, "after the unlock");
+    for r in [&everyone, &new] {
+        assert_eq!(perms(r) & (VIEW | SEND), VIEW | SEND, "{r}");
+    }
+
+    // The role was deleted before the server was hidden.
+    save().await;
+    see(&t, "GUILD_CREATE", &whole(&t, gid));
+    delete_role(&t, gid, is(&new));
+    let hide = crate::lockdown::lock(&t.app, gid, LockKind::Blind).await;
+    assert!(hide.unwrap());
+    let new = back(is(&new)).await;
+    let sees = access(&t, gid, &new);
+    assert!(sees.iter().all(|a| a.1 & VIEW == 0), "{sees:?}");
+    crate::lockdown::unlock(&t.app, gid, None).await.unwrap();
+    assert_eq!(access(&t, gid, &new), want);
+    t.exec("DELETE FROM backups WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+    end(&t).await;
+}

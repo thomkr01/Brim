@@ -737,14 +737,16 @@ async fn recreate_in(
     }
     crate::relink::relink(app, gid, &id_map, &image).await;
     crate::lockdown::relink_roles(app, gid, &id_map).await;
+    let given = give_back(app, gid, (&image, &live), &id_map).await;
     crate::lockdown::relink_channels(app, gid, &id_map).await;
     crate::protected::lock_guild(app, gid).await;
-    // Only what the rewrite made: `id_map` also maps the channels and roles it found live.
+    // Only what the rewrite made or opened: `id_map` also maps the channels and roles it found live.
     let before: HashSet<u64> = live.channels.iter().map(|c| c.id).collect();
     let made: Vec<u64> = id_map
         .values()
         .copied()
         .filter(|id| !before.contains(id))
+        .chain(given)
         .collect();
     if let Err(e) = crate::lockdown::lock_new_channels(app, gid, &made).await {
         tracing::warn!(?e, "locking the channels a nuke revert made again failed");
@@ -771,6 +773,49 @@ pub struct Recreated {
     pub stripped: usize,
 }
 
+/// Discord takes a deleted role out of every channel. Puts what each role that was made again could
+/// do back on the channels that are still there; a lock's own part is done
+/// ([`crate::lockdown::relink_roles`]). Never more than the role had when it was deleted, so a
+/// channel that staff closed since the backup stays closed. When Brim did not see the delete, the
+/// backup alone says it. Returns the channels it changed; what fails is only logged.
+async fn give_back(
+    app: &App,
+    gid: Id<GuildMarker>,
+    (image, live): (&Image, &Image),
+    id_map: &HashMap<u64, u64>,
+) -> Vec<u64> {
+    let now = |id: u64| id_map.get(&id).copied().unwrap_or(id);
+    let rooms = image.channels.iter().map(|c| (c, now(c.id)));
+    let rooms: Vec<_> = rooms
+        .filter(|(_, id)| live.channels.iter().any(|l| l.id == *id))
+        .collect();
+    let mut all = vec![];
+    for old in image.roles.iter().map(|r| r.id) {
+        let Some(&new) = id_map.get(&old) else {
+            continue;
+        };
+        if live.roles.iter().any(|r| r.id == new) {
+            continue;
+        }
+        let had = app.live.had(gid, old);
+        for (c, id) in &rooms {
+            let saved = c.overwrites.iter().find(|o| o.is_role && o.target == old);
+            let (allow, deny) = saved.map_or((0, 0), |o| (o.allow, o.deny));
+            let (allow, deny) = match &had {
+                None => (allow, deny),
+                Some(had) => match had.iter().find(|h| h.0 == *id) {
+                    Some(h) => (allow & h.1, h.2),
+                    None => (0, 0),
+                },
+            };
+            if allow | deny != 0 {
+                all.push((*id, new, allow, deny));
+            }
+        }
+    }
+    crate::lockdown::give_back(app, gid, all).await
+}
+
 /// The newest image (first), plus each of `ids` it lacks from the newest older image that has it:
 /// a backup taken after the delete (or mid-nuke) must not make the object unrecoverable. A role
 /// or channel from an older image loses its dangerous permissions (role permissions, overwrite
@@ -793,6 +838,15 @@ fn newest_with(
     for old in images {
         for mut r in old.roles {
             if ids.contains(&r.id) && !image.roles.iter().any(|x| x.id == r.id) {
+                // What it may do in the channels that the newer image has.
+                for c in &mut image.channels {
+                    let then = old.channels.iter().find(|x| x.id == c.id);
+                    let mut all = then.iter().flat_map(|c| &c.overwrites);
+                    if let Some(o) = all.find(|o| o.is_role && o.target == r.id) {
+                        let allow = o.allow & !mask(r.id);
+                        c.overwrites.push(OverwriteImg { allow, ..o.clone() });
+                    }
+                }
                 if r.permissions & mask(r.id) != 0 {
                     r.permissions &= !mask(r.id);
                     stripped.insert(r.id);
@@ -990,13 +1044,19 @@ async fn restore_in(
     crate::relink::relink(app, gid, &id_map, image).await;
     crate::protected::lock_guild(app, gid).await;
     crate::lockdown::relink_roles(app, gid, &id_map).await;
+    let given = match respect_lock {
+        true => give_back(app, gid, (image, &live), &id_map).await,
+        // A full load wrote the overwrites of every channel.
+        false => vec![],
+    };
     crate::lockdown::relink_channels(app, gid, &id_map).await;
-    // Only what the rewrite made: `id_map` also maps the channels and roles it found live.
+    // Only what the rewrite made or opened: `id_map` also maps the channels and roles it found live.
     let before: HashSet<u64> = live.channels.iter().map(|c| c.id).collect();
     let made: Vec<u64> = id_map
         .values()
         .copied()
         .filter(|id| !before.contains(id))
+        .chain(given)
         .collect();
     if let Err(e) = crate::lockdown::lock_new_channels(app, gid, &made).await {
         tracing::warn!(?e, "locking the channels a restore made again failed");

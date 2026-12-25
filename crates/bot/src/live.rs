@@ -59,11 +59,19 @@ struct Copy {
     owner: Id<UserMarker>,
     roles: HashMap<Id<RoleMarker>, Role>,
     channels: HashMap<Id<ChannelMarker>, Room>,
+    /// The overwrites that each deleted role had, oldest first: Discord takes them away with the role.
+    gone: Vec<(Id<RoleMarker>, Vec<Had>)>,
     /// Brim's own roles; none when they did not come with the server.
     mine: Option<Vec<Id<RoleMarker>>>,
     /// Made from the rest at the first question after a change.
     info: Option<Arc<GuildInfo>>,
 }
+
+/// (channel, allow, deny) of one role.
+pub(crate) type Had = (u64, u64, u64);
+
+/// So many deleted roles are kept: twice what a server can hold.
+const GONE: usize = 500;
 
 /// What Brim keeps of a channel: a full one takes many times the memory.
 struct Room {
@@ -212,9 +220,19 @@ impl Copy {
             owner,
             roles: roles.iter().map(|r| (r.id, r.clone())).collect(),
             channels: channels.iter().map(|c| (c.id, Room::of(c))).collect(),
+            gone: vec![],
             mine,
             info: None,
         }
+    }
+
+    /// The overwrites of `role` now.
+    fn of_role(&self, role: Id<RoleMarker>) -> Vec<Had> {
+        let of = |(id, room): (&Id<ChannelMarker>, &Room)| {
+            let o = room.now().into_iter().find(|o| o.id == role.cast())?;
+            Some((id.get(), o.allow.bits(), o.deny.bits()))
+        };
+        self.channels.iter().filter_map(of).collect()
     }
 
     fn channels(&self, gid: Id<GuildMarker>) -> Vec<Channel> {
@@ -245,10 +263,14 @@ impl Servers {
         }
     }
 
-    fn put(&self, gid: Id<GuildMarker>, copy: Option<Copy>) {
+    fn put(&self, gid: Id<GuildMarker>, mut copy: Option<Copy>) {
         let mut all = self.0.lock().unwrap();
         let slot = all.entry(gid).or_default();
         slot.changes += 1;
+        // Nothing new says what a deleted role had.
+        if let (Some(new), Some(old)) = (&mut copy, &mut slot.copy) {
+            new.gone = std::mem::take(&mut old.gone);
+        }
         slot.copy = copy;
     }
 
@@ -268,6 +290,17 @@ impl Servers {
         let copy = all.get(&gid)?.copy.as_ref()?;
         let has = |c: &u64| Id::new_checked(*c).is_some_and(|c| copy.channels.contains_key(&c));
         need.iter().all(has).then(|| copy.channels(gid))
+    }
+
+    /// The overwrites that a deleted role had at its end. None when Brim did not see it.
+    pub(crate) fn had(&self, gid: Id<GuildMarker>, role: u64) -> Option<Vec<Had>> {
+        let all = self.0.lock().unwrap();
+        let copy = all.get(&gid)?.copy.as_ref()?;
+        let role = Id::new_checked(role)?;
+        let gone = copy.gone.iter().rfind(|g| g.0 == role);
+        // Its event can still be on its way.
+        let there = || copy.roles.contains_key(&role).then(|| copy.of_role(role));
+        gone.map(|g| g.1.clone()).or_else(there)
     }
 
     fn has(&self, gid: Id<GuildMarker>) -> bool {
@@ -322,7 +355,11 @@ pub(crate) fn observe(app: &Arc<App>, ev: &Event) -> Option<Arc<GuildInfo>> {
             return was;
         }
         Event::RoleDelete(r) => all.change(r.guild_id, |c| {
-            c.roles.remove(&r.role_id);
+            if c.roles.remove(&r.role_id).is_some() {
+                c.gone.push((r.role_id, c.of_role(r.role_id)));
+                let old = c.gone.len().saturating_sub(GONE);
+                c.gone.drain(..old);
+            }
             if let Some(mine) = &mut c.mine {
                 mine.retain(|m| *m != r.role_id);
             }

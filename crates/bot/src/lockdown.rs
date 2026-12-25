@@ -681,7 +681,46 @@ pub(crate) async fn would_take(
     Ok(taken.filter(|t| t.1 != 0).collect())
 }
 
-/// Channels a restore or a nuke revert made again (`made`) while a blind lock is on: those a main
+/// Puts these overwrites (channel, role, allow, deny) of roles that a restore made again on their
+/// channels. One that a lock holds is left to the lock, and in a channel that is locked by itself no
+/// role may write. Returns the channels it changed; what fails is only logged.
+pub(crate) async fn give_back(
+    app: &App,
+    gid: Id<GuildMarker>,
+    all: Vec<(u64, u64, u64, u64)>,
+) -> Vec<u64> {
+    let mut changed = vec![];
+    for (channel, role, allow, deny) in all {
+        let r = async {
+            // For each write alone: a new lock waits for one write at most, and the next write sees it.
+            let _one = exclusive(app, gid).await;
+            let mut locks = store::locks(&app.pool, gid.get()).await?;
+            locks.retain(|s| !s.is_left());
+            let held = |s: &Snapshot| s.channel_denies.contains(&(channel, role));
+            if locks.iter().any(held) {
+                return Ok(false);
+            }
+            let shut = |s: &Snapshot| s.kind == Some(LockKind::Channel(channel));
+            let allow = match locks.iter().any(shut) {
+                true => allow & !SILENCE,
+                false => allow,
+            };
+            put_overwrite(app, gid, (channel, role), allow, deny).await?;
+            anyhow::Ok(true)
+        };
+        match r.await {
+            Ok(true) => changed.push(channel),
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(?e, %gid, channel, role, "giving a role made again its channel failed")
+            }
+        }
+    }
+    changed
+}
+
+/// Channels a restore or a nuke revert made again (`made`), or gave a role back, while a blind lock
+/// is on: those a main
 /// role sees by its own overwrite are hidden as the lock hid the others, and saved in its
 /// snapshot, so the unlock puts them back (P14). A server lock takes its bits from the roles, so a
 /// new channel is locked already.
@@ -1416,17 +1455,20 @@ async fn relink_roles_now(
 ) -> Result<()> {
     let _one = exclusive(app, gid).await;
     let locks = store::locks(&app.pool, gid.get()).await?;
-    if !locks
-        .iter()
-        .flat_map(|s| s.role_perms.iter().chain(&s.given))
-        .any(|(r, _)| map.contains_key(r))
-    {
+    // The map also names what a restore found in its place. The lock knows those as they were.
+    let moved_to = |r: &u64| map.get(r).copied().filter(|n| n != r);
+    let known = locks.iter().flat_map(|s| {
+        let roles = s.role_perms.iter().chain(&s.given).map(|r| r.0);
+        roles.chain(s.channel_denies.iter().map(|o| o.1))
+    });
+    if !known.into_iter().any(|r| moved_to(&r).is_some()) {
         return Ok(());
     }
     let live = role_perms(app, gid).await?;
     // Every lock's entry moves to the new id first, so a failed PATCH or a crash still leaves an
     // unlock that knows the role; then one PATCH per role takes what all its locks take.
     let mut strip: std::collections::BTreeSet<u64> = Default::default();
+    let mut writes = vec![];
     let mut moved = vec![];
     for mut snap in locks {
         // What is left of a refused unlock locks nothing: the role came back as it was.
@@ -1434,7 +1476,7 @@ async fn relink_roles_now(
             continue;
         }
         let new = |old: u64| {
-            let new = *map.get(&old)?;
+            let new = moved_to(&old)?;
             live.iter().find(|(r, _)| *r == new).copied()
         };
         let mut changed = false;
@@ -1455,6 +1497,20 @@ async fn relink_roles_now(
                 changed = true;
             }
         }
+        // Its channels too: Discord took the role out of them.
+        for at in snap.channel_denies.iter_mut() {
+            if let Some(n) = moved_to(&at.1) {
+                at.1 = n;
+                writes.push((snap.kind.clone(), *at));
+                changed = true;
+            }
+        }
+        for o in snap.shown.iter_mut().chain(&mut snap.denied) {
+            o.1 = moved_to(&o.1).unwrap_or(o.1);
+        }
+        for o in snap.prior.iter_mut() {
+            o.1 = moved_to(&o.1).unwrap_or(o.1);
+        }
         if changed {
             // Not `save_lock`: the lock keeps its state and its age, which tells it apart.
             let r = store::update_lock(&app.pool, gid.get(), &snap).await;
@@ -1469,6 +1525,20 @@ async fn relink_roles_now(
         if perms != now {
             let op = Op::SetRolePerms { role, perms };
             exec(app, gid, &op, &mut Snapshot::default()).await?;
+        }
+    }
+    for (kind, (channel, role)) in writes {
+        let Some(snap) = moved.iter_mut().find(|s| s.kind == kind) else {
+            continue;
+        };
+        // A channel that is gone too is locked when it is made again.
+        if let Err(e) = exec(app, gid, &Op::Overwrite { channel, role }, snap).await {
+            tracing::warn!(
+                ?e,
+                channel,
+                role,
+                "locking a role made again in a channel failed"
+            );
         }
     }
     Ok(())
