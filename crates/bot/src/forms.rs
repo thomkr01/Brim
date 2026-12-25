@@ -12,7 +12,7 @@ use brim_core::{
     sections::{AppealField, TicketPanel},
 };
 use brim_logging::{
-    embed::{clip, GREEN, ORANGE, RED},
+    embed::{clip, GREEN, ORANGE},
     Log, LogKind,
 };
 use serde_json::{Map, Value};
@@ -823,6 +823,16 @@ async fn ask_reason(
     }
 }
 
+/// The History line of what staff did with a response in Discord, as the dashboard writes its own.
+async fn history(app: &App, who: &Who<'_>, what: &str, form: &str) {
+    let by = who.user.id;
+    let text = format!(
+        "{} {what} of the form “{form}”",
+        brim_core::people::person(by)
+    );
+    crate::channel_push::history(app, who.gid.get() as i64, by.get() as i64, &text).await;
+}
+
 async fn decided_here(
     app: &App,
     who: &Who<'_>,
@@ -849,20 +859,8 @@ async fn decided_here(
     .await?;
     // The queued job edits the post and tells the member.
     if done.is_ok() {
-        let log = Log::new(
-            if accept {
-                "Form Response Accepted"
-            } else {
-                "Form Response Denied"
-            },
-            if accept { GREEN } else { RED },
-        )
-        .line("Staff", &brim_core::people::person(who.user.id))
-        .line("Form", &format!("{} #{}", escape(&r.name), r.number))
-        .line("Reason", &escape(reason));
-        if let Err(e) = send_log(app, gid.get(), LogKind::Role, log).await {
-            tracing::warn!(?e, "logging a form decision failed");
-        }
+        let what = if accept { "accepted" } else { "denied" };
+        history(app, who, &format!("{what} response #{}", r.number), &r.name).await;
     }
     Ok(tell(
         app,
@@ -1431,12 +1429,8 @@ async fn open_ticket_button(
     client.create_response(i.id, &i.token, &defer).await?;
     let told = match ticket_of(app, gid, &r).await {
         Ok(Ok((_, ch))) => {
-            let log = Log::new("Form Ticket Opened", GREEN)
-                .line("Staff", &brim_core::people::person(who.user.id))
-                .line("Form", &format!("{} #{}", escape(&r.name), r.number));
-            if let Err(e) = send_log(app, gid.get(), LogKind::Role, log).await {
-                tracing::warn!(?e, "logging a form ticket failed");
-            }
+            let what = format!("opened a ticket for response #{}", r.number);
+            history(app, who, &what, &r.name).await;
             // The post shows the ticket now.
             if let Some(r) = store::review(&app.pool, gid.get() as i64, id).await? {
                 if let Err(e) = edit_post(app, gid, &r).await {

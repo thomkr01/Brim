@@ -326,3 +326,48 @@ async fn a_role_order_gives_each_role_its_own_place() {
         );
     });
 }
+
+/// The picked Config changes channel gets the changes that warn and one note about it; an ordinary
+/// change and what was done with a giveaway show on the History page only.
+#[tokio::test]
+async fn ordinary_changes_show_only_on_the_history_page() {
+    let Some((t, guild)) = server(806).await else {
+        return;
+    };
+    let pick = async |logging: Value| {
+        sqlx::query("UPDATE guild_config SET config = $2 WHERE guild_id = $1")
+            .bind(guild)
+            .bind(json!({ "logging": logging }))
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+    };
+    pick(json!({"config_changes": "20", "fallback": "21"})).await;
+    let private = (false, std::time::Instant::now());
+    for ch in [20, 21] {
+        let key = (t.g(0), Id::new(ch));
+        t.app.log_public.lock().unwrap().insert(key, private);
+    }
+    let posts = || {
+        let to = |c: u64| t.calls(&format!("POST /channels/{c}/messages"));
+        (to(20), to(21))
+    };
+    for quiet in [
+        "started the giveaway #4 “Nitro”",
+        "rerolled the giveaway #4 “Nitro”: 1 new winner",
+        "accepted response #2 of the form “Staff”",
+        "opened a ticket for response #2 of the form “Staff”",
+    ] {
+        super::history(&t.app, guild, 7, &format!("<@7> (7) {quiet}")).await;
+    }
+    assert_eq!(posts(), (0, 0));
+    assert_eq!(history(&t, guild).await.len(), 4);
+    super::history(&t.app, guild, 7, "<@7> (7) deleted backup #1").await;
+    assert_eq!(posts(), (1, 0));
+    super::change_log_notice(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(posts(), (2, 0));
+    // Not picked any more: the note goes nowhere.
+    pick(json!({"config_changes": "", "fallback": "21"})).await;
+    super::change_log_notice(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(posts(), (2, 0));
+}

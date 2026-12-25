@@ -29,6 +29,7 @@ const ORDINARY: &[&str] = &[
     "deleted the form #",
     "accepted response #",
     "denied response #",
+    "opened a ticket for response #",
     "asked for a ticket for response #",
     "saved the form template ",
     "deleted the form template ",
