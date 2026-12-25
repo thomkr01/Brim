@@ -461,6 +461,9 @@ async fn dispatch_d(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         k @ (brim_core::forms::OPEN_JOB | brim_core::forms::CLOSE_JOB) => {
             brim_core::forms::time_job(&app.pool, gid.get() as i64, k, &job.payload).await?
         }
+        brim_core::change_log::NOTICE_JOB if job.payload["giveaway"] == true => {
+            crate::giveaways::log_notice(app, gid).await?
+        }
         brim_core::change_log::NOTICE_JOB => {
             Box::pin(crate::channel_push::change_log_notice(app, gid)).await?
         }

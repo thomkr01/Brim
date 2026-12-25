@@ -589,7 +589,7 @@ fn build() -> Vec<Value> {
             "panic" => "Panic mode triggers and results will be sent to this channel.",
             "voice" => "Voice joins, leaves and moves. Only logged once you pick a channel here.",
             "temp_voice" => "Temporary voice channels made, renamed and removed. Only logged once you pick a channel here.",
-            "giveaway" => "Giveaways started, ended, rerolled and cancelled.",
+            "giveaway" => "Giveaways that need you: a problem with the message, a prize that was claimed or not claimed, or nobody could win. You see the rest on the History page.",
             "user" => "Members' own avatar, username and display name changes. To show the old value, Brim stores every member's last seen name and avatar while these logs are on (it reads the member list once a day), and deletes it when the member leaves, or 90 days after these logs are turned off.",
             _ => "Logs of this type will go to this channel instead of the Brim logs channel.",
         };

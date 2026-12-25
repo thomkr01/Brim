@@ -105,6 +105,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         let mut ids: Vec<String> = vec![];
         for x in r.iter().filter(|_| !g.is_disposed()).flat_map(|v| v["giveaways"].as_array()).flatten() {
             ids.extend(crate::form::strs(&x["winner_ids"]));
+            ids.extend(crate::form::strs(&x["replaced"]));
             ids.extend([s(&x["host"]), s(&x["sponsor"])]);
         }
         learn_names(g.try_get_value().unwrap_or_default(), ids, names)
@@ -544,6 +545,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         let missing = running && x["message"].is_null() && issue.is_some();
         let pick = RwSignal::new(String::new());
         let winners = crate::form::strs(&x["winner_ids"]);
+        let replaced = crate::form::strs(&x["replaced"]);
         let claims = x["claims"].as_array().cloned().unwrap_or_default();
         let claim_of = move |w: &str| -> String {
             match claims.iter().find(|c| c["user"] == w) {
@@ -605,10 +607,14 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                             <span class="chip">{who(names, w.clone())}" "{let c = claim_of(&w); (!c.is_empty()).then(|| view! { <span class="muted small">{c}" "</span> })}
                                 <button class="link" aria-label="redraw this winner" disabled=move || busy.get() on:click=move |_| {
                                     let w = w2.clone();
-                                    ask(Ask::new(format!("Redraw a winner of “{p}”?")).text("Brim draws a new winner for this place and tells them. Reason (staff only, in the log):").input("").yes("Redraw"),
+                                    ask(Ask::new(format!("Redraw a winner of “{p}”?")).text("Brim draws a new winner for this place and tells them. Reason (staff only, on the History page):").input("").yes("Redraw"),
                                         move |reason| act(format!("{id}/reroll"), json!({"users": [w], "reason": reason}), "Redrawing. The new winner shows here in a few seconds."))
                                 }>"Redraw"</button></span>
                         } }).collect_view()}</div>
+                })}
+                {(!replaced.is_empty()).then(|| view! {
+                    <div class="row"><span class="muted">"Replaced winners:"</span>
+                        {replaced.into_iter().map(|w| view! { <span class="chip">{who(names, w)}</span> }).collect_view()}</div>
                 })}
             </li>
         }

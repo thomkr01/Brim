@@ -677,7 +677,7 @@ pub(crate) async fn repost_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Re
     let posted = post(app, &g).await?.is_some();
     // A giveaway made on the dashboard: its first post.
     if p["first"] == true {
-        started_log(app, &g).await;
+        brim_core::stats::giveaway_started(&app.pool, &g);
     } else if posted {
         let log = Log::new("Giveaway Message Problem", ORANGE)
             .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
@@ -1574,9 +1574,13 @@ pub(crate) async fn claim_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
     if !due.contains(&user) {
         due.push(user);
     }
-    let reason = Some("the claim time ran out");
-    match redraw(app, &g, &due, app.me, reason, true).await? {
-        Redrawn::Done(_) | Redrawn::NotEnded => Ok(()),
+    match redraw(app, &g, &due, true).await? {
+        Redrawn::Done(new) => {
+            let what = rerolled(&g, new.len(), Some("the claim time ran out"));
+            history(app, &g, None, &what).await;
+            Ok(())
+        }
+        Redrawn::NotEnded => Ok(()),
         Redrawn::NoneLeft => {
             tell(&format!(
                 "Place {place} was not claimed, and no entrant is left who can win."
@@ -1804,17 +1808,25 @@ pub(crate) async fn end_job(app: &App, gid: Id<GuildMarker>, job: i64, p: &Value
     let g = store::get(&app.pool, g.guild_id, g.id)
         .await?
         .context("the giveaway is gone")?;
-    let log = Log::new("Giveaway Ended", ORANGE)
-        .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
-        .line("Entrants", &entrants.to_string())
-        .line("Winners", &staff_list(&won))
-        .line("Skipped", &skipped.to_string());
-    let log = match ended_note(&g) {
-        n if n.is_empty() => log,
-        n => log.text(&n),
-    };
-    if let Err(e) = send_log(app, gid.get(), LogKind::Giveaway, log).await {
-        tracing::warn!(?e, "the giveaway end log failed");
+    let mut what = format!(
+        "ended {}: {entrants} entered, {} won, {skipped} skipped",
+        named(&g),
+        won.len()
+    );
+    for note in ended_note(&g).lines() {
+        what.push_str(&format!(". {}", note.trim_end_matches('.')));
+    }
+    history(app, &g, None, &what).await;
+    // Members entered and nobody could win: staff may draw again or pick another prize.
+    if won.is_empty() && entrants > 0 {
+        let log = Log::new("Giveaway Ended", ORANGE)
+            .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
+            .line("Entrants", &entrants.to_string())
+            .line("Skipped", &skipped.to_string())
+            .text(&ended_note(&g));
+        if let Err(e) = send_log(app, gid.get(), LogKind::Giveaway, log).await {
+            tracing::warn!(?e, "the giveaway end log failed");
+        }
     }
     Ok(())
 }
@@ -1826,20 +1838,9 @@ fn count(app: &App, g: &Giveaway, kinds: &[(&'static str, i64)]) {
     }
 }
 
-/// Every winner with their id, for staff (no cut-off).
-fn staff_list(ids: &[i64]) -> String {
-    if ids.is_empty() {
-        return "Nobody".into();
-    }
-    ids.iter()
-        .map(|u| format!("<@{u}> `{u}`"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// The `giveaway_announce` job, queued by the save of a draw: writes the drawn message and posts
 /// the winners in the channel (pings up to the cap). A later draw makes it do nothing. Best
-/// effort: a missing channel is skipped, the dashboard and the log still list the winners.
+/// effort: a missing channel is skipped, the dashboard still lists the winners.
 pub(crate) async fn announce_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
     let (Some(id), Some(draws), Some(key)) =
         (p["id"].as_i64(), p["draws"].as_i64(), p["key"].as_str())
@@ -2361,14 +2362,7 @@ pub(crate) enum Redrawn {
 
 /// Draws again for an ended giveaway. `places`: the winners to replace (none: every winner).
 /// The other winners stay, and nobody who won this giveaway before is drawn.
-pub(crate) async fn redraw(
-    app: &App,
-    g: &Giveaway,
-    places: &[i64],
-    by: Id<UserMarker>,
-    reason: Option<&str>,
-    auto: bool,
-) -> Result<Redrawn> {
+pub(crate) async fn redraw(app: &App, g: &Giveaway, places: &[i64], auto: bool) -> Result<Redrawn> {
     // Also with no draw saved: a draw whose job gave up can be taken again here.
     if g.status != "ended" {
         return Ok(Redrawn::NotEnded);
@@ -2388,7 +2382,7 @@ pub(crate) async fn redraw(
     if want == 0 {
         return Ok(Redrawn::NoneLeft);
     }
-    let (new, skipped) = draw(app, g, want).await?;
+    let (new, _) = draw(app, g, want).await?;
     if new.is_empty() {
         return Ok(Redrawn::NoneLeft);
     }
@@ -2428,28 +2422,11 @@ pub(crate) async fn redraw(
             ("giveaway_redraw_winners", new.len() as i64),
         ],
     );
-    let mut log = Log::new("Giveaway Rerolled", ORANGE)
-        .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
-        .line("By", &brim_core::people::person(by))
-        .line("Replaced", &staff_list(&replace))
-        .line("New winners", &staff_list(&new))
-        .line("Skipped", &skipped.to_string());
-    if let Some(r) = reason.filter(|r| !r.is_empty()) {
-        log = log.line("Reason", &reply::md(r));
-    }
-    if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Giveaway, log).await {
-        tracing::warn!(?e, "the giveaway reroll log failed");
-    }
     Ok(Redrawn::Done(new))
 }
 
 /// Cancels a running giveaway: no draw, the message says so.
-pub(crate) async fn cancel(
-    app: &App,
-    gid: Id<GuildMarker>,
-    id: i64,
-    by: Id<UserMarker>,
-) -> Result<bool> {
+pub(crate) async fn cancel(app: &App, gid: Id<GuildMarker>, id: i64) -> Result<bool> {
     if !store::cancel(&app.pool, gid.get() as i64, id).await? {
         return Ok(false);
     }
@@ -2458,28 +2435,19 @@ pub(crate) async fn cancel(
         if let Err(e) = refresh(app, &g).await {
             tracing::warn!(?e, id, "writing the cancelled giveaway message failed");
         }
-        let log = Log::new("Giveaway Cancelled", ORANGE)
-            .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
-            .line("By", &brim_core::people::person(by));
-        if let Err(e) = send_log(app, gid.get(), LogKind::Giveaway, log).await {
-            tracing::warn!(?e, "the giveaway cancel log failed");
-        }
     }
     Ok(true)
 }
 
 /// The `giveaway_action` job: a cancel, reroll or redraw from the dashboard, which checked the
-/// permit perm when it queued it. Its result shows on the dashboard and in the log.
+/// permit perm when it queued it. Its result shows on the dashboard.
 pub(crate) async fn action_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
-    let (Some(id), Some(by)) = (
-        p["id"].as_i64(),
-        p["by"].as_i64().and_then(|b| Id::new_checked(b as u64)),
-    ) else {
+    let Some(id) = p["id"].as_i64() else {
         return Ok(());
     };
     match p["op"].as_str() {
         Some("cancel") => {
-            cancel(app, gid, id, by).await?;
+            cancel(app, gid, id).await?;
         }
         Some("reroll") => {
             let users: Vec<i64> = p["users"]
@@ -2488,7 +2456,6 @@ pub(crate) async fn action_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Re
                 .flatten()
                 .filter_map(Value::as_i64)
                 .collect();
-            let reason = p["reason"].as_str().filter(|r| !r.is_empty());
             let Some(g) = store::get(&app.pool, gid.get() as i64, id).await? else {
                 return Ok(());
             };
@@ -2496,7 +2463,7 @@ pub(crate) async fn action_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Re
             if p["draws"].as_i64() != Some(g.draws as i64) {
                 return Ok(());
             }
-            if let Redrawn::NoneLeft = redraw(app, &g, &users, by, reason, false).await? {
+            if let Redrawn::NoneLeft = redraw(app, &g, &users, false).await? {
                 let why = "The reroll found no entrant left who can win.";
                 store::set_issue(&app.pool, g.guild_id, g.id, Some(why)).await?;
             }
@@ -2506,32 +2473,42 @@ pub(crate) async fn action_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Re
     Ok(())
 }
 
-/// Logs a new giveaway.
-pub(crate) async fn started_log(app: &App, g: &Giveaway) {
-    brim_core::stats::giveaway_started(&app.pool, g);
-    let mut log = Log::new("Giveaway Started", ORANGE)
-        .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
-        .line("Channel", &format!("<#{}>", g.channel_id))
-        .line("Ends", &when(g.ends_at))
-        .line("Winners", &g.winners.to_string())
-        .line("Made by", &brim_core::people::person(g.created_by));
-    if let Some(s) = g.sponsor_id {
-        log = log.line("Sponsor", &brim_core::people::person(s));
+/// Tells a server once, in the channel it picked for the giveaway logs, what is posted there now.
+pub(crate) async fn log_notice(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    let cfg = app.cfg(gid.get()).await?;
+    if !cfg.logging.routes.contains_key(&LogKind::Giveaway) {
+        return Ok(());
     }
-    if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Giveaway, log).await {
-        tracing::warn!(?e, "the giveaway start log failed");
+    let log = Log::new("Giveaway Logs", ORANGE).text("From now on, only giveaways that need you are posted here. You find who started, changed, ended, cancelled or rerolled a giveaway on the History page of the dashboard.");
+    match send_log(app, gid.get(), LogKind::Giveaway, log).await {
+        Err(e) if http_err::gone_any(&e) || http_err::forbidden_any(&e) => Ok(()),
+        r => r,
     }
 }
 
-/// Logs a change staff made to a running giveaway.
-pub(crate) async fn edited_log(app: &App, g: &Giveaway, by: Id<UserMarker>, what: &str) {
-    let log = Log::new("Giveaway Edited", ORANGE)
-        .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
-        .line("By", &brim_core::people::person(by))
-        .text(what);
-    if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Giveaway, log).await {
-        tracing::warn!(?e, "the giveaway edit log failed");
-    }
+/// How a History line names a giveaway.
+fn named(g: &Giveaway) -> String {
+    format!("the giveaway #{} “{}”", g.id, g.prize)
+}
+
+/// The History text of a reroll that drew `n` new winners.
+fn rerolled(g: &Giveaway, n: usize, reason: Option<&str>) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    let why = reason.filter(|r| !r.is_empty());
+    let why = why.map_or(String::new(), |r| format!(". Reason: {r}"));
+    format!("rerolled {}: {n} new winner{s}{why}", named(g))
+}
+
+/// The History line of what `by` did in Discord, or of what Brim did itself (`None`). What staff do
+/// on the dashboard has its line from there. It names no entrant: a member who deletes their data is
+/// then in no line.
+pub(crate) async fn history(app: &App, g: &Giveaway, by: Option<Id<UserMarker>>, what: &str) {
+    let text = match by {
+        Some(by) => format!("{} {what}", brim_core::people::person(by)),
+        None => what.to_string(),
+    };
+    let by = by.map_or(0, |b| b.get() as i64);
+    crate::channel_push::history(app, g.guild_id, by, &text).await;
 }
 
 /// The message of a running giveaway was deleted: it is posted again with its entries.
@@ -2943,7 +2920,8 @@ pub(crate) async fn command(
                     None
                 }
             };
-            started_log(app, &gw).await;
+            brim_core::stats::giveaway_started(&app.pool, &gw);
+            history(app, &gw, Some(invoker), &format!("started {}", named(&gw))).await;
             if posted.is_none() {
                 let issue = store::get(&app.pool, g, gw.id)
                     .await?
@@ -3035,8 +3013,8 @@ pub(crate) async fn command(
                 if let Err(e) = refresh(app, &gw).await {
                     tracing::warn!(?e, id, "writing the new end time failed");
                 }
-                let what = format!("End time moved by {secs} seconds to {}.", when(ends));
-                edited_log(app, &gw, invoker, &what).await;
+                let what = format!("moved the end of {} by {secs} seconds", named(&gw));
+                history(app, &gw, Some(invoker), &what).await;
             }
             text(say("reply.giveaway.time", &[("id", &n), ("ends", &when(ends))]).await)
         }
@@ -3053,8 +3031,12 @@ pub(crate) async fn command(
                 }),
                 Ok(true) => {
                     if let Some(gw) = find(id).await? {
-                        let what = format!("Claim time set to {}.", hours_text(hours));
-                        edited_log(app, &gw, invoker, &what).await;
+                        let what = format!(
+                            "set the claim time of {} to {}",
+                            named(&gw),
+                            hours_text(hours)
+                        );
+                        history(app, &gw, Some(invoker), &what).await;
                     }
                     let claim = hours_text(hours);
                     text(
@@ -3086,8 +3068,9 @@ async fn redraw_reply(
 ) -> Result<String> {
     let gid = Id::new(gw.guild_id as u64);
     let n = gw.id.to_string();
-    let key = match redraw(app, gw, users, by, reason, false).await? {
+    let key = match redraw(app, gw, users, false).await? {
         Redrawn::Done(new) => {
+            history(app, gw, Some(by), &rerolled(gw, new.len(), reason)).await;
             let names = winners_text(&new);
             let vars = [("id", n.as_str()), ("winners", &names)];
             return Ok(reply::say_line(app, gid, "reply.giveaway.rerolled", &vars).await);
@@ -3236,10 +3219,16 @@ async fn answer(app: &App, i: &Interaction, rest: &str) -> Result<()> {
                 store::EndNow::Paused => {
                     reply::say_line(app, gid, "reply.giveaway.paused", &[("id", &n)]).await
                 }
-                _ => reply::say_line(app, gid, "reply.giveaway.ending", &[("id", &n)]).await,
+                _ => {
+                    history(app, &g, Some(actor), &format!("ended {}", named(&g))).await;
+                    reply::say_line(app, gid, "reply.giveaway.ending", &[("id", &n)]).await
+                }
             },
-            "cancel" => match cancel(app, gid, id, actor).await? {
-                true => reply::say_line(app, gid, "reply.giveaway.cancelled", &[("id", &n)]).await,
+            "cancel" => match cancel(app, gid, id).await? {
+                true => {
+                    history(app, &g, Some(actor), &format!("cancelled {}", named(&g))).await;
+                    reply::say_line(app, gid, "reply.giveaway.cancelled", &[("id", &n)]).await
+                }
                 false => {
                     reply::say_line(app, gid, "reply.giveaway.not_running", &[("id", &n)]).await
                 }

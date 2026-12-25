@@ -89,13 +89,16 @@ fn row_with(g: &Giveaway, entries: i64, claims: &[store::Claim]) -> Value {
                    "claimed": c.claimed_at.map(|t| t.timestamp()), "redraws": c.redraws})
         })
         .collect();
+    // Every winner who was drawn and lost the place in a reroll.
+    let mut replaced = g.past_winners.clone();
+    replaced.retain(|w| !g.winner_ids.contains(w));
     let id = |v: Option<i64>| v.map(|x| x.to_string());
     json!({
         "id": g.id, "channel": g.channel_id.to_string(), "message": id(g.message_id),
         "prize": g.prize, "host": id(g.host_id), "sponsor": id(g.sponsor_id),
         "winners": g.winners, "status": g.status, "ends_at": g.ends_at.timestamp(),
         "ended_at": g.ended_at.map(|t| t.timestamp()), "paused": g.paused_at.is_some(),
-        "req": g.req.0, "winner_ids": ids(&g.winner_ids), "draws": g.draws,
+        "req": g.req.0, "winner_ids": ids(&g.winner_ids), "replaced": ids(&replaced), "draws": g.draws,
         "needs_repost": g.needs_repost, "issue": g.issue, "entries": entries,
         "claim_hours": g.claim_hours, "claims": claims,
         "extras": g.extras.0, "has_code": g.has_code, "thread": id(g.thread_id),
@@ -388,7 +391,11 @@ async fn reroll(
         json!({"op": "reroll", "id": id, "by": s.user_id, "users": users, "reason": reason, "draws": g.draws}),
     )
     .await?;
-    audit(&st, &s, guild, format!("rerolled the giveaway #{id}")).await?;
+    let why = match reason.as_str() {
+        "" => String::new(),
+        r => format!(". Reason: {r}"),
+    };
+    audit(&st, &s, guild, format!("rerolled the giveaway #{id}{why}")).await?;
     Ok(Json(json!({"ok": true})))
 }
 

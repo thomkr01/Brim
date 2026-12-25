@@ -84,6 +84,8 @@ async fn try_plan(
     let cfg = c.giveaways.enabled.then_some(&c.giveaways);
     if let Some(Ran::Started(g)) = plans::run(&app.pool, id, by, cfg, up).await? {
         tracing::info!(plan = id, giveaway = g, "giveaway plan started");
+        let what = format!("started the giveaway #{g} of the giveaway plan #{id}");
+        crate::channel_push::history(app, guild, 0, &what).await;
     }
     Ok(())
 }

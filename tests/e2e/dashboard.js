@@ -1562,12 +1562,16 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.screenshot({ path: `${out}/giveaway_duplicate.png` });
     await page.click('.modal button:text-is("Cancel")');
     // Show older: 27 ended giveaways, the page shows 25 and the button loads the other 2.
-    psql(`insert into giveaways (guild_id, channel_id, prize, created_by, winners, status, ends_at, ended_at) select ${gid}, 1, 'Seeded prize', 1, 1, 'ended', now() - interval '2 days', now() - (n || ' hours')::interval from generate_series(1, 27) n`);
+    psql(`insert into giveaways (guild_id, channel_id, prize, created_by, winners, status, ends_at, ended_at, winner_ids, past_winners) select ${gid}, 1, 'Seeded prize', 1, 1, 'ended', now() - interval '2 days', now() - (n || ' hours')::interval, '{11}', '{12,11}' from generate_series(1, 27) n`);
     await page.reload();
     await page.locator('li.card:has-text("Seeded prize")').first().waitFor({ timeout: 8000 }).catch(() => failed.push('giveaways: seeded ended giveaways not listed'));
+    // A winner who lost the place in a reroll stays on the row, and the current winner is not there.
+    const lost = await until(() => page.locator('li.card:has-text("Seeded prize")').first().locator('.row:has-text("Replaced winners:") .chip').count(), (n) => n === 1);
+    if (lost !== 1) failed.push(`giveaways: ${lost} replaced winners shown, not 1`);
     await page.click('button:text-is("Show older")', { timeout: 3000 }).catch(() => failed.push('giveaways: no Show older button'));
     // The click fetches the next page: wait for its rows before counting.
     await page.waitForFunction(() => [...document.querySelectorAll('li.card')].filter((c) => c.textContent.includes('Seeded prize')).length === 27, null, { timeout: 8000 }).catch(() => failed.push('giveaways: Show older did not load the other 2 ended giveaways'));
+    await settle(page);
     await page.screenshot({ path: `${out}/giveaway_show_older.png` });
     psql(`delete from giveaway_plans where guild_id = ${gid}`);
     psql(`delete from giveaways where guild_id = ${gid}`);

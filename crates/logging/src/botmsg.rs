@@ -6671,11 +6671,7 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
     (
         "giveaway",
         &[
-            "Giveaway Started",
             "Giveaway Ended",
-            "Giveaway Cancelled",
-            "Giveaway Rerolled",
-            "Giveaway Edited",
             "Giveaway Message Problem",
         ],
     ),
