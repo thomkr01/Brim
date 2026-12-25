@@ -137,6 +137,11 @@ pub const WORDS: &[Words] = &[
         "the pause between two quarantine messages",
         Do(NOTHING),
     ),
+    one(
+        "change_log_notice",
+        "the note on what a log channel gets now",
+        Do(NOTHING),
+    ),
     whole(
         "catch_notice",
         "the warning in the golden channel",
@@ -531,6 +536,7 @@ pub const DROPPED_ON_RETURN: &[&str] = &[
     "giveaway_thread",
     "form_response",
     "form_decided",
+    "change_log_notice",
 ];
 
 /// The kinds that still run then: without them somebody stays punished or locked out, or something

@@ -975,7 +975,7 @@ pub async fn fallback_alert(
     // Also in the log, so it is seen with the owner's DMs closed (S-h3 6). Read from the raw
     // config: the logging section may be one that failed.
     let logging = brim_core::change_log::logging(&app.pool, gid.get() as i64).await;
-    let ch = brim_core::change_log::channel(&logging, true);
+    let ch = brim_core::change_log::channel(&logging);
     let Some(ch) = ch.and_then(|c| c.parse().ok()).and_then(Id::new_checked) else {
         return;
     };

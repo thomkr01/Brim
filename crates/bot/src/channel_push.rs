@@ -5,6 +5,7 @@
 //! checks run again, and each change whose target was deleted is cancelled and named.
 use anyhow::Result;
 use brim_core::{
+    change_log,
     jobs::{self, Job},
     permits::Level,
     push::{
@@ -261,38 +262,55 @@ fn named(ids: &[u64]) -> String {
 /// dashboard posts its change lines (`log_change`).
 pub(crate) async fn history(app: &App, guild: i64, by: i64, text: &str) {
     run::history(&app.pool, guild, by, text).await;
+    if !change_log::warns(text, change_log::Saved::No) {
+        return;
+    }
+    let logging = change_log::logging(&app.pool, guild).await;
+    let Some(ch) = change_log::channel(&logging) else {
+        return;
+    };
     // Nothing sends the line again, so it waits as long as Discord says.
-    pace::hand_back(Duration::MAX, post(app, guild, text)).await;
+    if let Err(e) = pace::hand_back(Duration::MAX, post(app, guild, ch, text)).await {
+        tracing::warn!(?e, guild, "channel push log not sent");
+    }
 }
 
-/// Posts `text` to its log channel, if the server has one that is not public.
-async fn post(app: &App, guild: i64, text: &str) {
-    use brim_core::change_log::{self, Saved};
+/// What a server with a picked Config changes channel is told once.
+const NOTICE: &str = "From now on, only changes that can weaken the protection of your server are posted here. You find every change on the History page of the dashboard.";
+
+/// Job [`change_log::NOTICE_JOB`]: posts [`NOTICE`] in the picked channel, if it is still picked.
+pub(crate) async fn change_log_notice(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    let guild = gid.get() as i64;
     let logging = change_log::logging(&app.pool, guild).await;
-    let ch = change_log::channel(&logging, change_log::warns(text, Saved::No));
-    let Some(ch) = ch.and_then(|c| c.parse().ok()).and_then(Id::new_checked) else {
-        return;
+    let Some(ch) = logging["config_changes"].as_str() else {
+        return Ok(());
+    };
+    match post(app, guild, ch, NOTICE).await {
+        // The channel is gone, or Brim may not post in it: nothing was posted there before either.
+        Err(e) if crate::http_err::gone_any(&e) || crate::http_err::forbidden_any(&e) => Ok(()),
+        r => r,
+    }
+}
+
+/// Posts `text` as a change line in the channel `ch`, unless that is public.
+async fn post(app: &App, guild: i64, ch: &str, text: &str) -> Result<()> {
+    let Some(ch) = ch.parse().ok().and_then(Id::new_checked) else {
+        return Ok(());
     };
     let gid = Id::new(guild as u64);
     // Never where every member can read it, as every log.
-    match crate::events::public(app, gid, ch).await {
-        Ok(false) => {}
-        Ok(true) => {
-            return tracing::warn!(guild, "channel push log skipped: the channel is public")
-        }
-        Err(e) => return tracing::warn!(?e, guild, "channel push log skipped"),
+    if crate::events::public(app, gid, ch).await? {
+        tracing::warn!(guild, "change line skipped: the channel is public");
+        return Ok(());
     }
     let log = Log::new("Configuration Changed", BLUE).text(text).time();
     let embed = crate::events::framed_log(app, gid, "log.config_changes", log).await;
-    let sent = app
-        .http
+    app.http
         .create_message(ch)
         .embeds(&[embed])
         .allowed_mentions(Some(&AllowedMentions::default()))
-        .await;
-    if let Err(e) = sent {
-        tracing::warn!(?e, guild, "channel push log not sent");
-    }
+        .await?;
+    Ok(())
 }
 
 /// Ends the push with every change kept, the reason on the page and in History.

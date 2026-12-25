@@ -1,6 +1,6 @@
 //! The change lines ("who changed what"): every one shows on the History page, and only the ones
-//! that warn also go to the Brim logs channel. [`warns`] is the one rule for the dashboard and the
-//! bot, and [`channel`] the one place that picks the channel.
+//! that warn are also posted in Discord. [`warns`] is the one rule for the dashboard and the bot,
+//! and [`channel`] the one place that picks the channel.
 use crate::bars;
 use serde_json::Value;
 
@@ -130,7 +130,7 @@ pub enum Saved<'a> {
     Versions(&'a Value, &'a Value),
 }
 
-/// Whether a change line warns staff in the Brim logs channel. `text` is the whole line, with who
+/// Whether a change line also goes to Discord, because staff may have to act on it. `text` is the whole line, with who
 /// made the change in front. An action or a setting that this rule does not know warns.
 pub fn warns(text: &str, saved: Saved) -> bool {
     let what = without_people(text);
@@ -191,12 +191,15 @@ fn weakens(before: &Value, after: &Value) -> bool {
     })
 }
 
-/// The channel a change line goes to, from the server's `logging` settings: the picked Config
-/// changes channel, or for a line that `warns` the Brim logs channel. With neither, the line shows
-/// on the dashboard only.
-pub fn channel(logging: &Value, warns: bool) -> Option<&str> {
+/// The job that tells a server once, in its picked Config changes channel, that ordinary changes
+/// show only on the dashboard now (migration 4365).
+pub const NOTICE_JOB: &str = "change_log_notice";
+
+/// The channel a change line that [`warns`] goes to, from the server's `logging` settings: the
+/// picked Config changes channel, else the Brim logs channel. An ordinary line goes to neither.
+pub fn channel(logging: &Value) -> Option<&str> {
     let set = |k: &str| logging[k].as_str().filter(|c| !c.is_empty());
-    set("config_changes").or_else(|| set("fallback").filter(|_| warns))
+    set("config_changes").or_else(|| set("fallback"))
 }
 
 /// The server's stored `logging` settings, as they are, for [`channel`]; null when they cannot be
@@ -328,13 +331,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_warning_falls_back_to_the_brim_logs_channel() {
+    fn the_picked_channel_goes_before_the_brim_logs_channel() {
         let own = json!({"fallback": "1", "config_changes": "8"});
         let none = json!({"fallback": "1", "config_changes": ""});
-        assert_eq!(channel(&own, false), Some("8"));
-        assert_eq!(channel(&own, true), Some("8"));
-        assert_eq!(channel(&none, true), Some("1"));
-        assert_eq!(channel(&none, false), None);
-        assert_eq!(channel(&json!({}), true), None);
+        assert_eq!(channel(&own), Some("8"));
+        assert_eq!(channel(&none), Some("1"));
+        assert_eq!(channel(&json!({})), None);
     }
 }

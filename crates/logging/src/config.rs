@@ -260,8 +260,8 @@ pub struct CustomLog {
 pub struct LogConfig {
     /// Receives every log type without its own route (`#brim-logs`).
     pub fallback: Option<Id<ChannelMarker>>,
-    /// Receives every change line of the dashboard; empty is the default, then only the lines that
-    /// warn go to `fallback` (`brim_core::change_log`). It is a log channel like the others.
+    /// Receives the change lines that warn (`brim_core::change_log`); empty is the default, then
+    /// they go to `fallback`. It is a log channel like the others.
     #[serde(deserialize_with = "crate::lenient::opt")]
     pub config_changes: Option<Id<ChannelMarker>>,
     #[serde(deserialize_with = "crate::lenient::map")]

@@ -538,7 +538,7 @@ fn build() -> Vec<Value> {
                     fg("Channels", "config_changes", "channel"),
                     "brim_essential",
                 ),
-                "Every change on the dashboard goes to this channel too. Empty: you see them on the History page, and only changes that can weaken the protection of your server go to the Brim logs channel.",
+                "Changes that can weaken the protection of your server go to this channel. Empty: they go to the Brim logs channel. You see every change on the History page.",
             ),
             "Config changes",
         ),

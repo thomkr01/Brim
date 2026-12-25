@@ -524,8 +524,8 @@ pub struct Put {
     value: Value,
 }
 
-/// Where `log_change` posts `text` (`brim_core::change_log`): the picked Config changes channel, or
-/// for a line that warns the Brim logs channel. With `version` also that of the version before.
+/// Where `log_change` posts `text` (`brim_core::change_log`): nowhere, or for a line that warns the
+/// picked Config changes channel, else Brim logs. With `version` also that of the version before.
 async fn change_log_channels(
     db: &sqlx::PgPool,
     guild: i64,
@@ -568,10 +568,13 @@ async fn change_log_channels(
             (Some((was, now)), _) => Saved::Versions(was, now),
         },
     );
+    if !warns {
+        return vec![];
+    }
     let mut channels: Vec<String> = [Some(config), saved.as_ref().map(|(was, _)| was)]
         .into_iter()
         .flatten()
-        .filter_map(|c| change_log::channel(&c["logging"], warns).map(String::from))
+        .filter_map(|c| change_log::channel(&c["logging"]).map(String::from))
         .collect();
     channels.dedup();
     channels
@@ -2508,14 +2511,16 @@ mod logging_validate_tests {
         // Taking the channel away warns: the Brim logs channel hears of it, and the old channel.
         assert_eq!(at(&none, Some(3), save).await, ["9", "22"], "cleared");
         let feed = "<@7> (7) added the feed “x”";
+        let backup = "<@7> (7) deleted backup #1";
         assert_eq!(
-            at(&moved, None, feed).await,
+            at(&moved, None, backup).await,
             ["22"],
             "no save: current only"
         );
-        // No channel picked: an ordinary change is on the dashboard only, a warning is not.
+        assert_eq!(at(&none, None, backup).await, ["9"]);
+        // An ordinary change is on the dashboard only, also with a channel picked.
+        assert!(at(&moved, None, feed).await.is_empty());
         assert!(at(&none, None, feed).await.is_empty());
-        assert_eq!(at(&none, None, "<@7> (7) deleted backup #1").await, ["9"]);
         // An ordinary save goes nowhere; one whose version cannot be read warns.
         sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 4, $2)")
             .bind(g)
