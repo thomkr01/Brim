@@ -6,6 +6,7 @@
 
 use crate::{access::Level, ApiError};
 use brim_antinuke::security::{Check, Fix, Severity};
+use brim_logging::embed::span;
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::OnceLock};
 
@@ -214,21 +215,9 @@ fn section_of(key: &str) -> &str {
     key.split('.').next().unwrap_or_default()
 }
 
-/// "1 day", "3 days".
-fn count(n: i64, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
-
-/// A number of seconds as short text.
-fn span(secs: f64) -> String {
-    let s = secs.round() as i64;
-    match s {
-        0 => "0 seconds".into(),
-        s if s % 86_400 == 0 => count(s / 86_400, "day"),
-        s if s % 3_600 == 0 => count(s / 3_600, "hour"),
-        s if s % 60 == 0 => count(s / 60, "minute"),
-        s => count(s, "second"),
-    }
+/// "1 step", "3 steps".
+fn steps(n: usize) -> String {
+    format!("{n} step{}", if n == 1 { "" } else { "s" })
 }
 
 fn show(key: &str, v: &Value) -> String {
@@ -236,13 +225,13 @@ fn show(key: &str, v: &Value) -> String {
         Value::Null => "not set".into(),
         Value::Bool(b) => if *b { "on" } else { "off" }.into(),
         Value::Number(n) => match n.as_f64() {
-            Some(x) if key.ends_with("_ms") => span(x / 1000.0),
-            Some(x) if key.ends_with("_secs") => span(x),
+            Some(x) if key.ends_with("_ms") => span((x / 1000.0).round() as i64),
+            Some(x) if key.ends_with("_secs") => span(x.round() as i64),
             _ => n.to_string(),
         },
         Value::String(s) if s.is_empty() => "strike system".into(),
         Value::String(s) => s.clone(),
-        Value::Array(a) => count(a.len() as i64, "step"),
+        Value::Array(a) => steps(a.len()),
         Value::Object(_) => "set".into(),
     }
 }
@@ -386,7 +375,7 @@ fn also(config: &Value, section: &str) -> Option<String> {
         }
         "verification" if acts("on_fail") && v["on_fail"] == "Kick" => Some(format!(
             "Turn on also kicks members who do not verify in {}.",
-            span(v["time_limit_ms"].as_f64().unwrap_or(0.0) / 1000.0)
+            span((v["time_limit_ms"].as_f64().unwrap_or(0.0) / 1000.0).round() as i64)
         )),
         _ => None,
     }

@@ -105,7 +105,7 @@ main :has(.wait-below, .cards[data-wait]) ~ *, main :is(.wait-below, .cards[data
 /* Wide windows (owner decision 2026-11-21): the screen scale stops at 1.25, so text and controls stay normal size and the page uses the width instead. Every page has the same width (owner decision 2026-11-21, "universally"): --w-wide is set here on :root, never per page, so a page does not change width when it finishes loading. Cards get 3 columns from 2300 px and 4 from 3200 px (--cols, the third and fourth .col box show). */
 @media (min-width:2300px) { :root { --w-wide:1600px; } .cards { --cols:3; } .cards > .col:nth-child(3) { display:flex; } }
 @media (min-width:3200px) { :root { --w-wide:min(2300px, calc(100 * var(--vw) - 360px)); } .cards { --cols:4; } .cards > .col:nth-child(4) { display:flex; } }
-.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; } .sp { flex:1; }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; } .row > .row { margin:0; } .grow > .row:first-child { margin-top:0; } /* a row in a row has only the outer space, so a card is even above and below */ .row.person { flex-wrap:nowrap; } .row.person > .grow { min-width:0; overflow-wrap:anywhere; } /* a person and the action on them stay on one line */ .sp { flex:1; }
 /* A heading with a button beside it: the heading has no bottom margin, so both sit level; a heading after text or a list keeps a card gap above. */
 .row > h2 { margin:0; }
 /* Buttons that belong together in a heading row: one group, so a narrow screen moves the pair under the heading as one, side by side when they fit. */

@@ -1353,6 +1353,12 @@ pub async fn end_now(pool: &PgPool, guild: i64, id: i64) -> Result<EndNow> {
     Ok(EndNow::Queued)
 }
 
+/// How far staff moved the end, for the History line: "by 1 hour".
+pub fn moved_by(secs: i64) -> String {
+    let earlier = if secs < 0 { ", to an earlier time" } else { "" };
+    format!("by {}{earlier}", brim_logging::embed::span(secs.abs()))
+}
+
 /// Moves the end of a running giveaway by `secs` (negative: earlier) and its end job with it. The
 /// new end is at least a minute from now and at most 90 days after the start. Returns the new end,
 /// or None when the giveaway is not running.

@@ -1566,7 +1566,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.reload();
     await page.locator('li.card:has-text("Seeded prize")').first().waitFor({ timeout: 8000 }).catch(() => failed.push('giveaways: seeded ended giveaways not listed'));
     // A winner who lost the place in a reroll stays on the row, and the current winner is not there.
-    const lost = await until(() => page.locator('li.card:has-text("Seeded prize")').first().locator('.row:has-text("Replaced winners:") .chip').count(), (n) => n === 1);
+    const lost = await until(() => page.locator('li.card:has-text("Seeded prize")').first().locator('.row.person:not(:has(button))').count(), (n) => n === 1);
     if (lost !== 1) failed.push(`giveaways: ${lost} replaced winners shown, not 1`);
     await page.click('button:text-is("Show older")', { timeout: 3000 }).catch(() => failed.push('giveaways: no Show older button'));
     // The click fetches the next page: wait for its rows before counting.

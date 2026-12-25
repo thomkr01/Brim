@@ -602,19 +602,19 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                         <button disabled=move || busy.get() || pick.get().is_empty() on:click=move |_| act(format!("{id}/channel"), json!({"channel": pick.get_untracked()}), "Brim posts the giveaway there in a few seconds.")>"Post here"</button></div>
                 })}
                 {(!winners.is_empty()).then(|| view! {
-                    <div class="row"><span class="muted">"Winners:"</span>
-                        {winners.clone().into_iter().map(|w| { let w2 = w.clone(); let p = p3.clone(); view! {
-                            <span class="chip">{who(names, w.clone())}" "{let c = claim_of(&w); (!c.is_empty()).then(|| view! { <span class="muted small">{c}" "</span> })}
-                                <button class="link" aria-label="redraw this winner" disabled=move || busy.get() on:click=move |_| {
-                                    let w = w2.clone();
-                                    ask(Ask::new(format!("Redraw a winner of “{p}”?")).text("Brim draws a new winner for this place and tells them. Reason (staff only, on the History page):").input("").yes("Redraw"),
-                                        move |reason| act(format!("{id}/reroll"), json!({"users": [w], "reason": reason}), "Redrawing. The new winner shows here in a few seconds."))
-                                }>"Redraw"</button></span>
-                        } }).collect_view()}</div>
+                    <div class="muted">"Winners:"</div>
+                    {winners.clone().into_iter().map(|w| { let w2 = w.clone(); let p = p3.clone(); view! {
+                        <div class="row person"><span class="grow">{who(names, w.clone())}{let c = claim_of(&w); (!c.is_empty()).then(|| view! { <span class="muted small">" · "{c}</span> })}</span>
+                            <button class="ghost" aria-label="redraw this winner" disabled=move || busy.get() on:click=move |_| {
+                                let w = w2.clone();
+                                ask(Ask::new(format!("Redraw a winner of “{p}”?")).text("Brim draws a new winner for this place and tells them. Reason (staff only, on the History page):").input("").yes("Redraw"),
+                                    move |reason| act(format!("{id}/reroll"), json!({"users": [w], "reason": reason}), "Redrawing. The new winner shows here in a few seconds."))
+                            }>"Redraw"</button></div>
+                    } }).collect_view()}
                 })}
                 {(!replaced.is_empty()).then(|| view! {
-                    <div class="row"><span class="muted">"Replaced winners:"</span>
-                        {replaced.into_iter().map(|w| view! { <span class="chip">{who(names, w)}</span> }).collect_view()}</div>
+                    <div class="muted">"Replaced winners:"</div>
+                    {replaced.into_iter().map(|w| view! { <div class="row person"><span class="grow">{who(names, w)}</span></div> }).collect_view()}
                 })}
             </li>
         }

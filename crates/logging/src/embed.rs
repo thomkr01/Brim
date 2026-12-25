@@ -324,6 +324,18 @@ pub fn duration(secs: i64) -> String {
     }
 }
 
+/// A length in words: "1 hour", "90 minutes", "3 days".
+pub fn span(secs: i64) -> String {
+    let count = |n: i64, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    match secs {
+        0 => "0 seconds".into(),
+        s if s % 86_400 == 0 => count(s / 86_400, "day"),
+        s if s % 3_600 == 0 => count(s / 3_600, "hour"),
+        s if s % 60 == 0 => count(s / 60, "minute"),
+        s => count(s, "second"),
+    }
+}
+
 /// Discord rejects empty field values.
 fn value_of(v: &str, max: usize) -> String {
     if v.trim().is_empty() {
@@ -445,6 +457,20 @@ mod tests {
         assert_eq!(duration(7200), "2h");
         assert_eq!(duration(90), "90s");
         assert_eq!(duration(604_800), "7d");
+    }
+
+    #[test]
+    fn lengths_in_words() {
+        let is = [
+            (0, "0 seconds"),
+            (1, "1 second"),
+            (3600, "1 hour"),
+            (5400, "90 minutes"),
+            (172_800, "2 days"),
+        ];
+        for (secs, words) in is {
+            assert_eq!(span(secs), words);
+        }
     }
 
     #[test]

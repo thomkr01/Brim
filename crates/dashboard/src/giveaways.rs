@@ -425,7 +425,10 @@ async fn time(
         &st,
         &s,
         guild,
-        format!("moved the end of the giveaway #{id}"),
+        format!(
+            "moved the end of the giveaway #{id} {}",
+            store::moved_by(secs)
+        ),
     )
     .await?;
     Ok(Json(json!({"ends_at": ends.timestamp()})))
@@ -456,8 +459,8 @@ async fn claim_time(
         &s,
         guild,
         format!(
-            "set the claim time of the giveaway #{id} to {} hours",
-            b.hours
+            "set the claim time of the giveaway #{id} to {}",
+            brim_logging::embed::span(b.hours * 3600)
         ),
     )
     .await?;

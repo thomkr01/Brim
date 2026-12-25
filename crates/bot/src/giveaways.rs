@@ -3013,7 +3013,7 @@ pub(crate) async fn command(
                 if let Err(e) = refresh(app, &gw).await {
                     tracing::warn!(?e, id, "writing the new end time failed");
                 }
-                let what = format!("moved the end of {} by {secs} seconds", named(&gw));
+                let what = format!("moved the end of {} {}", named(&gw), store::moved_by(secs));
                 history(app, &gw, Some(invoker), &what).await;
             }
             text(say("reply.giveaway.time", &[("id", &n), ("ends", &when(ends))]).await)
@@ -3034,7 +3034,7 @@ pub(crate) async fn command(
                         let what = format!(
                             "set the claim time of {} to {}",
                             named(&gw),
-                            hours_text(hours)
+                            brim_logging::embed::span(hours * 3600)
                         );
                         history(app, &gw, Some(invoker), &what).await;
                     }
