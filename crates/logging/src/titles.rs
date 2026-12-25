@@ -78,7 +78,6 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("channel", "Stage End", "Stage ended"),
     ("server", "Guild Update", "Updated"),
     ("server", "Log Channel Deleted", "Log channel deleted"),
-    ("server", "Backup Created", "Backup created"),
     ("server", "Backup Loaded", "Backup loaded"),
     ("server", "Backup Not Loaded", "Backup not loaded"),
     ("server", "Layout Loaded", "Layout loaded"),

@@ -245,8 +245,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             crate::lockdown::dashboard_update(app, gid, by, text).await?;
         }
         "backup_create" => {
-            let id = backup::save(app, gid, job.payload["by"].as_u64()).await?;
-            send_log(app, gid.get(), LogKind::Server, created_log(&id)).await?;
+            backup::save(app, gid, job.payload["by"].as_u64()).await?;
         }
         // A layout file is loaded as a backup load (the dashboard stores the file first).
         "backup_load" if job.payload["layout"].as_bool() == Some(true) => {
@@ -594,12 +593,6 @@ fn may_lock(level: &Level, perm: &str, kinds: &[LockKind], mods_locked: bool) ->
         }
         Level::None => false,
     }
-}
-
-pub(crate) fn created_log(id: impl std::fmt::Display) -> Log {
-    Log::new("Backup Created", DONE)
-        .line("Id", &format!("`{id}`"))
-        .var("backup", &id.to_string())
 }
 
 /// "Backup Loaded", or "Backup Not Loaded" with `load`'s refusal.

@@ -4,7 +4,6 @@ use crate::{d3_texts_tests::check, lockdown, scheduler, slowmode};
 
 #[test]
 fn every_d5_log_default_reads_as_the_code_builds_it() {
-    check("server", scheduler::created_log("a1b2c3"), true);
     let err = anyhow::anyhow!("Missing Permissions");
     check("mod_command", lockdown::state_log(false), true);
     check("mod_command", lockdown::state_log(true), true);

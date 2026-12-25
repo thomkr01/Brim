@@ -704,7 +704,6 @@ pub const FACTS: &[&str] = &[
     "log.server.startup_check_failed",
     "log.server.scheduled_action_failed",
     "log.server.scheduled_action_dropped",
-    "log.server.backup_created",
     "log.server.backup_loaded",
     "log.server.backup_not_loaded",
     "log.server.layout_loaded",
@@ -2578,18 +2577,6 @@ fn d5_entries(out: &mut Vec<Def>) {
         &["job", "by", "reason"],
         &["job", "by", "reason"],
         "the action, who asked for it and why it was dropped",
-    );
-    plain(
-        out,
-        "server.backup_created",
-        "Backup Created",
-        srv,
-        "Backup Created",
-        DONE,
-        vec![l("Id", "`{backup}`")],
-        &["backup"],
-        &["backup"],
-        "the backup ID",
     );
     for (slug, title, color, mark) in [
         ("backup_loaded", "Backup Loaded", DONE, YES),
@@ -6547,7 +6534,6 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
         &[
             "Guild Update",
             "Log Channel Deleted",
-            "Backup Created",
             "Scheduled Action Failed",
             "Scheduled Action Dropped",
             "Lock Incomplete",
@@ -6668,13 +6654,7 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
             "Temporary Channel Member Removed",
         ],
     ),
-    (
-        "giveaway",
-        &[
-            "Giveaway Ended",
-            "Giveaway Message Problem",
-        ],
-    ),
+    ("giveaway", &["Giveaway Ended", "Giveaway Message Problem"]),
     ("poll", &["Poll Created", "Poll Ended"]),
     ("user", &["User Avatar Changed", "User Name Changed"]),
     ("ticket", &["New Ticket", "Ticket Closed", "Ticket Updated"]),
