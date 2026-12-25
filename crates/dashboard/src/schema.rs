@@ -2130,7 +2130,7 @@ fn build() -> Vec<Value> {
                 ),
                 ti(
                     dv(fg("Automatic lock", "joins", "bool"), false),
-                    "Kick new members",
+                    "Ban new members",
                 ),
                 ti(
                     dv(fg("Automatic lock", "pause_invites", "bool"), true),

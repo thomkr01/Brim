@@ -2152,7 +2152,7 @@ pub(crate) fn lock_name(k: &LockKind) -> String {
         } => [
             (*channels, "server channels"),
             (*roles, "server roles"),
-            (*joins, "kick new members"),
+            (*joins, "ban new members"),
         ]
         .iter()
         .filter(|(on, _)| *on)
