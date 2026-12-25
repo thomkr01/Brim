@@ -128,7 +128,7 @@ impl Pending {
     }
 
     /// The prompt, from the server's edited version `stored` or the default.
-    fn question(&self, stored: Option<&Value>) -> Embed {
+    fn question(&self, stored: Option<&Value>) -> (String, Vec<Embed>) {
         let target = match &self.action {
             Action::Mod { targets, .. } => {
                 let who: Vec<String> = targets.iter().map(|t| format!("<@{t}> [`{t}`]")).collect();
@@ -143,7 +143,7 @@ impl Pending {
         };
         let seconds = CONFIRM_TTL.as_secs().to_string();
         let vars = [("text", target.as_str()), ("seconds", seconds.as_str())];
-        reply::bot_embed(QUESTION, stored, &vars)
+        reply::parts(&brim_logging::botmsg::render(QUESTION, stored, &vars))
     }
 
     /// One outcome per target. A punishment typed as a reply keeps the replied message as the
@@ -320,7 +320,7 @@ pub fn sample_question(target: u64) -> (Embed, Component) {
         reply: None,
     };
     let job = Pending::new(Id::new(1), Id::new(1), action);
-    (job.question(None), job.row(1))
+    (job.question(None).1.remove(0), job.row(1))
 }
 
 impl Pending {
@@ -345,7 +345,11 @@ impl Pending {
 
 /// Stores `job` for its buttons and returns the question with the Yes / No row.
 /// `nonce` is the command message or interaction id.
-pub async fn stash_confirm(app: &App, nonce: u64, job: Pending) -> Result<(Embed, Component)> {
+pub async fn stash_confirm(
+    app: &App,
+    nonce: u64,
+    job: Pending,
+) -> Result<((String, Vec<Embed>), Component)> {
     let row = job.row(nonce);
     // Expired rows are dropped on the way in, so the table stays small without a sweeper.
     sqlx::query(
@@ -365,9 +369,13 @@ pub async fn stash_confirm(app: &App, nonce: u64, job: Pending) -> Result<(Embed
 
 pub async fn ask_confirm(app: &App, msg: &MessageCreate, job: Pending) -> Result<()> {
     let nonce = msg.id.get();
-    let (embed, row) = stash_confirm(app, nonce, job).await?;
-    let (embeds, rows) = ([embed], [row]);
-    let mut post = app.http.create_message(msg.channel_id).embeds(&embeds);
+    let ((text, embeds), row) = stash_confirm(app, nonce, job).await?;
+    let rows = [row];
+    let mut post = app
+        .http
+        .create_message(msg.channel_id)
+        .content(&text)
+        .embeds(&embeds);
     // The question is not deleted on the command's own timer: its result is written into it.
     if let Some(to) = crate::cmdcfg::reply_to(msg.channel_id) {
         post = post.reply(to).fail_if_not_exists(false);
@@ -744,7 +752,7 @@ mod tests {
     #[test]
     fn ten_second_question() {
         assert_eq!(CONFIRM_TTL, Duration::from_secs(10));
-        let q = job(ModKind::Warn, true, false).question(None);
+        let q = job(ModKind::Warn, true, false).question(None).1.remove(0);
         assert_eq!(q.title.as_deref(), Some("Do you want to proceed?"));
         assert_eq!(q.color, Some(BLUE));
         // Byte-equal to the prompt the code built before it became an entry.

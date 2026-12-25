@@ -525,16 +525,6 @@ pub(crate) fn answer_from(key: &str, stored: Option<&Value>, vars: &[(&str, Stri
     bot_embed(key, stored, &all)
 }
 
-/// [`bot_embed`] with the server's copy read from the database.
-pub async fn bot_embed_for(
-    app: &App,
-    gid: Id<GuildMarker>,
-    key: &str,
-    vars: &[(&str, &str)],
-) -> Embed {
-    bot_embed(key, stored_msg(app, gid, key).await.as_ref(), vars)
-}
-
 /// The whole message `key` with the server's copy read from the database: its text and embeds.
 pub async fn whole(
     app: &App,
@@ -549,11 +539,11 @@ pub async fn whole(
     ))
 }
 
-/// The embeds of a `{text}` frame message, for senders that build the request themselves: the
+/// The text and embeds of a `{text}` frame message, for senders that build the request themselves: the
 /// bot-wide copy when one is saved (an outside-server entry), else the default.
-pub async fn frame_embeds(app: &App, key: &str, text: &str) -> Vec<Embed> {
+pub async fn frame(app: &App, key: &str, text: &str) -> (String, Vec<Embed>) {
     let stored = stored_row(app, 0, key).await;
-    parts(&botmsg::render(key, stored.as_ref(), &[("text", text)])).1
+    parts(&botmsg::render(key, stored.as_ref(), &[("text", text)]))
 }
 
 tokio::task_local! {
@@ -721,6 +711,7 @@ pub async fn say_wide(app: &App, key: &str, vars: &[(&str, &str)]) -> Said {
 
 /// [`say_line`] for a bot-wide entry.
 pub async fn say_wide_line(app: &App, key: &str, vars: &[(&str, &str)]) -> String {
+    text_only(key);
     let text = say_wide(app, key, vars).await.text;
     if text.is_empty() {
         return parts(&botmsg::render(key, None, vars)).0;
@@ -766,9 +757,34 @@ pub async fn say_wrong(app: &App, gid: Id<GuildMarker>, text: &str) -> Said {
     }
 }
 
+/// Entries that go inside a bigger reply in one place and are a reply of their own in another, so the
+/// editor offers the whole message.
+const LINE_OR_WHOLE: &[&str] = &[
+    "form.reply",
+    "reply.case.no_case",
+    "reply.confirm.cancelled",
+    "reply.confirm.not_yours",
+    "reply.confirm.working",
+    "reply.error.no_permit_command",
+    "reply.error.usage",
+    "reply.settings.may_not_change",
+    "reply.settings.needs_2fa",
+    "reply.settings.panel_expired",
+];
+
+/// Stops a debug build when only the text of `key` is sent and the editor offers more.
+pub(crate) fn text_only(key: &str) {
+    debug_assert!(is_line(key), "{key}: add it to botmsg::TEXT_ONLY");
+}
+
+fn is_line(key: &str) -> bool {
+    botmsg::sent_part(key) == Some("text") || LINE_OR_WHOLE.contains(&key)
+}
+
 /// [`say`] for a sentence that goes inside a bigger reply (a result line): only its text. An
 /// edited version with no text gives the default sentence, so the line is never lost.
 pub async fn say_line(app: &App, gid: Id<GuildMarker>, key: &str, vars: &[(&str, &str)]) -> String {
+    text_only(key);
     let said = say(app, gid, key, vars).await;
     if said.text.is_empty() {
         return parts(&botmsg::render(key, None, vars)).0;
@@ -1268,6 +1284,87 @@ pub(crate) fn on_message(
 
 #[cfg(test)]
 mod tests {
+    /// The dashboard's preview shows the whole edited message, or its first embed for the entries of
+    /// `botmsg::one_embed`. So a sender may take one embed only for those: any other sends the text
+    /// above the embeds and every embed.
+    #[test]
+    fn a_message_is_sent_as_the_preview_shows_it() {
+        for d in botmsg::defs().iter().filter(|d| !d.locked) {
+            let mut m = d.template.clone();
+            m["content"] = format!("above {}", m["content"].as_str().unwrap_or("")).into();
+            let mut embeds = m["embeds"].as_array().cloned().unwrap_or_default();
+            embeds.push(json!({"title": "last"}));
+            m["embeds"] = embeds.into();
+            if botmsg::missing_text(&d.key, &m).is_some() {
+                continue;
+            }
+            if botmsg::sent_part(&d.key) == Some("text") {
+                assert_eq!(d.template["embeds"], json!([]), "{}", d.key);
+            }
+            let mut shown = botmsg::render(&d.key, Some(&m), &[]);
+            botmsg::as_sent(&d.key, &mut shown);
+            let (text, embeds) = match botmsg::one_embed(&d.key) {
+                true => (String::new(), vec![bot_embed(&d.key, Some(&m), &[])]),
+                false => {
+                    let s = said_from(&d.key, Some(m), &[]);
+                    match botmsg::sent_part(&d.key) {
+                        Some("text") => (s.text, vec![]),
+                        Some(_) => (String::new(), s.embeds),
+                        None => (s.text, s.embeds),
+                    }
+                }
+            };
+            assert_eq!(shown["content"], text, "{}", d.key);
+            assert_eq!(
+                shown["embeds"].as_array().unwrap().len(),
+                embeds.len(),
+                "{}",
+                d.key
+            );
+        }
+        let own =
+            json!({"content": "above {guild.name}", "embeds": [{"title": "a"}, {"title": "b"}]});
+        let help = crate::verify::help(&Default::default(), Some(own.clone()));
+        let help = help.data.unwrap();
+        assert!(help.content.is_some_and(|t| t.starts_with("above")));
+        assert_eq!(help.embeds.unwrap().len(), 2);
+        // Taking one embed of a message drops the rest: only the lock command's results do it, and
+        // `lockdown::own` checks that the preview knows.
+        let one = concat!(".embeds.into_iter()", ".next()");
+        let text = concat!("let (_, ", "embeds) = rendered(");
+        let mut dirs = vec![std::path::PathBuf::from("src")];
+        let mut files = vec![];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                match e.path() {
+                    p if p.is_dir() => dirs.push(p),
+                    p if p.extension().is_some_and(|x| x == "rs") => files.push(p),
+                    _ => {}
+                }
+            }
+        }
+        for path in files {
+            let src = std::fs::read_to_string(&path).unwrap();
+            let file = path.display().to_string();
+            let src = src.split_whitespace().collect::<Vec<_>>().join(" ");
+            for call in [
+                "say_line(app, gid, \"",
+                " line(app, gid, \"",
+                "(line(app, gid, \"",
+            ] {
+                for key in src.split(call).skip(1).filter_map(|t| t.split('"').next()) {
+                    assert!(is_line(key), "{file}: {key} is sent as text only");
+                }
+            }
+            let n = if file.ends_with("lockdown.rs") { 2 } else { 0 };
+            assert_eq!(src.matches(one).count(), n, "{file}: send every embed");
+            assert!(
+                !src.contains(text),
+                "{file}: send the text above the embeds"
+            );
+        }
+    }
+
     #[test]
     fn command_replies_find_their_frame_and_wrap_plain_text() {
         assert_eq!(command_key("B", true).as_deref(), Some("cmd.ban"));

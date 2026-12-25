@@ -88,10 +88,7 @@ async fn exec(app: &App, gid: Id<GuildMarker>, op: &Op, snap: &mut Snapshot) -> 
             }
             save_snapshot(app, gid, snap).await?;
             crate::http_err::best_effort(
-                app.http
-                    .create_message(ch)
-                    .embeds(&[locked_embed(app, gid, &[]).await])
-                    .await,
+                post_notice(app, ch, &locked_notice(app, gid, &[]).await).await,
                 "post the lock notice",
             );
         }
@@ -2045,14 +2042,14 @@ pub async fn update(
         .rev()
         .map(|(m, at)| format!("{ARROW} <t:{at}:R> {m}"))
         .collect();
-    let notice = crate::reply::bot_embed_for(
+    let notice = crate::reply::whole(
         app,
         gid,
         "reply.lock.updates_notice",
         &[("text", &list.join("\n"))],
     )
     .await;
-    let r = app.http.create_message(channel).embeds(&[notice]).await;
+    let r = post_notice(app, channel, &notice).await;
     crate::http_err::best_effort(r, "post lock update");
     Ok(said("reply.lock.update_posted").await)
 }
@@ -2064,7 +2061,7 @@ async fn refresh_notice(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) 
             .bind(gid.get() as i64)
             .fetch_all(&app.pool)
             .await?;
-    let e = locked_embed(app, gid, &rows).await;
+    let said = locked_notice(app, gid, &rows).await;
     // The channel only holds the notice: nobody else may write there.
     let notice = app
         .http
@@ -2078,14 +2075,15 @@ async fn refresh_notice(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) 
         Some(m) => {
             app.http
                 .update_message(ch, m.id)
-                .embeds(Some(std::slice::from_ref(&e)))
+                .content(Some(&said.0))
+                .embeds(Some(&said.1))
+                .allowed_mentions(Some(
+                    &twilight_model::channel::message::AllowedMentions::default(),
+                ))
                 .await?;
         }
         None => {
-            app.http
-                .create_message(ch)
-                .embeds(std::slice::from_ref(&e))
-                .await?;
+            post_notice(app, ch, &said).await?;
         }
     }
     Ok(())
@@ -2108,14 +2106,34 @@ pub async fn dashboard_update(app: &App, gid: Id<GuildMarker>, by: u64, text: &s
 
 /// The red notice in `#server-locked`, with every update (author id, text) numbered, newest last.
 /// Only the last six fit, so the numbers keep counting past the dropped ones.
-pub async fn locked_embed(app: &App, gid: Id<GuildMarker>, updates: &[(i64, String)]) -> Embed {
-    crate::reply::bot_embed_for(
+async fn locked_notice(
+    app: &App,
+    gid: Id<GuildMarker>,
+    updates: &[(i64, String)],
+) -> (String, Vec<Embed>) {
+    crate::reply::whole(
         app,
         gid,
         "reply.lock.locked_notice",
         &[("text", &updates_text(updates))],
     )
     .await
+}
+
+/// Posts a lock notice. Staff write the updates in it, so nothing in it pings.
+async fn post_notice(
+    app: &App,
+    ch: Id<ChannelMarker>,
+    (text, embeds): &(String, Vec<Embed>),
+) -> Result<twilight_http::Response<twilight_model::channel::Message>, twilight_http::Error> {
+    app.http
+        .create_message(ch)
+        .content(text)
+        .embeds(embeds)
+        .allowed_mentions(Some(
+            &twilight_model::channel::message::AllowedMentions::default(),
+        ))
+        .await
 }
 
 /// The `{text}` of the lock notice: the last six updates, numbered, each after a blank line.
@@ -2179,6 +2197,7 @@ pub(crate) type Entry = (&'static str, Vec<(&'static str, String)>);
 /// The server's edited version of answer entry `key` in place of the built `embed`, when it has one.
 async fn own(app: &App, gid: Id<GuildMarker>, (key, vars): &Entry, embed: Embed) -> Embed {
     let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    debug_assert!(brim_logging::botmsg::one_embed(key), "{key}");
     let said = crate::reply::say(app, gid, key, &vars).await;
     match said.edited {
         true => said.embeds.into_iter().next().unwrap_or(embed),

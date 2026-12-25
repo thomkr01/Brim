@@ -1287,7 +1287,7 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
                 app,
                 msg,
                 "",
-                Some(help_embed(c, &pfx, &msg.author.name)),
+                vec![help_embed(c, &pfx, &msg.author.name)],
                 vec![],
             )
             .await?;
@@ -1296,7 +1296,7 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
             let command = format!("{pfx}{}", c.0);
             let vars = [("command", command.as_str()), ("prefix", pfx.as_str())];
             let said = crate::reply::say(app, gid, "reply.help.no_access", &vars).await;
-            send(app, msg, &said.text, said.embeds.into_iter().next(), vec![]).await?;
+            send(app, msg, &said.text, said.embeds, vec![]).await?;
         }
         return Ok(true);
     }
@@ -1504,7 +1504,7 @@ pub async fn slash(
     }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let (text, embed, rows) = answer(app, gid, invoker, &level, here, true, name, &words).await?;
-    Ok((text, embed.into_iter().collect(), rows.into_iter().next()))
+    Ok((text, embed, rows.into_iter().next()))
 }
 
 /// The reply of command `name`; `words` are the typed words, the command first. `here` is the
@@ -1519,26 +1519,26 @@ pub(crate) async fn answer(
     slash: bool,
     name: &str,
     words: &[&str],
-) -> Result<(String, Option<Embed>, Vec<Component>)> {
+) -> Result<(String, Vec<Embed>, Vec<Component>)> {
     let pfx = app.cfg(gid.get()).await?.misc.prefix.clone();
     let arg = words.get(1).copied();
-    let text = |t: &str| Ok((t.to_string(), None, vec![]));
-    let embed = |e| Ok((String::new(), Some(e), vec![]));
+    let text = |t: &str| Ok((t.to_string(), vec![], vec![]));
+    let embed = |e| Ok((String::new(), vec![e], vec![]));
     let say = async |key: &str| {
         let said = crate::reply::say(app, gid, key, &[]).await;
-        Ok((said.text, said.embeds.into_iter().next(), vec![]))
+        Ok((said.text, said.embeds, vec![]))
     };
     match name {
         "about" => {
             let (e, pages) = about_page(app, gid, 0).await;
             let row = settings::page_row(invoker.get(), "about", 0, pages);
-            Ok((String::new(), Some(e), vec![row]))
+            Ok((String::new(), vec![e], vec![row]))
         }
         "commands" => {
             let (e, pages) = commands_page(level, &pfx, 0);
             Ok((
                 String::new(),
-                Some(e),
+                vec![e],
                 vec![settings::page_row(invoker.get(), "cmds", 0, pages)],
             ))
         }
@@ -1549,14 +1549,14 @@ pub(crate) async fn answer(
             });
             let vars = [("prefix", pfx.clone()), ("commands_page", page)];
             let e = crate::reply::answer(app, gid, "reply.help.panel", &vars).await;
-            Ok((String::new(), Some(e), links(app)))
+            Ok((String::new(), vec![e], links(app)))
         }
         "dashboard" => match dashboard() {
             Some(d) => {
                 let e = crate::reply::answer(app, gid, "reply.help.dashboard", &[]).await;
                 Ok((
                     String::new(),
-                    Some(e),
+                    vec![e],
                     link_row(vec![welcome::link("Dashboard", d)]),
                 ))
             }
@@ -1564,7 +1564,7 @@ pub(crate) async fn answer(
         },
         "invite" => {
             let e = crate::reply::answer(app, gid, "reply.help.invite", &[]).await;
-            Ok((String::new(), Some(e), links(app)))
+            Ok((String::new(), vec![e], links(app)))
         }
         "ping" => {
             let t = Instant::now();

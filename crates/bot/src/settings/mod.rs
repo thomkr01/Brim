@@ -963,10 +963,10 @@ pub(crate) async fn send(
     app: &App,
     msg: &MessageCreate,
     text: &str,
-    embed: Option<Embed>,
+    embeds: Vec<Embed>,
     rows: Vec<Component>,
 ) -> Result<()> {
-    send_framed(app, msg, text, embed.into_iter().collect(), rows, true).await
+    send_framed(app, msg, text, embeds, rows, true).await
 }
 
 /// A short reply entry (see [`crate::reply::say`]): an edited version as it is, the default
@@ -1051,14 +1051,14 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
     // The same bar as the dashboard: a permit without dashboard view or edit sees no settings.
     if !(level.has("dashboard_view") || level.has("dashboard_edit")) {
         let no = crate::reply::say_line(app, gid, "reply.settings.no_access", &[]).await;
-        send(app, msg, &no, None, vec![]).await?;
+        send(app, msg, &no, vec![], vec![]).await?;
         return Ok(true);
     }
     let op = match parse_op(args) {
         Ok(op) => op,
         Err(e) => {
             let usage = crate::reply::say_line(app, gid, "reply.error.usage", &[("text", e)]).await;
-            send(app, msg, &usage, None, vec![]).await?;
+            send(app, msg, &usage, vec![], vec![]).await?;
             return Ok(true);
         }
     };
@@ -1074,7 +1074,7 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
                     pages,
                 )
             });
-            send(app, msg, "", Some(embed), row.into_iter().collect()).await?;
+            send(app, msg, "", vec![embed], row.into_iter().collect()).await?;
             return Ok(true);
         }
         Op::Set(c, _) | Op::Toggle(c, _) | Op::Add(c, _) | Op::Remove(c, _) => c.clone(),
@@ -1105,7 +1105,7 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
     let section = row.path.split('.').next().unwrap_or_default();
     if !row.path.is_empty() && !may_edit(&level, section) {
         let no = crate::reply::say_line(app, gid, "reply.settings.may_not_change", &[]).await;
-        send(app, msg, &no, None, vec![]).await?;
+        send(app, msg, &no, vec![], vec![]).await?;
         return Ok(true);
     }
     let key = changed_key(m, row);

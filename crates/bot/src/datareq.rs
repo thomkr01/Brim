@@ -143,8 +143,8 @@ pub async fn run_job(app: &App, p: &Value) -> Result<()> {
             .model()
             .await?
             .id;
-        let embeds = crate::reply::frame_embeds(app, "dm.data_request", &text).await;
-        let msg = app.http.create_message(ch).embeds(&embeds);
+        let (above, embeds) = crate::reply::frame(app, "dm.data_request", &text).await;
+        let msg = app.http.create_message(ch).content(&above).embeds(&embeds);
         match &file {
             Some(f) => msg.attachments(std::slice::from_ref(f)).await?,
             None => msg.await?,

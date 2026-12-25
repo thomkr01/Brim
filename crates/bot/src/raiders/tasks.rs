@@ -68,12 +68,12 @@ pub async fn fan_out(app: &App, job: &jobs::Job) -> Result<()> {
                 Some("totp_reset") => Some("Dashboard 2FA reset"),
                 _ => None,
             };
-            let embeds = match title {
+            let (above, embeds) = match title {
                 Some(t) => {
                     let e = json!({"type": "rich", "title": t, "color": BLUE, "description": text});
-                    vec![serde_json::from_value(e)?]
+                    (String::new(), vec![serde_json::from_value(e)?])
                 }
-                None => crate::reply::frame_embeds(app, "dm.raider_notify", text).await,
+                None => crate::reply::frame(app, "dm.raider_notify", text).await,
             };
             let rows: Vec<_> = job.payload["secure_url"]
                 .as_str()
@@ -82,6 +82,7 @@ pub async fn fan_out(app: &App, job: &jobs::Job) -> Result<()> {
                 .collect();
             app.http
                 .create_message(ch)
+                .content(&above)
                 .embeds(&embeds)
                 .components(&rows)
                 .await?;

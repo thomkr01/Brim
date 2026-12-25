@@ -61,9 +61,9 @@ pub async fn run(app: &App, i: &Interaction, kind: &str) -> Run {
         return Ok(Err("reply.menu.info_off"));
     }
     let days = msgaction::info_days(&cfg.misc.info_period);
-    let from_command = |(text, e, rows): (String, Option<Embed>, Vec<Component>)| Out {
+    let from_command = |(text, e, rows): (String, Vec<Embed>, Vec<Component>)| Out {
         content: text,
-        embeds: e.into_iter().collect(),
+        embeds: e,
         rows,
         ..Default::default()
     };

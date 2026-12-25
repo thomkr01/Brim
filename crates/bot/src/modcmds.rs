@@ -825,7 +825,7 @@ pub async fn run_prefix(app: &App, msg: &MessageCreate, p: Parsed) -> Result<()>
         return commands::say(app, msg, &notice).await;
     }
     if let Some((e, row)) = cases_pager(app, gid, msg.author.id.get(), paged, &text).await? {
-        return settings::send(app, msg, "", Some(e), vec![row]).await;
+        return settings::send(app, msg, "", vec![e], vec![row]).await;
     }
     commands::say_embeds(app, msg, &text, &embeds).await
 }

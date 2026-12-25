@@ -75,6 +75,7 @@ Built: Add button (`AddButton` in `common.rs`, also inside `Empty`; `tools/ui-si
 
 - People write their own text. An entry requires a placeholder only when the message is wrong or unsafe without it (`must_say` in `crates/logging/src/botmsg.rs`): the security texts, the frames around text written at that moment (a log, a staff reply) and a few more. For all others one muted line above the editor names what the edited version leaves out, and the save goes through.
 - The variable search of an entry also lists who the message is for and the server name (`{member}`, `{user}`, `{guild.name}`), when Brim knows them.
+- The preview shows what Brim sends (`botmsg::as_sent`). Most messages are sent whole: the text above the embeds and every embed. A log, a command frame, an info answer and a settings panel are one embed: the preview leaves the rest out and a muted line says so.
 - An entry with a required placeholder (`{text}`, "Bot text") shows one notice at the top of its editor: yellow while the placeholder is in the first embed, red with an "Insert Bot text" button when it is not. The notice says what Brim puts there. The save is refused while it is missing.
 - A short reply (one sentence, like "You are already verified.") is an entry of its own, named "Reply: ..." and listed in the group of its area. Its default is message text with no embed; it has no required placeholder.
 - A list row whose edited version has no required placeholder carries a red "Needs Bot text" chip next to "Edited".

@@ -506,12 +506,54 @@ pub(crate) struct Server {
     pub(crate) own: Vec<(String, Value)>,
 }
 
+/// A ticket message, whole: the text above the embeds, the first embed (Brim adds the time, the
+/// staff member and the links of files to it) and the others. Without an embed it is all text.
+pub(crate) struct Mail {
+    text: String,
+    first: Option<EmbedBuilder>,
+    rest: Vec<Embed>,
+}
+
+impl Mail {
+    /// Adds to the first embed, when there is one.
+    fn with(mut self, f: impl FnOnce(EmbedBuilder) -> EmbedBuilder) -> Self {
+        self.first = self.first.map(f);
+        self
+    }
+
+    /// The links of files that were not copied, in an embed of their own when there is none: a file is
+    /// never lost.
+    fn files<'a>(mut self, linked: impl IntoIterator<Item = &'a Uploaded>) -> Self {
+        let mut linked = linked.into_iter().peekable();
+        if linked.peek().is_some() {
+            let b = self.first.unwrap_or_else(|| emb("", "", BLUE));
+            self.first = Some(attachment_fields(b, linked));
+        }
+        self
+    }
+
+    pub(crate) fn build(self) -> (String, Vec<Embed>) {
+        let first = self.first.map(EmbedBuilder::build);
+        let mut all: Vec<Embed> = first.into_iter().chain(self.rest).collect();
+        // What Brim added can push them past Discord's limit. The first embed holds the reply: the
+        // last ones go, so the message is never refused.
+        while all.len() > 1 && all.iter().map(brim_logging::overlay::chars).sum::<usize>() > 6000 {
+            all.pop();
+        }
+        (self.text, all)
+    }
+}
+
 impl Server {
     /// The built-in message `key` (the server's copy, else the default), with the server footer
     /// unless the copy has its own.
-    fn tpl(&self, key: &str, to: &User, vars: &[(&str, &str)]) -> EmbedBuilder {
+    fn tpl(&self, key: &str, to: &User, vars: &[(&str, &str)]) -> Mail {
         let stored = self.own(key, to);
-        self.dress(crate::reply::bot_embed(key, stored.as_ref(), vars))
+        let m = brim_logging::botmsg::render(key, stored.as_ref(), vars);
+        let (text, mut embeds) = crate::reply::parts(&m);
+        let rest = embeds.split_off(embeds.len().min(1));
+        let first = embeds.pop().map(|e| self.dress(e));
+        Mail { text, first, rest }
     }
 
     /// The server's edited version of `key`, with the member `to` and the server filled in.

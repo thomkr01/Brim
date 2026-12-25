@@ -958,7 +958,7 @@ async fn post_of(app: &App, gid: Id<GuildMarker>, r: &Review) -> Result<Post> {
         ("response_status", status.as_str()),
         ("answers", answers.as_str()),
     ];
-    let (_, embeds) = rendered(app, gid, "form.review", &vars).await;
+    let (above, embeds) = rendered(app, gid, "form.review", &vars).await;
     let ticket = match r.ticket_number {
         Some(n) => {
             let ch: Option<Option<i64>> = sqlx::query_scalar(
@@ -986,6 +986,11 @@ async fn post_of(app: &App, gid: Id<GuildMarker>, r: &Review) -> Result<Post> {
         .iter()
         .map(|r| format!("<@&{r}> "))
         .collect::<String>();
+    // Only the roles ping (`Post::roles`), never a name in the text.
+    let content = match above.is_empty() {
+        true => content.trim().to_string(),
+        false => clip(&format!("{}\n{above}", content.trim()), 2000),
+    };
     Ok(Post {
         content: content.trim().to_string(),
         embeds,
@@ -1103,6 +1108,7 @@ async fn edit_post(app: &App, gid: Id<GuildMarker>, r: &Review) -> Result<()> {
         .content(Some(&post.content))
         .embeds(Some(&post.embeds))
         .components(Some(&post.components))
+        .allowed_mentions(Some(&AllowedMentions::default()))
         .await;
     match edit {
         Ok(_) => Ok(()),

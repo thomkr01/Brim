@@ -202,21 +202,15 @@ pub(crate) async fn rendered(
     parts(&m)
 }
 
-/// A text entry as one line of text (its text, or its first embed's description).
+/// A text entry as one line of text.
 pub(crate) async fn line(
     app: &App,
     gid: Id<GuildMarker>,
     key: &str,
     vars: &[(&str, &str)],
 ) -> String {
-    let (text, embeds) = rendered(app, gid, key, vars).await;
-    if text.is_empty() {
-        return embeds
-            .first()
-            .and_then(|e| e.description.clone())
-            .unwrap_or_default();
-    }
-    text
+    reply::text_only(key);
+    rendered(app, gid, key, vars).await.0
 }
 
 /// `🎫` or `<:name:id>` as a button emoji; anything else none.
@@ -2841,7 +2835,7 @@ pub(crate) fn definition() -> twilight_model::application::command::Command {
     .build()
 }
 
-type Reply = (String, Option<Embed>, Vec<Component>);
+type Reply = (String, Vec<Embed>, Vec<Component>);
 
 /// The reply of `giveaway <args>`. The caller checked the Manage Giveaways permit perm.
 pub(crate) async fn command(
@@ -2852,12 +2846,12 @@ pub(crate) async fn command(
     here: Option<Id<ChannelMarker>>,
     args: &[&str],
 ) -> Result<Reply> {
-    let text = |t: String| Ok((t, None, vec![]));
+    let text = |t: String| Ok((t, vec![], vec![]));
     let sub = match parse(args) {
         Ok(s) => s,
         Err(e) => {
             let said = reply::say_wrong(app, gid, &e).await;
-            return Ok((said.text, said.embeds.into_iter().next(), vec![]));
+            return Ok((said.text, said.embeds, vec![]));
         }
     };
     let say = async |key: &str, vars: &[(&str, &str)]| reply::say_line(app, gid, key, vars).await;
@@ -2920,7 +2914,7 @@ pub(crate) async fn command(
                 Ok(gw) => gw,
                 Err(why) => {
                     let said = reply::say_wrong(app, gid, &why).await;
-                    return Ok((said.text, said.embeds.into_iter().next(), vec![]));
+                    return Ok((said.text, said.embeds, vec![]));
                 }
             };
             // A failed post is tried again by the re-post job; the row and its end job stay.
@@ -2972,7 +2966,7 @@ pub(crate) async fn command(
             if op == "reroll" && !old_draw(&gw) {
                 return redraw_reply(app, &gw, &[], invoker, None)
                     .await
-                    .map(|t| (t, None, vec![]));
+                    .map(|t| (t, vec![], vec![]));
             }
             let action = match op {
                 "end" => "End",
@@ -2988,7 +2982,7 @@ pub(crate) async fn command(
                 ],
             )
             .await;
-            Ok((q, None, vec![confirm_row(op, (gw.id, gw.draws), invoker)]))
+            Ok((q, vec![], vec![confirm_row(op, (gw.id, gw.draws), invoker)]))
         }
         Sub::Redraw { id, users, reason } => {
             let Some(gw) = find(id).await? else {
@@ -3007,7 +3001,7 @@ pub(crate) async fn command(
                 .await;
                 return Ok((
                     q,
-                    None,
+                    vec![],
                     vec![confirm_row("reroll", (gw.id, gw.draws), invoker)],
                 ));
             }
@@ -3035,7 +3029,7 @@ pub(crate) async fn command(
             match store::set_claim_time(&app.pool, g, id, hours).await? {
                 Err(e) => {
                     let said = reply::say_wrong(app, gid, &e).await;
-                    Ok((said.text, said.embeds.into_iter().next(), vec![]))
+                    Ok((said.text, said.embeds, vec![]))
                 }
                 Ok(false) => text(match find(id).await? {
                     Some(_) => say("reply.giveaway.not_running", &[("id", &n)]).await,
@@ -3125,7 +3119,7 @@ async fn list(app: &App, gid: Id<GuildMarker>) -> Result<Reply> {
         false => lines.join("\n"),
     };
     let e = reply::answer(app, gid, "reply.giveaway.list", &[("giveaways", text)]).await;
-    Ok((String::new(), Some(e), vec![]))
+    Ok((String::new(), vec![e], vec![]))
 }
 
 /// Yes and No for a giveaway action. The button names the asker and the state it was asked in,

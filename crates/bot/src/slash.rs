@@ -619,11 +619,11 @@ async fn run(
         if data.kind == CommandType::User || !job.needs_confirm(cfg_confirm) {
             return Ok(None);
         }
-        let (question, row) = confirm::stash_confirm(app, i.id.get(), job).await?;
+        let ((text, question), row) = confirm::stash_confirm(app, i.id.get(), job).await?;
         let at = confirm::Asked::Interaction(i.token.clone());
         confirm::expire_later(app, gid, i.id.get(), at).await?;
-        (*out, *confirm) = (vec![question], Some(row));
-        Ok(Some(String::new()))
+        (*out, *confirm) = (question, Some(row));
+        Ok(Some(text))
     };
     match cmd {
         Cmd::Mod {

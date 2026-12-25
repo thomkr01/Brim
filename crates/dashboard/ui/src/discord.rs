@@ -422,28 +422,34 @@ pub fn VerifyPreview(
         .into_iter()
         .next()
         .filter(|g| g.parse::<u64>().is_ok());
-    let copy = RwSignal::new(Value::Null);
-    if let Some(g) = guild.clone() {
-        leptos::task::spawn_local(async move {
-            if let Ok(v) = crate::common::api(
-                "GET",
-                &format!("/api/guilds/{g}/bot-messages/verify.panel/shown"),
-                None,
-            )
-            .await
-            {
-                if !copy.is_disposed() {
-                    copy.set(v["message"].clone());
+    let copy = |key: &'static str| {
+        let copy = RwSignal::new(Value::Null);
+        if let Some(g) = guild.clone() {
+            leptos::task::spawn_local(async move {
+                let url = format!("/api/guilds/{g}/bot-messages/{key}/shown?steps=%7Bsteps%7D");
+                if let Ok(v) = crate::common::api("GET", &url, None).await {
+                    if !copy.is_disposed() {
+                        copy.set(v["message"].clone());
+                    }
+                }
+            });
+        }
+        copy
+    };
+    let (panel_copy, help_copy) = (copy("verify.panel"), copy("verify.help"));
+    // As the bot posts it: the text above and every embed. The steps of the Help answer stay the
+    // sample's, which are those of a real check.
+    let whole = |key: &'static str, copy: RwSignal<Value>| {
+        let mut m = sample(key);
+        let steps = m.pointer("/embeds/0/description").cloned();
+        copy.with(|c| {
+            for part in ["content", "embeds"] {
+                if !c[part].is_null() && !m.is_null() {
+                    m[part] = c[part].clone();
                 }
             }
         });
-    }
-    // As the bot posts it (`overlay::bot_embed`): the first embed only, no content.
-    let panel = move || {
-        let mut m = sample("verify_panel");
-        if let Some(e) = copy.with(|c| c["embeds"].get(0).cloned()) {
-            m["embeds"] = Value::Array(vec![e]);
-        }
+        fill_steps(&mut m, steps.as_ref().and_then(Value::as_str).unwrap_or(""));
         m
     };
     let click = move |e: leptos::ev::MouseEvent| {
@@ -469,7 +475,7 @@ pub fn VerifyPreview(
         }
         let note = |t: &'static str| view! { <p class="muted">{t}</p> };
         Some(if key == "help" {
-            show("verify_help")
+            show_msg(whole("verify_help", help_copy))
         } else {
             match mode.as_str() {
                 "Web" => show("verify_web"),
@@ -494,13 +500,23 @@ pub fn VerifyPreview(
         }
         view! {
             <div class="vprev" on:click=click>
-                {move || show_msg(panel())}
+                {move || show_msg(whole("verify_panel", panel_copy))}
                 {crate::embeds::added_notice(&serde_json::json!({"added": sample("verify_panel")["components"]}))}
                 {guild.clone().map(|g| view! { <EditMessage guild=g key="verify.panel" /> })}
                 <p class="muted">{move || if pressed.get().is_some() { "Press Verify or Help again to see the other answer." } else { "Press Verify or Help, as in Discord." }}</p>
                 {reply}
             </div>
         }.into_any()
+    }
+}
+
+/// Puts `steps` in every text of `m` that has the `{steps}` placeholder.
+fn fill_steps(m: &mut Value, steps: &str) {
+    match m {
+        Value::String(s) if s.contains("{steps}") => *s = s.replace("{steps}", steps),
+        Value::Array(a) => a.iter_mut().for_each(|v| fill_steps(v, steps)),
+        Value::Object(o) => o.values_mut().for_each(|v| fill_steps(v, steps)),
+        _ => {}
     }
 }
 

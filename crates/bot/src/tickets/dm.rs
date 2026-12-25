@@ -88,10 +88,12 @@ async fn confirmation(app: &App, m: &Message) -> Result<()> {
 }
 
 async fn ask(app: &App, m: &Message, s: &Server) -> Result<()> {
-    let (e, row) = confirm(s, &m.author, m.id);
+    let (mail, row) = confirm(s, &m.author, m.id);
+    let (text, embeds) = mail.build();
     app.http
         .create_message(m.channel_id)
-        .embeds(&[e])
+        .content(&text)
+        .embeds(&embeds)
         .components(&[row])
         .await?;
     Ok(())
@@ -257,8 +259,9 @@ async fn send_mail(app: &App, m: &Message, gid: Id<GuildMarker>, kind: Option<&s
             } else {
                 &t.pause_reason
             };
-            let e = stamp(s.tpl("ticket.paused", &m.author, &[("reason", reason)]));
-            return say(app, dm, e.build()).await;
+            let mail = s.tpl("ticket.paused", &m.author, &[("reason", reason)]);
+            let (text, embeds) = mail.with(stamp).build();
+            return send(app, dm, &text, &embeds, true).await;
         }
     }
     let category = match ensure_category(app, gid).await {
@@ -292,10 +295,12 @@ async fn send_mail(app: &App, m: &Message, gid: Id<GuildMarker>, kind: Option<&s
     };
     let (files, linked) = download(app, &m.attachments).await;
     let (sent, got) = from_member(&s, &m.author, &text);
+    let (above, sent) = sent.build();
     let dm_msg = app
         .http
         .create_message(dm)
-        .embeds(&[sent.build()])
+        .content(&above)
+        .embeds(&sent)
         .attachments(&files)
         .await?
         .model()

@@ -752,6 +752,141 @@ fn common(d: &Def) -> &'static [&'static str] {
     }
 }
 
+/// Whether Brim sends only the first embed of an edited version of `key`: the entries it adds to (a
+/// log's fields, the pages of a panel, a member's picture) or lays over an answer. All others are sent
+/// whole, with the text above the embeds and up to 10 embeds.
+pub fn one_embed(key: &str) -> bool {
+    let panel = |p: &[(&str, &str, &str, &str, &[PanelRow])]| p.iter().any(|p| p.0 == key);
+    key.starts_with("log.")
+        || key.starts_with("cmd.")
+        || ANSWERS.contains(&key)
+        || panel(PANELS)
+        || panel(SETTINGS_PANELS)
+        || (key.starts_with("reply.lock.")
+            && !matches!(
+                key,
+                "reply.lock.updates_notice"
+                    | "reply.lock.locked_notice"
+                    | "reply.lock.update_no_permit"
+                    | "reply.lock.nothing_locked"
+                    | "reply.lock.update_added"
+                    | "reply.lock.update_posted"
+            ))
+        || matches!(
+            key,
+            "reply.giveaway.list" | "reply.whitelist.prompt" | "reply.whitelist.saved"
+        )
+}
+
+/// The entries that are a sentence inside a bigger reply or a menu line (`reply::say_line`): only their
+/// text is sent. An entry that is also sent as a reply of its own is not here.
+const TEXT_ONLY: &[&str] = &[
+    "form.status_accepted",
+    "form.status_denied",
+    "form.status_withdrawn",
+    "form.ticket_opened",
+    "giveaway.claimed",
+    "giveaway.entry_again",
+    "giveaway.entry_denied",
+    "giveaway.entry_left",
+    "giveaway.entry_ok",
+    "reply.appeal.no_permit",
+    "reply.case.active_again",
+    "reply.case.closed",
+    "reply.case.no_proof",
+    "reply.case.no_warn_case",
+    "reply.case.none_found",
+    "reply.case.proof_added",
+    "reply.case.proof_too_long",
+    "reply.case.proofs_full",
+    "reply.case.reason_too_long",
+    "reply.case.reason_updated",
+    "reply.closeall.done",
+    "reply.closeall.done_anon",
+    "reply.closeall.kept_open",
+    "reply.closeall.partly",
+    "reply.closeall.partly_anon",
+    "reply.confirm.command_failed",
+    "reply.confirm.no_ticket_permit",
+    "reply.confirm.target_failed",
+    "reply.dm.option_existing",
+    "reply.dm.option_new",
+    "reply.dm.placeholder",
+    "reply.giveaway.busy",
+    "reply.giveaway.cancelled",
+    "reply.giveaway.claim_time",
+    "reply.giveaway.confirm",
+    "reply.giveaway.ending",
+    "reply.giveaway.gone",
+    "reply.giveaway.none_left",
+    "reply.giveaway.not_ended",
+    "reply.giveaway.not_found",
+    "reply.giveaway.not_running",
+    "reply.giveaway.off",
+    "reply.giveaway.paused",
+    "reply.giveaway.plan_next",
+    "reply.giveaway.plan_over",
+    "reply.giveaway.rerolled",
+    "reply.giveaway.stale",
+    "reply.giveaway.started",
+    "reply.giveaway.time",
+    "reply.menu.chain_stopped",
+    "reply.note.dm_sent",
+    "reply.note.length",
+    "reply.note.no_dm",
+    "reply.note.none_found",
+    "reply.note.not_found",
+    "reply.note.removed",
+    "reply.note.saved_no_dm",
+    "reply.note.swept",
+    "reply.note.unchanged",
+    "reply.note.updated",
+    "reply.nsfw.no_permit",
+    "reply.raider.no_permit",
+    "reply.raider.no_permit_allow",
+    "reply.raider.owner_only",
+    "reply.raider.usage",
+    "reply.report.no_cases",
+    "reply.settings.bot_check_failed",
+    "reply.settings.bot_trusted_admin",
+    "reply.settings.no_access",
+    "reply.whitelist.bot_quarantine",
+    "reply.whitelist.cancelled",
+    "reply.whitelist.no_permit",
+    "reply.whitelist.not_role",
+    "reply.whitelist.not_yours",
+    "reply.whitelist.role",
+];
+
+/// How much of an edited version of `key` Brim sends, for the editor: `"one"` ([`one_embed`]),
+/// `"text"` ([`TEXT_ONLY`]), `"embeds"` (the result of a punishment: the text above it is what the
+/// command said) or all of it.
+pub fn sent_part(key: &str) -> Option<&'static str> {
+    match key {
+        "reply.mod.result" => Some("embeds"),
+        k if one_embed(k) => Some("one"),
+        k if TEXT_ONLY.contains(&k) => Some("text"),
+        _ => None,
+    }
+}
+
+/// Cuts the message `m` to what Brim sends of `key` ([`sent_part`]), so a preview and a test DM never
+/// show a part that members do not get. The page draws its own preview by the same rule
+/// (`as_sent` in the dashboard's `embeds.rs`).
+pub fn as_sent(key: &str, m: &mut Value) {
+    let Some(embeds) = m["embeds"].as_array_mut().filter(|e| !e.is_empty()) else {
+        return;
+    };
+    let Some(part) = sent_part(key) else { return };
+    if part == "text" {
+        return embeds.clear();
+    }
+    if part == "one" {
+        embeds.truncate(1);
+    }
+    m["content"] = "".into();
+}
+
 /// Which of the common variables ([`Def::common`]) the edited version `stored` of `key` uses, so a
 /// sender looks up only those.
 pub fn common_used(key: &str, stored: &Value) -> Vec<&'static str> {
@@ -8251,6 +8386,26 @@ fn missing_code(d: &Def, msg: &Value) -> Option<String> {
     // would be dropped for the default.
     if key == "ticket.panel" && msg["embeds"].as_array().is_none_or(Vec::is_empty) {
         return Some("The ticket panel message needs an embed: Brim puts its buttons under it. Add an embed, or use Revert to default.".into());
+    }
+    // The same for an entry sent as its embeds: text alone would be dropped for the default.
+    let none = |m: &Value| m["embeds"].as_array().is_none_or(Vec::is_empty);
+    let part = sent_part(key);
+    let mut text = msg.clone();
+    let msg = if part == Some("text") {
+        as_sent(key, &mut text);
+        if text["content"].as_str().is_none_or(|t| t.trim().is_empty()) {
+            return Some(
+                "Brim sends this message as text. Write the text, or use Revert to default.".into(),
+            );
+        }
+        &text
+    } else {
+        msg
+    };
+    if part.is_some() && none(msg) && !none(&d.template) {
+        return Some(
+            "Brim sends this message as an embed. Add an embed, or use Revert to default.".into(),
+        );
     }
     let frame = is_frame(d, msg);
     if d.strict() && !frame {

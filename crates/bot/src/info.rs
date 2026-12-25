@@ -316,11 +316,11 @@ pub(crate) async fn server_info(
     app: &App,
     gid: Id<GuildMarker>,
     invoker: Id<UserMarker>,
-) -> Result<(String, Option<Embed>, Vec<Component>)> {
+) -> Result<(String, Vec<Embed>, Vec<Component>)> {
     let (e, pages) = server_page(app, gid, 0).await?;
     Ok((
         String::new(),
-        Some(e),
+        vec![e],
         vec![settings::page_row(invoker.get(), "ginfo", 0, pages)],
     ))
 }

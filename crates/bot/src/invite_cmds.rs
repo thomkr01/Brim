@@ -134,10 +134,10 @@ pub(crate) async fn run(
     here: Option<Id<ChannelMarker>>,
     slash: bool,
     args: &[&str],
-) -> Result<(String, Option<Embed>)> {
+) -> Result<(String, Vec<Embed>)> {
     let sub = match parse(args) {
         Ok(s) => s,
-        Err(e) => return Ok((e, None)),
+        Err(e) => return Ok((e, vec![])),
     };
     let cfg = app.cfg(gid.get()).await?;
     if cfg.misc.invite_tracking && matches!(sub, Sub::Status | Sub::Create { .. }) {
@@ -163,18 +163,18 @@ pub(crate) async fn run(
         );
         Ok((
             String::new(),
-            Some(crate::reply::answer(app, gid, key, &all).await),
+            vec![crate::reply::answer(app, gid, key, &all).await],
         ))
     };
-    let text = |t: &str| Ok((t.to_string(), None));
+    let text = |t: &str| Ok((t.to_string(), vec![]));
     let reply = async |(key, vars): Reply| {
         let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let said = crate::reply::say(app, gid, key, &vars).await;
-        Ok((said.text, said.embeds.into_iter().next()))
+        Ok((said.text, said.embeds))
     };
     let no_permit = async || {
         let said = crate::reply::say(app, gid, "reply.invite.no_permit", &[]).await;
-        Ok((said.text, said.embeds.into_iter().next()))
+        Ok((said.text, said.embeds))
     };
     match sub {
         Sub::Show(arg) => {
@@ -773,9 +773,9 @@ mod tests {
     use crate::test_support::{ME, T};
     use serde_json::json;
 
-    fn desc(r: &(String, Option<Embed>)) -> String {
+    fn desc(r: &(String, Vec<Embed>)) -> String {
         let e =
-            r.1.as_ref()
+            r.1.first()
                 .and_then(|e| e.description.clone())
                 .unwrap_or_default();
         format!("{}{e}", r.0)

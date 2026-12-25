@@ -19,8 +19,13 @@ pub fn parts(m: &Value) -> (String, Vec<Embed>) {
 
 /// The first embed of the built-in message `key` (the server's copy `stored`, else the default),
 /// for senders that post exactly one embed. A copy that renders no embed falls back to the default.
-// shortcut: only the first embed of a saved copy is sent; send all once such a sender takes a list.
+/// Only for the entries of [`botmsg::one_embed`], whose preview shows the same: every other message is
+/// sent whole ([`parts`]).
 pub fn bot_embed(key: &str, stored: Option<&Value>, vars: &[(&str, &str)]) -> Embed {
+    debug_assert!(
+        stored.is_none() || botmsg::one_embed(key),
+        "{key} is sent whole: use parts()"
+    );
     let first = |s| parts(&botmsg::render(key, s, vars)).1.into_iter().next();
     first(stored)
         .or_else(|| first(None))
@@ -79,19 +84,23 @@ pub fn over(
     } else {
         e.fields.extend(o.fields);
     }
+    if chars(&e) > 6000 || e.fields.len() > 25 {
+        return embed.clone();
+    }
+    e
+}
+
+/// The characters of `e` that Discord counts: all embeds of a message hold 6000 together.
+pub fn chars(e: &Embed) -> usize {
     let len = |s: Option<&str>| s.map_or(0, |s| s.chars().count());
-    let total = len(e.title.as_deref())
+    len(e.title.as_deref())
         + len(e.description.as_deref())
         + len(e.footer.as_ref().map(|f| f.text.as_str()))
         + len(e.author.as_ref().map(|a| a.name.as_str()))
         + e.fields
             .iter()
             .map(|f| len(Some(&f.name)) + len(Some(&f.value)))
-            .sum::<usize>();
-    if total > 6000 || e.fields.len() > 25 {
-        return embed.clone();
-    }
-    e
+            .sum::<usize>()
 }
 
 /// The security log `key` (one of `botmsg::SECURITY_LOGS`) as its default reads, filled with

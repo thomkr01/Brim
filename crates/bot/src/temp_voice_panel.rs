@@ -695,12 +695,12 @@ pub(crate) async fn command(
     args: &[&str],
 ) -> Result<(
     String,
-    Option<Embed>,
+    Vec<Embed>,
     Vec<twilight_model::channel::message::Component>,
 )> {
     let say = async |text: &str| {
         let (t, e) = rendered(app, gid, "voice.reply", &[("text", text)]).await;
-        Ok((t, e.into_iter().next(), vec![]))
+        Ok((t, e, vec![]))
     };
     let what = match args.first().copied() {
         Some(w @ ("invite" | "remove")) if args.len() > 1 => w,

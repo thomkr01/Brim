@@ -229,8 +229,16 @@ fn period(ms: i64) -> String {
 }
 
 /// What the Help button shows; also the dashboard preview.
-pub(crate) fn help_embed(cfg: &VerificationCfg, stored: Option<&serde_json::Value>) -> Embed {
-    crate::reply::bot_embed("verify.help", stored, &[("steps", &help_steps(cfg))])
+pub(crate) fn help(
+    cfg: &VerificationCfg,
+    stored: Option<serde_json::Value>,
+) -> InteractionResponse {
+    let steps = help_steps(cfg);
+    said_reply(crate::reply::said_from(
+        "verify.help",
+        stored,
+        &[("steps", &steps)],
+    ))
 }
 
 /// Steps shown by the Help button, adapted to the mode, the roles a pass gives and the time limit.
@@ -2158,10 +2166,8 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
         Some(InteractionData::MessageComponent(c)) if c.custom_id == HELP => {
             let cfg = app.cfg(gid.get()).await?;
             let stored = crate::reply::stored_msg(app, gid, "verify.help").await;
-            let help = help_embed(&cfg.verification, stored.as_ref());
-            client
-                .create_response(i.id, &i.token, &embed_reply(help))
-                .await?;
+            let help = help(&cfg.verification, stored);
+            client.create_response(i.id, &i.token, &help).await?;
             Ok(true)
         }
         Some(InteractionData::MessageComponent(c))

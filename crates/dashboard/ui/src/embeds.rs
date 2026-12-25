@@ -98,6 +98,40 @@ fn editable(c: &Value, mut msg: Value) -> Value {
     msg
 }
 
+/// The message `body` cut to what Brim sends of it, by the rule of the server (`c["sent"]`,
+/// `botmsg::as_sent`): the preview never shows a part that nobody gets.
+fn as_sent(c: &Value, mut body: Value) -> Value {
+    let Some(embeds) = body["embeds"].as_array_mut().filter(|e| !e.is_empty()) else {
+        return body;
+    };
+    let Some(part) = c["sent"].as_str() else {
+        return body;
+    };
+    match part {
+        "text" => {
+            embeds.clear();
+            return body;
+        }
+        "one" => embeds.truncate(1),
+        _ => {}
+    }
+    body["content"] = json!("");
+    body
+}
+
+/// The line above the editor when the message has a part that Brim does not send.
+pub fn not_sent(c: &Value) -> Option<&'static str> {
+    let part = c["sent"].as_str()?;
+    let text = c["body"]["content"].as_str().is_some_and(|t| !t.trim().is_empty());
+    let n = c["body"]["embeds"].as_array().map_or(0, Vec::len);
+    match part {
+        "one" if n > 0 && (text || n > 1) => Some("Brim sends only the first embed of this message, so the rest is not in the preview."),
+        "text" if n > 0 => Some("Brim sends only the text of this message, so the embeds are not in the preview."),
+        "embeds" if n > 0 && text => Some("Brim sends only the embeds of this message, so the text above them is not in the preview."),
+        _ => None,
+    }
+}
+
 /// `msg` with the buttons Brim adds itself (`c["added"]`, rows as Discord takes them), marked so
 /// the preview draws them as not editable.
 pub(crate) fn with_added(c: &Value, mut msg: Value) -> Value {
@@ -1833,9 +1867,29 @@ impl Editor {
             </div>
         }.into_any() }).collect_view()
         };
+        // A part that Brim does not send is not offered. An older copy that has one still shows it.
+        let sent = Memo::new(move |_| cur.with(|c| c["sent"].as_str().map(String::from)));
+        // The box stays while the message is open: removing it under the person who empties it stops
+        // the page.
+        let above = Memo::new(move |was: Option<&(Value, bool)>| {
+            cur.with(|c| {
+                let show = matches!(c["sent"].as_str(), None | Some("text"))
+                    || !get_str(c, "/body/content").trim().is_empty()
+                    || was.is_some_and(|(key, on)| *on && *key == c["key"]);
+                (c["key"].clone(), show)
+            })
+        });
         let message_live = move || {
+            let sent = sent.get();
             let (embeds, brows) = shape.get();
             let (ne, nr) = (embeds.len(), brows.len());
+            let text_only = sent.as_deref() == Some("text");
+            let one = sent.as_deref() == Some("one");
+            let hint = match (text_only || one, ne) {
+                (true, 0) => String::new(),
+                (true, _) => "Click the embed's coloured edge to change its colour · grey squares are images you can add".into(),
+                _ => format!("{ne} / 10 embeds · click an embed's coloured edge to change its colour · grey squares are images you can add"),
+            };
             // Read inside their own nodes: a read here would draw the whole message, and its text
             // boxes, again on every key.
             let sender = move || cur.with(|c| crate::discord::sender(&c["webhook"]));
@@ -1844,18 +1898,18 @@ impl Editor {
                     <img class="avatar" src=move || sender().1 alt="" />
                     <div>
                         <b>{move || sender().0}" "</b><span class="chip">"APP"</span>
-                        <Ed cur ptr="/body/content" ph="Text above the embeds (optional)" max=2000 multi=true md=true />
+                        {move || above.get().1.then(|| view! { <Ed cur ptr="/body/content" ph=if text_only { "Text of the message" } else { "Text above the embeds (optional)" } max=2000 multi=true md=true /> })}
                         {embeds.into_iter().enumerate().map(|(k, (thumb, inl))| embed_view(k, thumb, inl, true)).collect_view()}
                         {buttons_live(brows)}
                     </div>
                 </div>
                 <div class="addembed">
-                    <AddButton label="Add embed" attr:disabled={ne >= 10} on:click=move |_| cur.update(|c| match c["body"]["embeds"].as_array_mut() { Some(a) => a.push(json!({"color": EMBED_COLOUR})), None => c["body"]["embeds"] = json!([{"color": EMBED_COLOUR}]) }) />
+                    {(!text_only && (!one || ne == 0)).then(|| view! { <AddButton label="Add embed" attr:disabled={ne >= 10} on:click=move |_| cur.update(|c| match c["body"]["embeds"].as_array_mut() { Some(a) => a.push(json!({"color": EMBED_COLOUR})), None => c["body"]["embeds"] = json!([{"color": EMBED_COLOUR}]) }) /> })}
                     {(!plain).then(|| view! {
                     <AddButton label="Add button row" attr:disabled={nr >= 5} on:click=move |_| cur.update(|c| { let r = json!({"type": 1, "components": [{"type": 2, "style": 5, "label": "", "url": ""}]}); match c["body"]["components"].as_array_mut() { Some(a) => a.push(r), None => c["body"]["components"] = json!([r]) } }) />
                     <AddButton label="Add menu" attr:disabled={nr >= 5} on:click=move |_| cur.update(|c| { let r = json!({"type": 1, "components": [{"type": 3, "options": [{"label": "", "answer": ""}]}]}); match c["body"]["components"].as_array_mut() { Some(a) => a.push(r), None => c["body"]["components"] = json!([r]) } }) />
                     })}
-                    <span class="muted small">{format!("{ne} / 10 embeds · click an embed's coloured edge to change its colour · grey squares are images you can add")}</span>
+                    <span class="muted small">{hint}</span>
                 </div>
             }
         };
@@ -1919,7 +1973,7 @@ impl Editor {
                 view! {
                     <div class="pvwrap" class:phone=phone class:can=move || edit.get().is_some()
                         on:click=move |e| if !preview_edit(&e, self) { preview_menu(e, answer) }>
-                        {move || cur.with(|c| { let mut m = with_added(c, editable(c, crate::msgparts::examples(&body_to_save(c)))); m["_as"] = c["webhook"].clone(); crate::discord::bot(&m) })}
+                        {move || cur.with(|c| { let mut m = with_added(c, editable(c, crate::msgparts::examples(&as_sent(c, body_to_save(c))))); m["_as"] = c["webhook"].clone(); crate::discord::bot(&m) })}
                         {move || note.then(|| cur.with(added_notice))}
                         {move || match pop.get() { Some((Pop::Said(r, b), _, _)) => Some((r, ANSWER_BUTTON + b)), _ => answer.get() }.and_then(|(r, o)| cur.with(|c| if o >= ANSWER_BUTTON { shown_answer(c, r, o - ANSWER_BUTTON) } else {
                                 c.pointer(&format!("/body/components/{r}/components/0/options/{o}/answer")).cloned().map(|a| json!({"content": a}))
@@ -2827,6 +2881,24 @@ fn channel_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The preview follows `botmsg::as_sent`: a log is its first embed, any other message is whole.
+    #[test]
+    fn the_preview_shows_what_brim_sends() {
+        let body = json!({"content": "above", "embeds": [{"title": "a"}, {"title": "b"}]});
+        let with = |sent: Value| json!({"body": body, "sent": sent});
+        let shown = |sent: Value| as_sent(&with(sent), body.clone());
+        assert_eq!(shown(Value::Null), body);
+        assert_eq!(shown(json!("one")), json!({"content": "", "embeds": [{"title": "a"}]}));
+        assert_eq!(shown(json!("embeds"))["embeds"].as_array().unwrap().len(), 2);
+        assert_eq!(shown(json!("text")), json!({"content": "above", "embeds": []}));
+        assert!(not_sent(&with(json!("text"))).is_some());
+        assert!(not_sent(&with(Value::Null)).is_none());
+        assert!(not_sent(&with(json!("one"))).is_some() && not_sent(&with(json!("embeds"))).is_some());
+        let text = json!({"body": {"content": "only text", "embeds": []}, "sent": "one"});
+        assert_eq!(as_sent(&text, text["body"].clone()), text["body"]);
+        assert!(not_sent(&text).is_none());
+    }
 
     #[test]
     fn a_box_with_the_same_picture_and_quote_is_the_same_html() {

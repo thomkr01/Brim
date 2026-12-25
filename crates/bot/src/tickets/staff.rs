@@ -32,7 +32,7 @@ pub(super) async fn relay(
     let staff = &m.author;
     let (to_member, copy) = from_staff(&s, staff, &member.user, &text, anon);
     let (files, linked) = download(app, &m.attachments).await;
-    let to_member = attachment_fields(to_member, linked.iter().copied());
+    let (above, to_member) = to_member.files(linked.iter().copied()).build();
     let dm = app
         .http
         .create_private_channel(user)
@@ -43,7 +43,8 @@ pub(super) async fn relay(
     let sent = app
         .http
         .create_message(dm)
-        .embeds(&[to_member.build()])
+        .content(&above)
+        .embeds(&to_member)
         .attachments(&files)
         .await;
     if sent.is_err() {
@@ -343,11 +344,9 @@ pub(super) async fn close(
             best_effort(post.await, "ticket closing message");
         }
     }
-    let e = closed(&s, &member.user, reason, (!anon).then_some(staff));
-    best_effort(
-        app.http.create_message(dm).embeds(&[e]).await,
-        "ticket closed dm",
-    );
+    let (text, embeds) = closed(&s, &member.user, reason, (!anon).then_some(staff)).build();
+    let post = app.http.create_message(dm).content(&text).embeds(&embeds);
+    best_effort(post.await, "ticket closed dm");
     Ok(())
 }
 

@@ -76,7 +76,11 @@ fn left_out(row: &Value, gone: &[String]) -> String {
 /// an entry whose default is text only: `in_text`). The server refuses such a save
 /// (`botmsg::missing_text`, the same rule); this only drives the notice.
 pub(crate) fn missing(row: &Value, body: &Value) -> Vec<String> {
-    let e = &body["embeds"][0];
+    // An entry sent as text only has nothing in an embed (`botmsg::as_sent`).
+    let e = match row["sent"] == "text" {
+        true => &Value::Null,
+        false => &body["embeds"][0],
+    };
     let mut shown = String::new();
     if row["in_text"] == true {
         shown.push_str(body["content"].as_str().unwrap_or(""));
@@ -290,7 +294,7 @@ pub fn BotMessages(
             r["default"].clone()
         };
         orig.set(body.clone());
-        cur.set(json!({"body": body, "added": r["buttons"]}));
+        cur.set(json!({"body": body, "added": r["buttons"], "sent": r["sent"], "key": r["key"]}));
         ed.reset();
         ed.edit
             .set((!(r["locked"] == true || !may(&r))).then_some(true));
@@ -680,6 +684,10 @@ pub fn BotMessages(
         let locked = r["locked"] == true;
         let can_edit = !locked && may(&r);
         let (r1, r2) = (r.clone(), r.clone());
+        let part = move || {
+            let line = cur.with(crate::embeds::not_sent)?;
+            Some(view! { <p class="muted">{line}</p> })
+        };
         let rkey = format!("{}/revert", r["key"].as_str().unwrap_or(""));
         let warn = move || {
             let gone = cur.with(|c| dropped(&r1, &c["body"]));
@@ -747,6 +755,7 @@ pub fn BotMessages(
             {(!locked && !can_edit).then(|| view! { <p class="muted">{if r["security"] == true { "Trusted Admins and above can change security texts, with a 2FA code." } else { "Only the Owner, Extra Owners and Trusted Admins can change bot messages." }}</p> })}
             {bot_text}
             {warn}
+            {part}
             {crate::embeds::split(ed.edit, message_tab, preview_tab)}
             {pop_view}
             {crate::msgparts::sub_view(ed.parts)}

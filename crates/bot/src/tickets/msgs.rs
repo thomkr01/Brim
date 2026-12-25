@@ -2,9 +2,9 @@
 use super::*;
 
 /// The DM asking the member to confirm the server before their first message goes out.
-pub(crate) fn confirm(s: &Server, to: &User, msg: Id<MessageMarker>) -> (Embed, Component) {
+pub(crate) fn confirm(s: &Server, to: &User, msg: Id<MessageMarker>) -> (Mail, Component) {
     let id = s.id.to_string();
-    let e = s.tpl(
+    let mail = s.tpl(
         "ticket.confirm",
         to,
         &[("guild.name", &s.name), ("guild.id", &id)],
@@ -22,12 +22,12 @@ pub(crate) fn confirm(s: &Server, to: &User, msg: Id<MessageMarker>) -> (Embed, 
         ),
         button("Cancel", "tk:no".into(), ButtonStyle::Danger),
     ]);
-    (e.build(), row)
+    (mail, row)
 }
 
 /// The member's message: (copy in their DMs, what staff get in the ticket).
-pub(crate) fn from_member(s: &Server, u: &User, text: &str) -> (EmbedBuilder, EmbedBuilder) {
-    let sent = stamp(s.tpl("ticket.sent", u, &[("text", text)]));
+pub(crate) fn from_member(s: &Server, u: &User, text: &str) -> (Mail, EmbedBuilder) {
+    let sent = s.tpl("ticket.sent", u, &[("text", text)]).with(stamp);
     let title = format!("{TICKET_REPLY} Message Received");
     (sent, user_footer(stamp(emb(&title, text, GREEN)), u))
 }
@@ -39,10 +39,10 @@ pub(crate) fn from_staff(
     member: &User,
     text: &str,
     anon: bool,
-) -> (EmbedBuilder, EmbedBuilder) {
-    let mut to_member = stamp(s.tpl("ticket.reply", member, &[("text", text)]));
+) -> (Mail, EmbedBuilder) {
+    let mut to_member = s.tpl("ticket.reply", member, &[("text", text)]).with(stamp);
     if !anon {
-        to_member = author(to_member, &staff.name, avatar(staff));
+        to_member = to_member.with(|e| author(e, &staff.name, avatar(staff)));
     }
     let shown = if anon {
         format!("{} (Anonymous)", staff.name)
@@ -144,16 +144,13 @@ pub(super) fn panel_greeting(
 }
 
 /// The DM telling the member their ticket was closed.
-pub(crate) fn closed(s: &Server, member: &User, reason: &str, staff: Option<&User>) -> Embed {
-    let mut e = stamp(s.tpl(
-        "ticket.closed",
-        member,
-        &[("guild.name", &s.name), ("reason", reason)],
-    ));
-    if let Some(staff) = staff {
-        e = author(e, &staff.name, avatar(staff));
+pub(crate) fn closed(s: &Server, member: &User, reason: &str, staff: Option<&User>) -> Mail {
+    let vars = [("guild.name", s.name.as_str()), ("reason", reason)];
+    let mail = s.tpl("ticket.closed", member, &vars).with(stamp);
+    match staff {
+        Some(staff) => mail.with(|e| author(e, &staff.name, avatar(staff))),
+        None => mail,
     }
-    e.build()
 }
 
 /// Discord's limit of all text in the embeds of one message.
@@ -275,29 +272,45 @@ mod tests {
             icon: None,
             own: vec![],
         };
-        let (c, _) = confirm(&s, &u, Id::new(1));
+        let one = |m: Mail| m.build().1.remove(0);
+        let c = one(confirm(&s, &u, Id::new(1)).0);
         assert!(c
             .footer
             .unwrap()
             .text
             .contains(&format!("{DM_PREFIX}confirmation")));
-        let e = closed(&s, &u, "done", None);
+        let e = one(closed(&s, &u, "done", None));
         assert!(e.description.as_deref().unwrap().contains("`S`"));
         assert_eq!(e.footer.unwrap().text, "S | 7");
         let (sent, _) = from_member(&s, &u, "");
-        assert!(sent.build().description.is_none());
+        assert!(one(sent).description.is_none());
         s.own = vec![(
             "ticket.closed".into(),
             json!({"embeds": [{"title": "Bye", "description": "{reason}", "footer": {"text": "mine"}}]}),
         )];
-        let e = closed(&s, &u, "done", None);
+        let e = one(closed(&s, &u, "done", None));
         assert_eq!(
             (e.title.as_deref(), e.description.as_deref()),
             (Some("Bye"), Some("done"))
         );
         assert_eq!(e.footer.unwrap().text, "mine");
         s.own[0].1["embeds"][0]["footer"]["text"] = "".into();
-        assert_eq!(closed(&s, &u, "done", None).footer.unwrap().text, "S | 7");
+        assert_eq!(
+            one(closed(&s, &u, "done", None)).footer.unwrap().text,
+            "S | 7"
+        );
+        // The whole message is sent: the text above, and every embed.
+        s.own[0].1 = json!({"content": "Hi {member}", "embeds": [{"description": "{reason}"}, {"title": "Rate us"}]});
+        let (text, e) = closed(&s, &u, "done", None).build();
+        assert_eq!((text.as_str(), e.len()), ("Hi <@1>", 2));
+        assert_eq!(e[1].title.as_deref(), Some("Rate us"));
+        // Long embeds and what Brim adds: the last embed goes, never the first.
+        let long = "x".repeat(2998);
+        s.own[0].1 = json!({"embeds": [{"description": long}, {"description": long}]});
+        assert_eq!(closed(&s, &u, "done", Some(&u)).build().1.len(), 1);
+        s.own[0].1 = json!({"content": "Closed: {reason}", "embeds": []});
+        let (text, e) = closed(&s, &u, "done", None).build();
+        assert_eq!((text.as_str(), e.len()), ("Closed: done", 0));
     }
 
     /// A greeting can be all the server's own words: it is sent as written, with who it is for, and

@@ -376,8 +376,12 @@ pub fn button(label: &str, id: &str, style: ButtonStyle) -> Component {
 
 /// The verify panel, posted by the `verifysetup` command and by the dashboard wizard: the entry
 /// `verify.panel` (the server's copy `stored`, else the default) and the buttons Brim adds.
-pub fn verify_panel(server: &str, stored: Option<&serde_json::Value>) -> (Embed, Component) {
-    let embed = crate::overlay::bot_embed("verify.panel", stored, &[("guild.name", server)]);
+pub fn verify_panel(
+    server: &str,
+    stored: Option<&serde_json::Value>,
+) -> ((String, Vec<Embed>), Component) {
+    let vars = [("guild.name", server)];
+    let message = crate::overlay::parts(&crate::botmsg::render("verify.panel", stored, &vars));
     let row = Component::ActionRow(ActionRow {
         id: None,
         components: vec![
@@ -385,7 +389,7 @@ pub fn verify_panel(server: &str, stored: Option<&serde_json::Value>) -> (Embed,
             button("Help", VERIFY_HELP, ButtonStyle::Primary),
         ],
     });
-    (embed, row)
+    (message, row)
 }
 
 #[cfg(test)]
@@ -394,13 +398,17 @@ mod tests {
 
     #[test]
     fn verify_panel_takes_the_servers_copy() {
-        let copy = serde_json::json!({"embeds": [{"title": "Hi", "description": "Welcome to {guild.name}"}]});
-        let (e, row) = verify_panel("Mine", Some(&copy));
-        assert_eq!(e.description.as_deref(), Some("Welcome to Mine"));
+        let copy = serde_json::json!({"content": "Read this", "embeds": [{"title": "Hi", "description": "Welcome to {guild.name}"}, {"title": "Two"}]});
+        let ((text, e), row) = verify_panel("Mine", Some(&copy));
+        assert_eq!((text.as_str(), e.len()), ("Read this", 2));
+        assert_eq!(e[0].description.as_deref(), Some("Welcome to Mine"));
         assert!(matches!(row, Component::ActionRow(r) if r.components.len() == 2));
         // The server name is recommended, not required: a copy without it is sent as it is.
         let plain = serde_json::json!({"embeds": [{"description": "Welcome"}]});
-        let d = verify_panel("Mine", Some(&plain)).0.description.unwrap();
+        let d = verify_panel("Mine", Some(&plain)).0 .1[0]
+            .description
+            .clone()
+            .unwrap();
         assert_eq!(d, "Welcome");
     }
 

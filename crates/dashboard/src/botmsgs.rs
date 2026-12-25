@@ -134,6 +134,7 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
                 "area": area.0, "sub": area.1,
                 "security": d.security, "plain_facts": d.strict(), "details": d.details() && d.vars.contains(&"text"),
                 "vars": vars, "important": important, "instead": (!instead.is_empty()).then_some(instead), "default": botmsg::to_public(&d.key, &d.template),
+                "sent": botmsg::sent_part(&d.key),
                 "buttons": added.get(d.key.as_str()),
                 "required": names(d, &d.required), "what": d.what, "in_text": botmsg::in_text(d),
                 "message": mine.map(|r| &r.1),
@@ -277,6 +278,7 @@ async fn shown(
     }
     let vars: Vec<(&str, &str)> = ex.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let mut m = botmsg::render(&key, stored.as_ref(), &vars);
+    botmsg::as_sent(&key, &mut m);
     fill_emoji(&mut m);
     let tickets: brim_core::sections::TicketsCfg =
         serde_json::from_value(cfg["tickets"].clone()).unwrap_or_default();
@@ -902,6 +904,7 @@ async fn test(
     let ex = examples(d, &server);
     let vars: Vec<(&str, &str)> = ex.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let mut m = botmsg::render(&key, stored.as_ref(), &vars);
+    botmsg::as_sent(&key, &mut m);
     fill_all(&mut m);
     let content = format!(
         "-# Test of “{}” from the dashboard, with example values.\n{}",

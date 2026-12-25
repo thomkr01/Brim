@@ -489,12 +489,17 @@ async fn posted(app: &App, gid: Id<GuildMarker>, look: bool) -> Result<Found> {
 /// the time limits that run begin again.
 pub(super) async fn post(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) -> Result<()> {
     let stored = crate::reply::stored_msg(app, gid, "verify.panel").await;
-    let (embed, buttons) = verify_panel(&super::guild_name(app, gid).await, stored.as_ref());
+    let ((text, embeds), buttons) =
+        verify_panel(&super::guild_name(app, gid).await, stored.as_ref());
     let sent = app
         .http
         .create_message(ch)
-        .embeds(&[embed])
+        .content(&text)
+        .embeds(&embeds)
         .components(&[buttons])
+        .allowed_mentions(Some(
+            &twilight_model::channel::message::AllowedMentions::default(),
+        ))
         .await?;
     note(app, gid, ch, sent.model().await?.id).await?;
     // Deleted again and again: the limits begin again when a later look finds it ([`super::no_way_in`]).

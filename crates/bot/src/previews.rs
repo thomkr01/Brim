@@ -70,12 +70,12 @@ fn tickets() -> Vec<(&'static str, Value)> {
     vec![
         (
             "ticket_confirm",
-            json!({"embeds": [confirm], "components": [row]}),
+            json!({"embeds": confirm.build().1, "components": [row]}),
         ),
-        ("ticket_sent", embed(sent.build())),
+        ("ticket_sent", json!({"embeds": sent.build().1})),
         ("ticket_received", embed(got.build())),
-        ("ticket_reply", embed(dm.build())),
-        ("ticket_reply_anon", embed(dm_anon.build())),
+        ("ticket_reply", json!({"embeds": dm.build().1})),
+        ("ticket_reply_anon", json!({"embeds": dm_anon.build().1})),
         ("ticket_reply_copy", embed(copy.build())),
         ("ticket_reply_copy_anon", embed(copy_anon.build())),
         ("ticket_intro", intro(false)),
@@ -84,11 +84,11 @@ fn tickets() -> Vec<(&'static str, Value)> {
         ("ticket_closing", notice(true)),
         (
             "ticket_closed",
-            embed(tickets::closed(&s, &member, reason, Some(&staff))),
+            json!({"embeds": tickets::closed(&s, &member, reason, Some(&staff)).build().1}),
         ),
         (
             "ticket_closed_anon",
-            embed(tickets::closed(&s, &member, reason, None)),
+            json!({"embeds": tickets::closed(&s, &member, reason, None).build().1}),
         ),
     ]
 }
@@ -217,7 +217,7 @@ fn messages() -> Value {
         is_bot: true,
         adder: Some(YOU),
     };
-    let (panel, buttons) = verify_panel(SERVER, None);
+    let ((_, panel), buttons) = verify_panel(SERVER, None);
     let answer = verify::row(verify::button("Answer", &format!("{}1", verify::ENTER)));
     let captcha = format!(
         "data:image/png;base64,{}",
@@ -269,7 +269,7 @@ fn messages() -> Value {
             "embeds": [joingate::raid_report_log(raiders.len() as i64, Some(code), None).time().build()],
             "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": joingate::RAID_REPORT, "url": crate::invites::raid_url(code)}]}],
         },
-        "verify_panel": {"embeds": [panel], "components": [buttons]},
+        "verify_panel": {"embeds": panel, "components": [buttons]},
         "verify_button": interaction(verify::embed_reply(verify::passed_embed(SERVER))),
         "verify_web": interaction(verify::web_link(Id::new(1))),
         "verify_captcha": challenge(verify::PROMPT, true),
@@ -284,7 +284,7 @@ fn messages() -> Value {
             old: Some("Asked staff for the raid list".into()),
             ..Default::default()
         })),
-        "verify_help": interaction(verify::embed_reply(verify::help_embed(&help_cfg, None))),
+        "verify_help": interaction(verify::help(&help_cfg, None)),
         "verify_deleted": log(verify::deleted::deleted_log("deleted_by_trusted", &[("channel.name", "verify-here"), ("by", "<@1003>"), ("made", "Brim made a new one: <#2001>.")])),
         "joingate_kick": log(joingate::gate_log(ROGUE, Action::Kick, "join gate", gate_bot, None)),
     });

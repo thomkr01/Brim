@@ -288,15 +288,15 @@ pub(crate) async fn greet_job(app: &App, gid: Id<GuildMarker>, to: &Value) -> Re
     // The name stands in code style: a backtick in it would end that and let a link through.
     let name = to["name"].as_str().unwrap_or_default().replace('`', "'");
     let vars = [("guild.name", name.as_str()), ("setup", wizard.as_str())];
-    let embeds = [crate::reply::bot_embed_for(app, gid, "welcome.added", &vars).await];
+    let (text, embeds) = crate::reply::whole(app, gid, "welcome.added", &vars).await;
     let rows = [Component::ActionRow(ActionRow {
         id: None,
         components: links,
     })];
     // A try whose answer was lost may have sent it: for a few minutes Discord answers the same
     // nonce with the message that is there, and makes no second one.
-    let body = json!({"embeds": embeds, "components": rows,
-        "enforce_nonce": true, "nonce": gid.to_string()});
+    let body = json!({"content": text, "embeds": embeds, "components": rows,
+        "allowed_mentions": {"parse": []}, "enforce_nonce": true, "nonce": gid.to_string()});
     let post = |channel: Id<ChannelMarker>| {
         let path = format!("channels/{channel}/messages");
         let req = RequestBuilder::raw(Method::Post, path).json(&body).build();
