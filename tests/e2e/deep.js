@@ -779,6 +779,17 @@ const findOverflow = () => {
     const r = el.getBoundingClientRect();
     if (r.width > 4 && r.height > 4 && checkVis(el.parentElement)) bad.push(`hidden ${name(el)} takes room in ${name(el.parentElement)}`);
   }
+  // A floating bar or message stands centred over the content beside the menu, not over the window.
+  const mainBox = document.querySelector('main')?.getBoundingClientRect();
+  for (const f of document.querySelectorAll('.bar, .toast')) {
+    if (!vis(f) || !mainBox) continue;
+    const r = f.getBoundingClientRect();
+    if (Math.abs((r.left + r.right) / 2 - (mainBox.left + mainBox.right) / 2) > 2) bad.push(`${name(f)} not centred over the content: "${f.textContent.trim().slice(0, 30)}"`);
+  }
+  // The end of every channel row is one slot: the Undo of a deleted row stands where the ⋮ of the others stands.
+  const ends = [...document.querySelectorAll('main .cs .tr')].filter(vis).map((t) => t.querySelector(':scope > .rowmenu > summary, :scope.del > .acts > button')).filter(Boolean).map((e) => e.getBoundingClientRect());
+  const mid = (e) => (e.left + e.right) / 2;
+  if (ends.some((e) => Math.abs(mid(e) - mid(ends[0])) > 1)) bad.push('the ends of the channel rows do not stand in one column');
   // A channel row's badges stand next to its menu, and go under the name only when the line is full.
   for (const tr of document.querySelectorAll('main .cs .tr')) {
     const menu = tr.querySelector(':scope > .rowmenu'), minis = [...tr.querySelectorAll('.nmline > .mini')].filter(vis);
@@ -833,6 +844,25 @@ async function overflow(browser) {
         fail('overflow', `${vw}px ${h}: ${bad.slice(0, 8).join(' | ')}${bad.length > 8 ? ` (+${bad.length - 8})` : ''}`);
         await page.screenshot({ path: `${out}/overflow_${vw}_${h.replace(/\W+/g, '_')}.png`, fullPage: true });
       }
+    }
+    // Once more with a pending change: a channel marked deleted, with the push bar shown.
+    const cs = `#/${G}/channel_setup`;
+    if (PAGES.includes('channel_setup')) {
+      await page.goto(`${base}/${cs}`);
+      await settle(page);
+      const row = page.locator('main .cs .tr:not(.cat):has(.rowmenu)').first();
+      await row.locator('summary').click().catch(() => {});
+      await page.locator('main .cs .rowmenu[open] button', { hasText: 'Delete' }).click().catch(() => {});
+      await settle(page);
+      const bad = await page.evaluate(findOverflow);
+      if (!(await page.locator('main .cs .tr.del').count())) bad.push('no row could be marked deleted');
+      if (bad.length) {
+        fail('overflow', `${vw}px ${cs} with a pending change: ${bad.slice(0, 8).join(' | ')}${bad.length > 8 ? ` (+${bad.length - 8})` : ''}`);
+        await page.screenshot({ path: `${out}/overflow_${vw}_pending.png`, fullPage: true });
+      }
+      // Undo, so the next width starts from the same server.
+      await page.locator('main .cs .tr.del button[aria-label="undo delete"]').click().catch(() => {});
+      await settle(page);
     }
     await ctx.close();
   }
