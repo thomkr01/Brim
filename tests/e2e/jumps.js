@@ -35,7 +35,7 @@
   // The boxes that ease their height in each frame: [time, boxes].
   let growing = [];
   const BOX = /^(height|margin-(top|bottom)|padding-(top|bottom)|grid-template-rows)$/;
-  // Moved by an easing box: inside it (a part held at its bottom) or below it in the same box around both, moving only
+  // Moved by an easing box: inside it (a part held at its bottom), a box around it, or below it in a box around both, moving only
   // up or down, no more
   // than the box's height changed in that frame, and the box itself eased in that frame: it changed less than half of
   // its whole way (a box that snaps to its end in one frame excuses nothing).
@@ -45,8 +45,10 @@
       // The box's change in that frame; in its first frame (no height before it) the change in the frame after it.
       const before = growing[i - 1][1].find(([e]) => e === g), next = growing[i + 1] && growing[i + 1][1].find(([e]) => e === g);
       const dh = before ? Math.abs(h - before[1]) : next ? Math.abs(next[1] - h) : 0;
-      const under = box && box.contains(x.nd) && top <= x.nd.getBoundingClientRect().top;
-      return g !== x.nd && (g.contains(x.nd) || under) && Math.abs(x.dy) <= dh + 2 && dh <= way(g) / 2;
+      // Below it in any box around it (a title and its rows are one box inside the menu), or a box around it that grows with it.
+      let under = false;
+      for (let p = box; p && p !== document.body && !under; p = p.parentElement) under = p.contains(x.nd) && top <= x.nd.getBoundingClientRect().top;
+      return g !== x.nd && (g.contains(x.nd) || x.nd.contains(g) || under) && Math.abs(x.dy) <= dh + 2 && dh <= way(g) / 2;
     }));
   // The part of `el` that shows: its box cut by every box around it that clips what overflows.
   const shown = (el) => {
