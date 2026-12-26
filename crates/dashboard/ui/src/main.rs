@@ -1617,12 +1617,16 @@ fn NavSection(name: &'static str, here: bool, children: ChildrenFn) -> impl Into
         open.set(now);
         keep_nav_shut(name, !now);
     };
+    // The title and its rows are one box: the space between them is the rows' own padding, which the ease takes away.
+    // A gap of the menu between them stayed until the rows left, so the menu jumped 4 px at the end of a close.
     view! {
-        <button class="nav-label" aria-expanded=move || open.get().to_string() on:click=flip>
-            <span>{name}</span>
-            <FoldArrow open />
-        </button>
-        <Grow when=open><div class="nav-sec">{children()}</div></Grow>
+        <div class="nav-group">
+            <button class="nav-label" aria-expanded=move || open.get().to_string() on:click=flip>
+                <span>{name}</span>
+                <FoldArrow open />
+            </button>
+            <Grow when=open><div class="nav-sec">{children()}</div></Grow>
+        </div>
     }
 }
 

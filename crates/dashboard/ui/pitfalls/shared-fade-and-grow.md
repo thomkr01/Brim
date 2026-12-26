@@ -3,7 +3,7 @@
 When: You show, hide, fold or replace a part with a motion.
 Do: Use `common::Fade`, `Grow`, `ease_box` or `ease_folds`. A motion ends exactly at the resting layout. Of two contents in one place, only one can be read. Slide with `transform`, never with `left` or `top`.
 Why: A hand-made motion knows only one start and one end size.
-Check: the jump detector in `tests/e2e/dashboard.js` fails on a layout shift.
+Check: the jump detector in `tests/e2e/dashboard.js` fails on a layout shift; its part "Folds and loads" fails on a step after an ease ended.
 Seen: web app.
 
 ## Cases
@@ -47,6 +47,12 @@ The switch was a cross-fade (old scene fades out while moving down 48 px, new on
 
 The new scene sat a little right while it moved, with no real fade, and jumped when it stopped (paused at 299.9 ms of 300 ms: about 20,000 pixels differed from the finished page, text about 1 px off). Cause: a scene is placed with `translate` and `scale` set to fractions (fit values `--dx`, `--k`). While animating it was its own layer at a fractional position; when the motion ended the browser dropped the layer and the text snapped to a pixel. `getBoundingClientRect` showed no difference, so a position check passed. The fade was `ease-out` (new scene at 74% in the first 40% of the time), so the cross-fade looked like a pop. *Avoid:* a motion ends exactly at the resting layout. An animated piece keeps its layer when it rests (`will-change:transform,opacity` on `.feat-shot > .scene` and `.fx`), so the first resting frame is the last animated frame. (The even cross-fade is replaced by a fast fade out, then an ease-out rise; see "A front page scene switch showed a double image".) Check a motion by recording (pause at 0, 25, 50, 75 and 99.9% and compare; the page at 99.9% must equal the rested page), never from still screenshots or rectangle numbers alone.
 Owner rule: the big front page buttons show nothing on hover or when pressed except the 97 % press-down; the `::before` layer is gone. Do not add a hover or pressed highlight to them again. The rule of "Hover and focus lines come from the element's own geometry" still holds for any other outline.
+
+### The side menu jumped 4 px at the end of a close
+
+A side menu title and its rows stood side by side in the menu, a flex column with a gap. The closed rows went out of the page only at the end of the ease, and the gap before them went with them. With the menu scrolled to its end, the whole menu moved 4 px at once, about 130 ms after the ease had stopped. The sweep saw it once in four runs, because it looked only for a step of more than half the way.
+*Avoid:* a title and the part it opens are one box. The space between them is the part's own padding, which the ease takes away. A gap of the parent never stands next to a part that `Grow` takes out.
+*Check:* the part "Folds and loads" of `tests/e2e/dashboard.js` fails on a move that comes after the ease stood still for 100 ms.
 
 ### The side menu jumped when a section closed while the menu was scrolled to its end
 

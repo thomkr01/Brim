@@ -1249,17 +1249,20 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       if (way < 8) failed.push(`folds: ${what} did not move what is under it (${way.toFixed(1)} px)`);
       const step = steps(fs).find((x) => Math.abs(x.d) > way / 2 && x.ms < 100);
       if (step) failed.push(`folds: ${what}: ${edge} stepped ${Math.round(step.d)} of ${Math.round(way)} px in one frame of ${Math.round(step.ms)} ms`);
+      // A move that comes after the ease has stood still for 100 ms is a space that went at once at its end (the side menu gap, 2026-12-26).
+      const [prev, end] = steps(fs).filter((x) => x.d).slice(-2);
+      if (prev && end.at - end.ms - prev.at > 100) failed.push(`folds: ${what}: ${edge} stepped ${Math.round(end.d)} px after the ease had ended`);
     };
     await page.goto(`${base}/#/${gid}/overview`);
     await page.waitForSelector('nav button.nav-label', { timeout: 8000 }).catch(() => {});
     await settle(page);
     const title = page.locator('nav button.nav-label', { hasText: 'Modules' });
-    const tools = "document.querySelector('nav > button.nav-label:last-of-type')?.getBoundingClientRect().top";
+    const tools = "document.querySelector('nav > .nav-group:last-of-type > button.nav-label')?.getBoundingClientRect().top";
     await watch('the side menu Modules, first click', tools, () => title.click());
     await watch('the side menu Modules, second click', tools, () => title.click());
     // A section closed with the menu scrolled to its end: the menu gets shorter, and the rows above must glide down
     // with the ease, not stand at their new place at once (the browser moved the scroll at the first size read).
-    const last = page.locator('nav > button.nav-label').last();
+    const last = page.locator('nav > .nav-group > button.nav-label').last();
     await settle(page);
     await page.evaluate(() => { const n = document.querySelector('nav'); n.scrollTop = n.scrollHeight; });
     await settle(page);
