@@ -24,7 +24,7 @@ services:
   postgres:
     # Pinned by digest: a moved tag must not run here (it holds every secret). A new digest needs
     # `docker compose pull postgres` once, since `up --pull never` pulls nothing (DEPLOY.md section 5).
-    image: postgres:16-trixie@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    image: postgres:16-trixie@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
     restart: unless-stopped
     <<: [*logging, *hardening]
     # The entrypoint makes the data folder its own and switches to the postgres user: only that.
