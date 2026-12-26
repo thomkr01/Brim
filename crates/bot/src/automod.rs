@@ -1419,7 +1419,7 @@ fn filter_of<'a>(
         "newlines" => (&f.newlines, "Newline spam"),
         "uppercase" => (&f.chars_upper, "Excessive caps"),
         "lowercase" | "characters" => (&f.chars_lower, "Character spam"),
-        "zalgo" => (&f.zalgo, "Use of zalgo text"),
+        "zalgo" => (&f.zalgo, "Broken text (zalgo)"),
         "suspicious_account" => (&f.suspicion, "Suspicious account"),
         "inactive_channel" => (&f.inactive_channel, "Spam in an inactive channel"),
         "blacklisted_words" => (&f.words.filter, "Use of blacklisted words"),

@@ -71,6 +71,7 @@ main { flex:1; min-width:0; padding:var(--space-24) var(--space-32) calc(var(--s
 main.boot { display:grid; place-items:center; min-height:calc(60 * var(--vh)); }
 .head { text-align:center; margin:0 0 var(--space-24); } .head small { display:block; font-size:var(--fs-section-title); }
 .head h1 { margin:0; font-size:var(--fs-page-title); font-weight:700; line-height:1.2; }
+.head .lead { margin:var(--space-8) 0 0; color:var(--muted); }
 h2 { font-size:var(--fs-section-title); margin:0 0 12px; font-weight:700; } h3 { margin:0; }
 button, input, textarea, select { font:inherit; color:inherit; background:var(--b3); border:1px solid var(--line); border-radius:var(--radius-field); padding:var(--space-8) var(--space-12); transition:transform 180ms var(--spring), background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), opacity var(--dur) var(--ease); }
 /* A field's edge is text-secondary, so it stands out 3:1 from the card (design system). */
@@ -278,6 +279,7 @@ button.x .i, button.link .i, h3 > button.ghost .i { width:1.15em; height:1.15em;
 .tip.left .bubble, .copyvar.left .bubble { bottom:auto; top:50%; left:auto; right:calc(100% + 8px); max-width:min(420px, calc(60 * var(--vw))); transform:translate(4px, -50%); } .tip.left:hover .bubble, .tip.left:focus .bubble, .copyvar.left:hover .bubble, .copyvar.left:focus-visible .bubble { transform:translate(0, -50%); }
 /* A hidden card still takes layout room: near the right edge on a phone it made the page scroll sideways. clip (not hidden) keeps vertical overflow and sticky parts working; place() keeps a shown card inside main anyway. */
 main { overflow-x:clip; }
+.optlines { list-style:none; margin:0; padding:0; color:var(--muted); font-size:var(--fs-caption); } .optlines li + li { margin-top:var(--space-4); } .note.chk.offline { margin:0 0 var(--space-16); padding:var(--space-12); }
 .offnote { display:flex; align-items:center; margin:12px 0 0; color:var(--muted); font-size:var(--fs-caption); }
 .offnote .tip { margin:0 8px 0 0; }
 /* Wizard cards: arrows on the sides, settings left, Discord-like preview right. */

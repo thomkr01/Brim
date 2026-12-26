@@ -1,7 +1,7 @@
 //! Raider List pages: a server's Matches tab, the bot owner's review page (#/raiders) and a listed
 //! user's own appeal page (#/raider-appeal). All text from users is shown as plain text.
 use crate::common::*;
-use crate::records::{export_csv, fetch, pager};
+use crate::records::{export_csv, fetch, named, pager};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
@@ -27,6 +27,7 @@ pub fn RaiderMatches(guild: String) -> impl IntoView {
     let (rows, set_rows) = signal(Vec::<Value>::new());
     let (msg, loaded, page) = (Msg::default(), RwSignal::new(false), RwSignal::new(0i64));
     let list = StoredValue::new(format!("/api/guilds/{guild}/raider_matches?page="));
+    let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let load = move || {
         if page.is_disposed() {
             return;
@@ -39,16 +40,19 @@ pub fn RaiderMatches(guild: String) -> impl IntoView {
         )
     };
     load();
+    let rows = named(StoredValue::new(guild), rows, names, |rows: &Vec<Value>| rows.iter().map(|r| s(&r["user_id"])).collect());
     view! {
         <Toast msg />
         <p class="muted">"Servers see only the category and the bot owner's short note, never the evidence or which servers it came from."</p>
         <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"The Raider List has not matched anyone here yet."</p></Show>
         {move || rows.get().into_iter().map(|r| {
-            let case = r["case_no"].as_i64().map(|n| format!("case #{n}"));
+            // An account that is no longer listed has no category or note: an empty part would leave a gap.
+            let part = |k: &str| Some(s(&r[k])).filter(|t| !t.is_empty());
+            let case = r["case_no"].as_i64().map(|n| format!("Case #{n}"));
             let gone = (r["listed"] != true).then(|| view! { <span class="chip orange">"no longer listed"</span> });
             view! { <div class="card">
-                <div class="row"><code>{crate::common::shown_id(&s(&r["user_id"]))}</code><b>{s(&r["category"])}</b><span>{s(&r["action"])}</span>{gone}{case.map(|c| view! { <span class="muted">{c}</span> })}<span class="muted">{when(&r["at"])}</span></div>
-                <p>{s(&r["public_note"])}</p>
+                <div class="row">{crate::records::who(names, s(&r["user_id"]))}{part("category").map(|c| sentence(&c)).map(|c| view! { <b>{c}</b> })}{part("action").map(|a| sentence(&a)).map(|a| view! { <span>{a}</span> })}{gone}{case.map(|c| view! { <span class="muted">{c}</span> })}<span class="muted">{when(&r["at"])}</span></div>
+                {part("public_note").map(|n| view! { <p>{n}</p> })}
             </div> }
         }).collect_view()}
         {pager(page, move || rows.get().len(), load)}

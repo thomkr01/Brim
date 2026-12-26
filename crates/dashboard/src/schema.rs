@@ -226,6 +226,18 @@ fn multi(group: &str, path: &str, opts: &[&str]) -> Value {
     v
 }
 
+/// One short line per option of a [`multi`] field, shown under its choices.
+fn option_help(mut v: Value, lines: &[(&str, &str)]) -> Value {
+    v["option_help"] = json!(lines);
+    v
+}
+
+/// A switch that shows the other way round than it is stored: the stored key says "do not", the page says "do".
+fn flip(mut v: Value) -> Value {
+    v["flip"] = json!(true);
+    v
+}
+
 /// A heat weight with its default and the "N messages before a timeout" helper.
 fn heat_field(group: &str, w: &str, page: &str, noun: &str) -> Value {
     let heat = serde_json::to_value(HeatCfg::default()).unwrap_or_default();
@@ -254,7 +266,7 @@ const FILTERS: &[(&str, &str, &str)] = &[
     ("newlines", "spam_text", "New lines"),
     ("chars_upper", "spam_text", "Characters (uppercase)"),
     ("chars_lower", "spam_text", "Characters (lowercase)"),
-    ("zalgo", "spam_text", "Zalgo"),
+    ("zalgo", "spam_text", "Broken text (zalgo)"),
     ("suspicion", "spam_text", "Suspicion"),
     ("inactive_channel", "spam_text", "Inactive channel"),
     ("invites", "invites", "Invite links"),
@@ -287,7 +299,7 @@ const HEAT_FOR: &[(&str, &str, &str)] = &[
     ("chars_upper", "per_upper", "uppercase characters"),
     ("chars_lower", "per_lower", "lowercase characters"),
     ("chars_lower", "per_char", "characters past the free ones"),
-    ("zalgo", "zalgo", "zalgo messages"),
+    ("zalgo", "zalgo", "messages with broken text"),
     ("suspicion", "suspicious_account", "messages"),
     ("inactive_channel", "inactive_channel", "messages"),
     ("invites", "invite", "invites"),
@@ -368,6 +380,30 @@ const GATE_ACTIONS: &[&str] = &["Log", "Warn", "Timeout", "Kick", "Ban"];
 /// Only a name can be fixed by renaming, so only the username filter offers Rename.
 const NAME_ACTIONS: &[&str] = &["Log", "Rename", "Warn", "Timeout", "Kick", "Ban"];
 
+/// The Join Raid card for accounts made at about the same time.
+const MADE_CLOSE: &str = "Accounts made close together";
+/// Its three numbers, a card in the page's Advanced part (`form.rs`).
+const MADE_CLOSE_NUMBERS: &str = "Accounts made close together: numbers";
+
+/// One choice for the three numbers behind [`MADE_CLOSE`], which stand under Advanced. It stores nothing of its own: a
+/// choice writes the three, and three numbers that are no choice show as Custom.
+fn made_close_choice() -> Value {
+    let raid = brim_automod::join::RaidCfg::default();
+    let of = |name: &str, min: usize, span: &str| json!({"name": name, "values": {"id_flag_min": min, "id_granularity": span, "id_margin_ms": raid.id_margin_ms}});
+    let mut v = hp(
+        ti(fg(MADE_CLOSE, "id_strictness", "preset"), "How strict"),
+        "Normal flags 4 accounts made at about the same time. Strict flags 3, also when they were made on the same day. Loose flags 6 made within about an hour. The numbers behind it are under Advanced. Other numbers there show as Custom.",
+    );
+    v["presets"] = json!([
+        of("Strict", 3, "Day"),
+        of("Normal", raid.id_flag_min.unwrap_or(4), "Adaptive"),
+        of("Loose", 6, "Hour"),
+    ]);
+    // What an empty value of the three means.
+    v["base"] = json!("Normal");
+    v
+}
+
 /// Typed form fields per section; paths mirror the serde types validated in `api::validate`.
 /// Plain-language hover text for settings that are hard to read from their name: (section, path or
 /// last path part, text). Shown by the info icon next to the field title.
@@ -410,22 +446,22 @@ const TIPS: &[(&str, &str, &str)] = &[
     (
         "automod",
         "strike.cap",
-        "After this many strikes the member gets the longer CAP timeout instead of the normal one.",
+        "After this many strikes the member gets the longer timeout at the strike limit instead of the timeout per strike.",
     ),
     (
         "automod",
         "strike.reoffend_window_ms",
-        "Strikes inside this time count together. After it, the count starts over.",
+        "A strike this soon after a timeout at the strike limit gives that timeout again. After this time the count starts over.",
     ),
     (
         "automod",
         "strike.strike_expiry_ms",
-        "How long a strike is remembered before it is forgotten.",
+        "How long a strike counts before the strike limit is reached. Each new strike starts the time again. When it ends, the count starts over.",
     ),
     (
         "automod",
         "heat.webhook_multiplier",
-        "Messages from webhooks get this much more heat, because spam bots often use webhooks.",
+        "Messages from webhooks get this many times the heat, because spam bots often use webhooks. 1.5 is half as much again.",
     ),
     (
         "panic",
@@ -505,7 +541,7 @@ const TIPS: &[(&str, &str, &str)] = &[
     (
         "raider_list",
         "no_collect",
-        "Normally Brim also learns about raiders from what it catches here. Turn this on to keep this server out of that.",
+        "Brim sends the raiders it catches here to the bot owner, who checks them for the list. Off: nothing from this server is sent.",
     ),
 ];
 
@@ -774,29 +810,29 @@ fn build() -> Vec<Value> {
                 fg("Auto timeouts", "strike.strike_timeout_ms", "int"),
                 60_000,
             ),
-            "Regular strike duration",
+            "Timeout per strike",
         ),
         ti(
             dv(fg("Auto timeouts", "strike.cap_timeout_ms", "int"), 660_000),
-            "CAP strike duration",
+            "Timeout at the strike limit",
         ),
         ti(
             dv(fg("Auto timeouts", "strike.cap", "int"), 3),
-            "Strikes before the CAP strike",
+            "Strike limit",
         ),
         ti(
             dv(
                 fg("Auto timeouts", "strike.reoffend_window_ms", "int"),
                 3_600_000,
             ),
-            "Reoffend window",
+            "Repeat within",
         ),
         ti(
             dv(
                 fg("Auto timeouts", "strike.strike_expiry_ms", "int"),
                 3_600_000,
             ),
-            "Strike expiry",
+            "Strike lasts",
         ),
         ti(
             dv(fg("Auto timeouts", "strike.multiply", "bool"), false),
@@ -815,9 +851,12 @@ fn build() -> Vec<Value> {
                 fg("Heat settings", "heat.decay_per_sec", "pct"),
                 HeatCfg::default().decay_per_sec,
             ),
-            "Heat degradation (every second)",
+            "Cooling per second",
         ),
-        dv(fg("Heat settings", "heat.webhook_multiplier", "float"), 1.5),
+        ti(
+            dv(fg("Heat settings", "heat.webhook_multiplier", "float"), 1.5),
+            "Webhook heat",
+        ),
         hp(
             ti(
                 dv(
@@ -960,7 +999,13 @@ fn build() -> Vec<Value> {
                 .iter()
                 .filter(|(f, ..)| f == k)
                 .map(|(_, h, noun)| {
-                    let mut v = ti(heat_field(title, h, page, noun), "Heat added");
+                    // One card holds two weights here: each says what it counts.
+                    let name = match *h {
+                        "per_lower" => "Heat per letter",
+                        "per_char" => "Heat per extra character",
+                        _ => "Heat added",
+                    };
+                    let mut v = ti(heat_field(title, h, page, noun), name);
                     v["helper"]["instant"] = json!(instant);
                     v
                 }),
@@ -1283,13 +1328,14 @@ fn build() -> Vec<Value> {
             SPAM_FLAG_HELP,
         ),
         hp(
-            ti(dv(fg("ID flag", "id_flag", "bool"), true), "Use the ID flag"),
+            ti(dv(fg(MADE_CLOSE, "id_flag", "bool"), true), "Flag accounts made close together"),
             "Flags joiners whose accounts were made at about the same time, as raid bots often are. On a busy server a group must also be a real part of the joins: the minimum matches plus 8% of them.",
         ),
+        only_when_on(made_close_choice(), "joinraid.id_flag"),
         // Empty is the bot's own default (`RaidCfg`).
         ti(
             dv(
-                fg("ID flag", "id_flag_min", "int"),
+                fg(MADE_CLOSE_NUMBERS, "id_flag_min", "int"),
                 brim_automod::join::RaidCfg::default().id_flag_min,
             ),
             "Minimum matches",
@@ -1297,18 +1343,18 @@ fn build() -> Vec<Value> {
         ti(
             dv(
                 choice(
-                    "ID flag",
+                    MADE_CLOSE_NUMBERS,
                     "id_granularity",
                     &["Adaptive", "Hour", "Day", "Month"],
                 ),
                 "Adaptive",
             ),
-            "Granularity",
+            "Time span",
         ),
         // Same as RaidCfg::default; the field is not optional, so emptying it must not save null.
         ti(
-            dv(fg("ID flag", "id_margin_ms", "int"), 60 * 60_000),
-            "Margin",
+            dv(fg(MADE_CLOSE_NUMBERS, "id_margin_ms", "int"), 60 * 60_000),
+            "Extra margin",
         ),
         dv(
             choice(
@@ -1378,7 +1424,7 @@ fn build() -> Vec<Value> {
         ti(
             // "pct" like Auto Mod's decay: a float field steps by 1, and its range is 0.001-0.99.
             dv(fg("Trigger", "heat_decay", "pct"), 0.01),
-            "Heat degradation (every second)",
+            "Cooling per second",
         ),
         ti(
             dv(fg("Trigger", "window_secs", "int"), 600),
@@ -2289,16 +2335,24 @@ fn build() -> Vec<Value> {
                     "When a listed account joins",
                 ),
                 ti(
-                    dv(
-                        multi("General", "categories", &["nuke", "raid", "scam", "spam"]),
-                        json!(["nuke", "raid", "scam", "spam"]),
+                    option_help(
+                        dv(
+                            multi("General", "categories", &["nuke", "raid", "scam", "spam"]),
+                            json!(["nuke", "raid", "scam", "spam"]),
+                        ),
+                        &[
+                            ("nuke", "Destroyed a server, for example deleted its channels or banned its members."),
+                            ("raid", "Joined a server in a wave of accounts to attack it."),
+                            ("scam", "Posted scam links, often from a hacked account."),
+                            ("spam", "Flooded a server with messages."),
+                        ],
                     ),
                     "Act on these categories",
                 ),
                 hp(
                     ti(
                         dv(fg("General", "scan_members", "bool"), true),
-                        "Check members already in the server",
+                        "Alert about members already here",
                     ),
                     "Only alerts in the mod log, it never acts on members who are already here.",
                 ),
@@ -2306,10 +2360,10 @@ fn build() -> Vec<Value> {
                     dv(fg("General", "lift_on_removal", "bool"), true),
                     "Unban here when someone is taken off the list",
                 ),
-                ti(
+                flip(ti(
                     fg("General", "no_collect", "bool"),
-                    "Do not send what Brim catches here to the list",
-                ),
+                    "Share what Brim catches here",
+                )),
             ],
         ),
     ]
@@ -2397,7 +2451,7 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         ("automod", "anti_spam") => "Off: only the link and word filters run.",
         ("automod", "monitor_webhooks") => "Off: messages from webhooks are left alone.",
         ("automod", "strike.enabled") => "Each time a member's heat reaches the max, they get a strike, and strikes give timeouts. Off: strikes are counted, but nobody is timed out.",
-        ("automod", "strike.multiply") => "A cap timeout that follows another within the reoffend window is longer, by the multiplier, up to 28 days.",
+        ("automod", "strike.multiply") => "A timeout at the strike limit that follows another is longer, by the multiplier, up to 28 days.",
         ("automod", "auto_lockdown.enabled") => "Locks the server by itself when an attack trigger below is reached.",
         ("automod", "auto_lockdown.mentions") => "Locks the server when members send that many mentions in a short time.",
         ("automod", "filters.mentions.enabled") => "Mentions in a message count towards the mention filters.",
@@ -2770,12 +2824,48 @@ mod tests {
         assert!(std::ptr::eq(super::schema(), super::schema()));
     }
 
+    /// Normal is what a server gets that never set the three numbers, and each choice passes the save check.
+    #[test]
+    fn the_choices_for_accounts_made_close_together_are_valid() {
+        let raid = schema().iter().find(|s| s["name"] == "joinraid").unwrap();
+        let fields = raid["fields"].as_array().unwrap();
+        let of = |p: &str| fields.iter().find(|f| f["path"] == p).unwrap();
+        for p in of("id_strictness")["presets"].as_array().unwrap() {
+            limits::check("joinraid", &p["values"], &Value::Null).unwrap();
+            serde_json::from_value::<brim_automod::join::IdGranularity>(
+                p["values"]["id_granularity"].clone(),
+            )
+            .unwrap();
+            for (key, v) in p["values"].as_object().unwrap() {
+                let same = of(key)["default"] == *v;
+                assert!(same || p["name"] != "Normal", "{key}");
+            }
+        }
+    }
+
     /// Channel Setup names the section that uses a channel or role by its page title.
     #[test]
     fn a_section_is_named_by_its_page_title() {
         let title = |k| crate::channels::section_title(k);
         assert_eq!(title("logging").as_deref(), Some("Logging"));
         assert_eq!(title("no_such_section"), None);
+    }
+
+    /// "Heat added" stood twice on one card, so nobody could tell which number did what.
+    #[test]
+    fn no_card_has_two_fields_with_one_name() {
+        for s in super::schema() {
+            let mut seen = std::collections::HashSet::new();
+            for f in s["fields"].as_array().unwrap() {
+                let card = (f["page"].to_string(), f["group"].to_string());
+                assert!(
+                    f["title"].is_null() || seen.insert((card.clone(), f["title"].to_string())),
+                    "{} {card:?}: {}",
+                    s["name"],
+                    f["title"]
+                );
+            }
+        }
     }
 
     #[test]

@@ -1326,7 +1326,7 @@ fn is_facts(key: &str) -> bool {
 /// The variables of the [`FACTS`] entries: (name, editor name, example).
 const FACT_VARS: &[(&str, &str, &str)] = &[
     ("row", "Number of the setting, as its panel shows it", "[7B]"),
-    ("setting", "Name of the setting", "Regular Strike Duration"),
+    ("setting", "Name of the setting", "Timeout Per Strike"),
     ("value", "New value of the setting", "1 hour"),
     ("number", "Number of the setting, as typed", "7"),
     ("typed", "What was typed", "abc"),
@@ -3829,10 +3829,10 @@ pub const PANELS: &[(&str, &str, &str, &str, &[PanelRow])] = &[
             ("6a", "Status", "age_flag.status", ""),
             ("6b", "Minimum Age", "age_flag.min_age", ""),
             ("7", "NoPfP Flag", "no_pfp_flag", ""),
-            ("8", "ID Flag", "", ""),
+            ("8", "Accounts Made Close Together", "", ""),
             ("8a", "Status", "id_flag.status", ""),
-            ("8b", "Granularity", "id_flag.granularity", ""),
-            ("8c", "Margin", "id_flag.margin", ""),
+            ("8b", "Time Span", "id_flag.granularity", ""),
+            ("8c", "Extra Margin", "id_flag.margin", ""),
             ("8d", "Minimum Matches", "id_flag.min_matches", ""),
             ("9", "Spammer Flag", "spammer_flag", ""),
             ("10", "Voice Raid", "", ""),
@@ -3876,20 +3876,20 @@ pub const SETTINGS_PANELS: &[(&str, &str, &str, &str, &[PanelRow])] = &[
             ("1", "Status", "status", "toggle"),
             ("2", "Spam Filters", "spam_filters", ""),
             ("3", "Max Heat Percentage", "max_heat_percentage", ""),
-            ("4", "Heat Degradation", "heat_degradation", ""),
-            ("5", "Strikes CAP", "strikes_cap", ""),
+            ("4", "Cooling", "heat_degradation", ""),
+            ("5", "Strike Limit", "strikes_cap", ""),
             ("6", "Webhook Coverage", "webhook_coverage", ""),
             ("7", "Auto Timeouts", "", ""),
             ("7a", "Status", "auto_timeouts.status", ""),
             (
                 "7b",
-                "Regular Strike Duration",
+                "Timeout Per Strike",
                 "auto_timeouts.regular_strike_duration",
                 "",
             ),
             (
                 "7c",
-                "CAP Strike Duration",
+                "Timeout At The Strike Limit",
                 "auto_timeouts.cap_strike_duration",
                 "",
             ),
@@ -4154,7 +4154,7 @@ pub const SETTINGS_PANELS: &[(&str, &str, &str, &str, &[PanelRow])] = &[
             ("3", "Categories", "categories", "raw"),
             (
                 "4",
-                "Alert For Members Already Here",
+                "Alert About Members Already Here",
                 "alert_for_members_already_here",
                 "",
             ),
@@ -4164,13 +4164,17 @@ pub const SETTINGS_PANELS: &[(&str, &str, &str, &str, &[PanelRow])] = &[
                 "lift_when_removed_from_the_list",
                 "",
             ),
-            ("6", "Do Not Send Detections", "do_not_send_detections", ""),
+            ("6", "Share Detections", "share_detections", ""),
         ],
     ),
 ];
 
 /// The group of the settings panels that are not security texts.
 const SETTINGS: &str = "Settings panels";
+
+/// The Raider List panel and its variable from when the row said "Do Not Send Detections".
+pub const RAIDER_PANEL: &str = "reply.panel.raiderlist";
+pub const NOT_SHARED: &str = "do_not_send_detections";
 
 /// The whitelist command's own answers (the menu's target, the saved result), entries of facts.
 pub const WHITELIST_ANSWERS: &[&str] = &["reply.whitelist.prompt", "reply.whitelist.saved"];
@@ -4230,6 +4234,10 @@ fn security_answers(out: &mut Vec<Def>) {
                 }
                 lines.push_str(&format!("{ARROW} {{{code}}} {name}: {val}"));
             }
+        }
+        // The switch before it was turned round: a saved copy that names it still shows its own words' value.
+        if *key == RAIDER_PANEL {
+            vars.push(NOT_SHARED);
         }
         // The on or off sign states the status too: an edit must not leave a fixed one.
         if rows.iter().any(|r| r.3 == "toggle") {
@@ -7353,6 +7361,12 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
 /// The variables of one message whose name means another thing elsewhere: (entry, variable, name in
 /// the editor, example). Read before [`VAR_INFO`], which has each name once.
 const KEY_VARS: &[(&str, &str, &str, &str)] = &[
+    (
+        RAIDER_PANEL,
+        NOT_SHARED,
+        "Whether Brim keeps what it catches here to itself",
+        "Disabled",
+    ),
     (
         "giveaway.entry_ok",
         "why",

@@ -123,7 +123,7 @@ The shared 2FA prompt used `document.activeElement` to pick the control to click
 
 ## 19. A number field's +/- did not fit its range
 
-Bugs in `Field` (`form.rs`). A `float` field with range 0.001-0.99 ("Heat degradation") stepped by 1, so + went to 0.99 and - to 0.001, never back to 0.01. A field without default and empty = off (Join Raid "Minimum matches", `id_flag_min`, range 2-500; Join Gate optional age override, duration from 5 s): + from empty gave the minimum, and - was disabled there, so it could not be turned off.
+Bugs in `Field` (`form.rs`). A `float` field with range 0.001-0.99 ("Cooling per second") stepped by 1, so + went to 0.99 and - to 0.001, never back to 0.01. A field without default and empty = off (Join Raid "Minimum matches", `id_flag_min`, range 2-500; Join Gate optional age override, duration from 5 s): + from empty gave the minimum, and - was disabled there, so it could not be turned off.
 *Avoid:* a fraction with a range below 1 is a `pct` field (steps by 1 %), not a `float` (`similarity_floor` is `pct` now; `heat.max`, heat weights and `webhook_multiplier` step by 1 fine). A number field without a default keeps - enabled at the bottom of its range, and - there empties it (`at_floor` in `Field`, number and duration branch). A range that depends on another setting (heat weights up to `heat.max`) comes as `max_path` in the schema, and `Field` reads it from the section, so form and server agree.
 
 ## 20. A long string without spaces in a table cell widened the page

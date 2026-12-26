@@ -121,13 +121,13 @@ fn the_setting_changed_reply_reads_as_the_code_built_it() {
     for key in botmsg::CHANGED {
         let vars = [
             ("row", "[7B]"),
-            ("setting", "Regular Strike Duration"),
+            ("setting", "Timeout Per Strike"),
             ("value", "1 hour"),
         ];
         let got = botmsg::render(key, None, &vars);
         assert_eq!(
             got["content"],
-            old_changed("7b", "Regular Strike Duration", "1 hour"),
+            old_changed("7b", "Timeout Per Strike", "1 hour"),
             "{key}"
         );
         assert_eq!(got["embeds"], json!([]), "{key}");
@@ -519,5 +519,28 @@ fn settings_errors_name_what_went_wrong() {
     assert!(!crate::reply::said_from("reply.settings.not_saved", None, &vars).security);
     fn s(t: &str) -> String {
         t.to_string()
+    }
+}
+
+/// The switch shows the way round the dashboard shows it. A copy saved with the words "Do Not Send" still tells the
+/// truth.
+#[test]
+fn a_saved_raider_list_panel_keeps_its_meaning() {
+    let key = botmsg::RAIDER_PANEL;
+    let m = settings::module("raiderlist").unwrap();
+    let old = json!({"content": "", "embeds": [{"description": "Do not send: {set_do_not_send_detections}"}]});
+    for (no_collect, not_sent, shared) in [
+        (true, "Enabled", "Disabled"),
+        (false, "Disabled", "Enabled"),
+    ] {
+        let cfg = GuildCfg::parse(&json!({"raider_list": {"no_collect": no_collect}}));
+        let (_, vars) = settings::panel_vars(m, &cfg, 1).unwrap();
+        let said = json_of(&answer_from(key, Some(&old), &vars))["description"].to_string();
+        assert!(said.contains(&format!("Do not send: {not_sent}")), "{said}");
+        let now = json_of(&answer_from(key, None, &vars)).to_string();
+        assert!(
+            now.contains("Share Detections") && now.contains(&format!("*`{shared}`*")),
+            "{now}"
+        );
     }
 }

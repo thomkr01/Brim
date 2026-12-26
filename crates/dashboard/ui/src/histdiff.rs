@@ -213,10 +213,16 @@ pub fn lines(diff: &Value, schema: &Value, dc: &Value) -> Vec<Line> {
                 None => format!("{}, {}", section_title(schema, sec), readable(&rest)),
             };
             let kind = kind_of(schema, sec, &rest);
+            // A switch shown the other way round than it is stored reads here as on its page.
+            let flip = field(schema, sec, &rest).is_some_and(|(f, _, left)| left.is_empty() && f["flip"] == true);
+            let read = |v: Option<&Value>| match v {
+                Some(Value::Bool(b)) if flip => Some(Value::Bool(!b)),
+                v => v.cloned(),
+            };
             Line {
                 what,
-                old: show(c.get("old"), &kind, dc),
-                new: show(c.get("new"), &kind, dc),
+                old: show(read(c.get("old")).as_ref(), &kind, dc),
+                new: show(read(c.get("new")).as_ref(), &kind, dc),
             }
         })
         // Missing and null both read "not set": no line for a change nobody can see.
@@ -237,6 +243,7 @@ mod tests {
             {"path": "public_channel", "label": "public channel", "kind": "bool"},
             {"path": "ping_roles", "label": "ping roles", "kind": "roles"},
             {"path": "mode", "label": "mode", "kind": "choice"},
+            {"path": "silent", "label": "silent", "kind": "bool", "title": "Tell members", "flip": true},
             {"path": "routes", "label": "routes", "kind": "route_pick", "title": "Routes"},
         ]}])
     }
@@ -253,6 +260,7 @@ mod tests {
             {"path": "/tickets/panels", "old": [], "new": [{"id": "help", "category": "1", "ping_roles": ["5"]}]},
             {"path": "/tickets/ping_roles", "old": [], "new": ["5", "7"]},
             {"path": "/tickets/mode", "old": "Dm", "new": null},
+            {"path": "/tickets/silent", "old": false, "new": true},
             {"path": "/automod/heat/max", "old": 3, "new": 4},
             {"path": "/automod/max_channels", "old": 3, "new": 4},
         ]);
@@ -273,6 +281,7 @@ mod tests {
                 "Tickets, Panels: none -> Category: tickets; Id: help; Ping roles: @Staff",
                 "Tickets, Ping roles: none -> @Staff, deleted role",
                 "Tickets, Mode: DMs -> not set",
+                "Tickets, Tell members: on -> off",
                 "Automod, Heat max: 3 -> 4",
                 "Automod, Max channels: 3 -> 4",
             ]

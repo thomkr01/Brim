@@ -6,7 +6,7 @@ Auto Mod is a module with four parts: General, Filters, Discord and Allow lists.
 
 ## Heat
 
-Brim gives every message a heat score. Spam, mentions, links, invites, capital letters, emojis and more add heat. A member who passes the limit gets a punishment.
+Brim gives every message a heat score. Spam, mentions, links, invites, capital letters, emojis and more add heat. At 100, Brim acts: the member gets a strike, and strikes give timeouts. Heat cools down each second. You can change the limit and the cooling on the Auto Mod page.
 
 - Strikes grow with each repeat. The punishment grows with the strikes.
 - Brim finds spam that many accounts send together.

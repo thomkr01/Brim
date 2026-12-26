@@ -83,6 +83,32 @@ fn range_error((lo, hi): (f64, f64), v: f64, per: Option<f64>) -> Option<String>
     (v < lo || v > hi).then(|| format!("Must be between {} and {}", show(lo), show(hi)))
 }
 
+/// What a heat weight means for one member, in whole numbers.
+fn heat_words(w: f64, max: f64, decay: f64, strike_ms: f64, noun: &str, instant: bool) -> String {
+    if w <= 0.0 {
+        return "This adds no heat.".into();
+    }
+    let n = (max * (1.0 - decay) / w).max(1.0).ceil();
+    let many = if n == 1.0 { "one is enough for".to_string() } else { format!("about {n} {noun} in a row give") };
+    let text = format!("{many} a strike and a timeout of {}.", span(strike_ms));
+    if instant {
+        return format!("Brim acts on each one at once. The heat also counts toward the timeouts: {text}");
+    }
+    let (first, rest) = text.split_at(1);
+    first.to_uppercase() + rest
+}
+
+/// What a choice shows for values that match none of its options.
+const CUSTOM: &str = "Custom";
+
+/// The choice whose values are `held`, or [`CUSTOM`].
+fn preset_name(presets: &[Value], held: &Value) -> String {
+    presets
+        .iter()
+        .find(|p| same(&p["values"], held))
+        .map_or_else(|| CUSTOM.to_string(), |p| show(&p["name"]))
+}
+
 /// The Join Raid page's one-line reading of its trigger settings; unset values use the bot's defaults.
 fn raid_summary(cfg: &Value) -> String {
     let at = |k: &str| get_path(cfg, &format!("joinraid.{k}"));
@@ -741,7 +767,10 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         "bool" => {
             // `confirm_off` (schema): turning the switch off asks first; Cancel leaves it on.
             let confirm = f["confirm_off"].as_str().map(String::from);
-            view! { <input type="checkbox" class="sw" prop:checked=move || get().as_bool().unwrap_or(false) on:change=move |e| {
+            // `flip` (schema): stored the other way round ("do not"), so the saved value keeps its meaning.
+            let flip = f["flip"] == true;
+            let set = move |x: Value| set(if flip { json!(x != json!(true)) } else { x });
+            view! { <input type="checkbox" class="sw" prop:checked=move || get().as_bool().unwrap_or(false) != flip on:change=move |e| {
                 let on = event_target_checked(&e);
                 match (&confirm, on) {
                     (Some(text), false) => {
@@ -783,11 +812,11 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                 let x = (get().as_f64().unwrap_or(0.0) * k + d).clamp(lo * k, hi() * k);
                 // Rounded, so 0.01 + 1 - 1 is 0.01 again and not 0.010000000000000009.
                 // Without a default, empty means off; stepping back down to 0 empties it again, like the duration field.
-                // (Join Raid "ID flag" at 0 would flag every joiner in a raid.)
+                // (Join Raid "minimum matches" at 0 would flag every joiner in a raid.)
                 if x == 0.0 && default.get_value().is_null() { return set(Value::Null) }
                 set(if k != 1.0 { json!((x / k * 1e6).round() / 1e6) } else if float { json!((x * 1e6).round() / 1e6) } else { json!(x as i64) })
             };
-            let unit = match path.rsplit('.').next().unwrap_or("") { n if n.ends_with("_secs") => "seconds", n if n.ends_with("_ms") => "ms", n if n.ends_with("_days") => "days", n if n.ends_with("points") => "Points", n if n.ends_with("_pct") || n == "heat" || kind == "pct" => "%", "per_minute" | "per_min" => "/min", "per_hour" => "/hour", "width" | "height" | "font_size" => "Pixels", "length" => "Characters", _ => "" };
+            let unit = match path.rsplit('.').next().unwrap_or("") { n if n.ends_with("_secs") => "seconds", n if n.ends_with("_ms") => "ms", "webhook_multiplier" => "times", n if n.ends_with("_days") => "days", n if n.ends_with("points") => "Points", n if n.ends_with("_pct") || n == "heat" || kind == "pct" => "%", "per_minute" | "per_min" => "/min", "per_hour" => "/hour", "width" | "height" | "font_size" => "Pixels", "length" => "Characters", _ => "" };
             let bad = RwSignal::new(false);
             view! { <div class="step"><button class="ghost" aria-label="less" disabled=move || num() <= lo && !at_floor() on:click=move |_| if at_floor() { set(Value::Null) } else { step(-1.0) }>"-"</button>
                 <input placeholder=hint prop:value=shown on:change=move |e| {
@@ -854,6 +883,37 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             view! { <select on:change=move |e| { let s = event_target_value(&e); set(if s.is_empty() { Value::Null } else { json!(s) }) }>
                 {opts.iter().map(|o| { let v = show(o); let l = if v.is_empty() { none.clone() } else { opt_label(&v) };
                     view! { <option value=v.clone() prop:selected=move || show(&get()) == v>{l}</option> } }).collect_view()}
+            </select> }.into_any()
+        }
+        "preset" => {
+            let presets = StoredValue::new(f["presets"].as_array().cloned().unwrap_or_default());
+            let base = f["base"].clone();
+            let at = StoredValue::new(path.rsplit_once('.').map_or(String::new(), |(s, _)| s.to_string()));
+            let at_base = StoredValue::new(presets.with_value(|p| p.iter().find(|x| x["name"] == base).map_or(Value::Null, |x| x["values"].clone())));
+            // The values of the choice as `v` holds them: an empty one is the base's.
+            let held = move |v: &Value| {
+                let mut out = at_base.get_value();
+                for (k, x) in out.as_object_mut().into_iter().flatten() {
+                    let now = get_path(v, &format!("{}.{k}", at.get_value()));
+                    if !now.is_null() { *x = now }
+                }
+                out
+            };
+            let named = move |v: &Value| preset_name(&presets.get_value(), &held(v));
+            let now = Memo::new(move |_| val.with(named));
+            let first = Memo::new(move |_| start.and_then(|s| s.0.with(|v| (named(v) == CUSTOM).then(|| held(v)))));
+            let pick = move |e: leptos::ev::Event| {
+                let name = event_target_value(&e);
+                // Custom is no choice of its own: it puts the saved numbers back.
+                let to = if name == CUSTOM { first.get_untracked() } else { presets.with_value(|p| p.iter().find(|x| x["name"] == name.as_str()).map(|x| x["values"].clone())) };
+                for (k, x) in to.as_ref().and_then(Value::as_object).into_iter().flatten() {
+                    let d = at_base.with_value(|b| b[k.as_str()].clone());
+                    write_from(val, start, &format!("{}.{k}", at.get_value()), if x.is_number() { "int" } else { "choice" }, &d, x.clone());
+                }
+            };
+            view! { <select on:change=pick>
+                {presets.get_value().iter().map(|x| { let n = show(&x["name"]); let v = n.clone(); view! { <option value=n.clone() prop:selected=move || now.get() == v>{n.clone()}</option> } }).collect_view()}
+                <Show when=move || now.get() == CUSTOM || first.with(Option::is_some)><option value=CUSTOM prop:selected=move || now.get() == CUSTOM>{CUSTOM}</option></Show>
             </select> }.into_any()
         }
         "form" => {
@@ -1065,7 +1125,8 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         "multi" => {
             let opts: Vec<String> = strs(&f["options"]);
             // The chip set part (as on the form page): a chip is orange while its choice is on.
-            view! { <div class="chipset" role="group">
+            let lines: Vec<(String, String)> = serde_json::from_value(f["option_help"].clone()).unwrap_or_default();
+            view! { <div class="vstack tight"><div class="chipset" role="group">
                 {opts.into_iter().map(|o| {
                     let (o2, o3, l) = (o.clone(), o.clone(), opt_label(&o));
                     view! { <button class="chip" class:on=move || strs(&get()).contains(&o) aria-pressed=move || strs(&get()).contains(&o3).to_string() on:click=move |_| {
@@ -1074,7 +1135,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                         set(json!(cur));
                     }>{l}</button> }
                 }).collect_view()}
-            </div> }.into_any()
+            </div>{(!lines.is_empty()).then(|| view! { <ul class="optlines">{lines.iter().map(|(o, t)| view! { <li><b>{opt_label(o)}</b>{format!(": {t}")}</li> }).collect_view()}</ul> })}</div> }.into_any()
         }
         "channels" | "categories" | "roles" => {
             // Chips of the picked ones and the shared picker (without them) to add another.
@@ -1116,12 +1177,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             let num = |p: &str, d: &Value| get_path(&v, p).as_f64().or(d.as_f64()).unwrap_or(0.0);
             let (max, decay) = (num(&format!("{heat}.max"), &h["max"]), num(&format!("{heat}.decay_per_sec"), &h["decay"]));
             let w = get().as_f64().unwrap_or(0.0);
-            let secs = num(&strike, &h["strike_ms"]) / 1000.0;
-            let u = best_unit(secs);
-            let n = if w > 0.0 { (max * (1.0 - decay) / w).max(1.0) } else { f64::INFINITY };
-            let noun = h["noun"].as_str().unwrap_or("messages");
-            let lead = if h["instant"] == true { "Brim acts on each one at once. The heat also counts toward Auto Timeouts: a" } else { "A" };
-            format!("{lead} member approximately needs to send {n:.2} {noun} before getting timed out for {} {}(s), the Auto Timeouts regular strike duration.", secs / UNITS[u].1, UNITS[u].0)
+            heat_words(w, max, decay, num(&strike, &h["strike_ms"]), h["noun"].as_str().unwrap_or("messages"), h["instant"] == true)
         }));
     }
     if let Some((w, hour)) = path
@@ -1757,7 +1813,7 @@ pub fn Section(
                         let fields = fs.into_iter().map(|f| { let only = f["only"].clone(); view! { <crate::common::Grow when=Signal::derive(move || val.with(|v| holds(v, &only)))><Field f=f.clone() val dc /></crate::common::Grow> } }).collect_view();
                         let captcha = (sec == "verification" && g == "Captcha").then(|| view! { <CaptchaPreview guild=gs.get_value() val /> });
                         let look = (sec == "tickets" && g == "Messages").then(|| view! { <TicketPreview guild=gs.get_value() val greeting=true /> });
-                        let adv = g == "Advanced" || (sec == "misc" && matches!(g.as_str(), "Data kept" | "Invites" | "Message buttons"));
+                        let adv = g == "Advanced" || (sec == "joinraid" && g.ends_with(": numbers")) || (sec == "misc" && matches!(g.as_str(), "Data kept" | "Invites" | "Message buttons"));
                         (view! { <div class="card" id=gid class:off=ring><h2>{g}</h2>{fields}{captcha}{look}<crate::common::Grow when=ring><p class="offnote"><crate::common::Tip text=Signal::derive(text.clone()) />"Not in use right now"</p></crate::common::Grow></div> }.into_any(), adv)
                     }).collect::<Vec<_>>();
                     // Long optional settings sit in the folded "Advanced" part at the page bottom.
@@ -1898,6 +1954,30 @@ mod raid_tests {
         let dc = serde_json::json!({"roles": [{"id": "1", "name": "@everyone"}, {"id": "2", "name": "Member"}]});
         assert_eq!(name_of(&dc, "roles", "1"), "@everyone");
         assert_eq!(name_of(&dc, "roles", "2"), "@Member");
+    }
+
+    /// Whole numbers and plain words: it said "61.33 messages" and "1 minute(s)".
+    #[test]
+    fn heat_is_said_in_whole_numbers() {
+        use super::heat_words;
+        let say = |w, instant| heat_words(w, 100.0, 0.08, 60_000.0, "messages", instant);
+        assert_eq!(say(1.5, false), "About 62 messages in a row give a strike and a timeout of 1 minute.");
+        assert_eq!(say(100.0, false), "One is enough for a strike and a timeout of 1 minute.");
+        assert_eq!(say(0.0, false), "This adds no heat.");
+        assert!(say(50.0, true).ends_with("the timeouts: about 2 messages in a row give a strike and a timeout of 1 minute."));
+    }
+
+    /// Numbers that are no choice stay and show as Custom; a missing number counts as its default.
+    #[test]
+    fn a_choice_names_the_numbers_behind_it() {
+        use super::{preset_name, CUSTOM};
+        let p = [
+            serde_json::json!({"name": "Strict", "values": {"min": 3, "by": "Day"}}),
+            serde_json::json!({"name": "Normal", "values": {"min": 4, "by": "Adaptive"}}),
+        ];
+        assert_eq!(preset_name(&p, &serde_json::json!({"min": 4, "by": "Adaptive"})), "Normal");
+        assert_eq!(preset_name(&p, &serde_json::json!({"min": 3.0, "by": "Day"})), "Strict");
+        assert_eq!(preset_name(&p, &serde_json::json!({"min": 5, "by": "Day"})), CUSTOM);
     }
 
     #[test]

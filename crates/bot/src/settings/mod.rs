@@ -592,6 +592,14 @@ pub(crate) fn panel_vars(
         }
         vars.push((var, val));
     }
+    if *key == brim_logging::botmsg::RAIDER_PANEL {
+        let off = if cfg.raider_list.no_collect {
+            "Enabled"
+        } else {
+            "Disabled"
+        };
+        vars.push((brim_logging::botmsg::NOT_SHARED, off.into()));
+    }
     Some((key, vars))
 }
 
@@ -1752,7 +1760,7 @@ mod tests {
         assert_eq!(set(&HEAT, "3", "100"), Ok(Edit::Put(json!(100.0))));
         assert_eq!(
             set(&HEAT, "4", "100"),
-            Err("[4] Heat Degradation must be between 0.1 and 99".into())
+            Err("[4] Cooling must be between 0.1 and 99".into())
         );
         assert!(set(&HEAT, "4", "0").is_err());
         assert_eq!(set(&HEAT, "4", "99"), Ok(Edit::Put(json!(0.99))));
@@ -1824,7 +1832,7 @@ mod tests {
         let t = f.iter().find(|f| f.name == "[7] Auto Timeouts:").unwrap();
         assert!(t
             .value
-            .starts_with("▸ [A] Status: *`Enabled`*\n▸ [B] Regular Strike Duration: *`1m`*"));
+            .starts_with("▸ [A] Status: *`Enabled`*\n▸ [B] Timeout Per Strike: *`1m`*"));
         let (e, pages) = panel(&HFILTERS, &cfg, 1, 1);
         assert_eq!(pages, 4);
         assert_eq!(e.fields[2].name, "[7] Emojis Heat:");
