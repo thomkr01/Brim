@@ -790,6 +790,15 @@ const findOverflow = () => {
   const ends = [...document.querySelectorAll('main .cs .tr')].filter(vis).map((t) => t.querySelector(':scope > .rowmenu > summary, :scope.del > .acts > button')).filter(Boolean).map((e) => e.getBoundingClientRect());
   const mid = (e) => (e.left + e.right) / 2;
   if (ends.some((e) => Math.abs(mid(e) - mid(ends[0])) > 1)) bad.push('the ends of the channel rows do not stand in one column');
+  // A feed row: the source icon and the switch stand centred on the line of the feed name when they share it (the phone's top line; on a wide screen they centre on the whole row).
+  for (const row of document.querySelectorAll('main .frow')) {
+    if (!vis(row) || getComputedStyle(row).display !== 'grid') continue;
+    const t = row.querySelector('.ftitle')?.getBoundingClientRect();
+    for (const e of row.querySelectorAll(':scope > .ico, :scope > .sw')) {
+      const r = e.getBoundingClientRect();
+      if (t && r.top < t.bottom && r.bottom > t.top && t.height < 2 * r.height && Math.abs((r.top + r.bottom) / 2 - (t.top + t.bottom) / 2) > 1) bad.push(`${name(e)} not centred on the feed name line`);
+    }
+  }
   // A channel row's badges stand next to its menu, and go under the name only when the line is full.
   for (const tr of document.querySelectorAll('main .cs .tr')) {
     const menu = tr.querySelector(':scope > .rowmenu'), minis = [...tr.querySelectorAll('.nmline > .mini')].filter(vis);

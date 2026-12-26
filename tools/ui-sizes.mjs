@@ -6,6 +6,8 @@
 // - style.css: font-size uses only the five text sizes plus the phone title and the strong (600) variant of ui (page-title, page-title-phone, figure, section-title, ui, caption; the style guide page #/ui lists them).
 // - style.css: a page-wide max-width (800 px or more) is var(--w-wide), the one page width.
 // - style.css: the screen scale --z never goes above 1.25.
+// - style.css: an svg inside a box gets no size of its own; the box (.i) has the size and the svg fills it at 100% (ui pitfall
+//   "Icon drawn outside its box"). Only the QR code, which is no icon, has a fixed svg size.
 // - src/*.rs: no `<div class="head">` or `class="tabs"` outside common.rs (Head and PageTabs are the only header and tab row); style.css: the .tabs rules keep the orange underline on the open tab and no filled pill (tabs are fixed by the owner 2026-11-20).
 // - src/*.rs: no fixed style="..." attribute; a page uses a class. A computed style (a colour, a position) is fine.
 // - src/*.rs: no button whose text starts with "+" and no `label="+..."` outside common.rs (AddButton is the one add button; the number steppers' "+" with aria-label="more" are controls, not add buttons); no dashed wide button.
@@ -32,6 +34,13 @@ css.split('\n').forEach((line, i) => {
     if (/\d(px|rem|pt|vh|vw|vmin|vmax|dvh|ch)\b/.test(raw)) bad.push(`style.css:${i + 1}: ${m[1]}:${m[2].trim()} is not a token`);
   }
 });
+for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+  const sel = m[1].trim();
+  if (!/(^|[\s>,])svg(\s*,|$)/.test(sel) || sel === '.qr svg') continue;
+  for (const d of m[2].matchAll(/(?:^|[;\s])(width|height)\s*:([^;}]*)/g)) {
+    if (d[2].trim() !== '100%') bad.push(`style.css:${css.slice(0, m.index).split('\n').length}: ${sel} sets ${d[1]}:${d[2].trim()}; size the icon box (.i), not its svg`);
+  }
+}
 const SPACING = /(?:^|[;{\s])((?:margin|padding|gap|row-gap|column-gap|top|left|right|bottom|inset|scroll-margin|scroll-padding)[a-z-]*)\s*:([^;}]*)/g;
 for (const file of ['style.css', 'design/bundle.css']) {
   readFileSync(new URL(file, UI), 'utf8').replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).split('\n').forEach((line, i) => {

@@ -102,6 +102,8 @@ psql "$matrix_db" -q -f tests/e2e/levels.sql
 view() { DATABASE_URL=$view_db DISCORD_API_BASE=http://127.0.0.1:9102 DASHBOARD_URL=http://127.0.0.1:8082 "$@"; }
 out=${E2E_OUT:-/tmp/e2e}
 psql "$view_db" -q -f tests/e2e/levels.sql
+# The rows that only the page sweep makes (a feed, a case, a note, a message), so the widths check sees them too.
+psql "$view_db" -q -f tests/e2e/rows.sql
 ( view node tests/e2e/setup.js && view env E2E_OUT=$out/extras DEEP_ONLY=extras node tests/e2e/deep.js && { view env E2E_OUT=$out/pages DEEP_ONLY=pages node tests/e2e/deep.js & p=$!; view env E2E_OUT=$out/widths DEEP_ONLY=overflow node tests/e2e/deep.js; o=$?; wait $p && [ $o -eq 0 ]; } ) > /tmp/e2e-view.log 2>&1 & pages=$!
 sweep=0; node tests/e2e/dashboard.js || sweep=$?
 node tests/e2e/update_bar.js || sweep=$?
