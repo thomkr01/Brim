@@ -246,7 +246,7 @@ mod tests {
     }
 
     /// Every part that folds opens and closes with the one shared ease: a `<details>` fold through
-    /// `common::ease_folds`, any other fold arrow through `Grow` (ui/pitfalls/ease-snap.md). A fold of its own
+    /// `common::ease_folds`, any other fold arrow through `Grow` (pitfalls/shared-fade-and-grow.md). A fold of its own
     /// (a class that hides the part, a CSS grid that slides) opened hard or eased in another way.
     #[test]
     fn every_fold_uses_the_shared_ease() {

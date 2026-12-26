@@ -354,7 +354,7 @@ where
         let mime = f.type_();
         leptos::task::spawn_local(async move {
             let buf = wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await;
-            // The page or the tab may be gone by now (UI PITFALLS 2).
+            // The page or the tab may be gone by now (pitfalls/signal-read-after-the-page-is-gone.md).
             if data.is_disposed() || msg.text_disposed() {
                 return;
             }

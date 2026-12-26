@@ -1,0 +1,21 @@
+# A refused kick or ban let the member stay
+
+When: A join, raid or gate step kicks, bans or holds a member.
+Do: Use `punish_or_retry` and take "removed" from its result. A retry acts only; it sends no second DM. Stop after the server refused all calls (`discord_health`).
+Why: The first refusal was logged and then forgotten.
+Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Seen: joins and verification.
+
+## Cases
+
+### A Join Gate retry sent the punishment DM again.
+
+`punish` sends the DM before the action, and each `raid_punish` retry called `punish` (six DMs). *Avoid:* `punish` is `tell` then `act`; `punish_job` calls `act` only. The first try still DMs before a kick or ban Discord may refuse (not changed).
+
+### A Join Gate, bot adder or Raider List ban refused by an outage was never retried.
+
+These paths called plain `punish`, so a 503 left the account in the server with nothing queued, and the gate counted it as removed (same as "A join lock's failed kick let the joiner stay"). *Avoid:* they use `punish_or_retry` (it takes the gate's `Detail`), and "removed" comes from its result. `queue_retry` keeps one pending `raid_punish` per (guild, user) with the harshest action, in its enqueue SQL (the join lock, Raider List, raid and gate could each queue one). A Raider List outage counts as "the list acted" (the raid and the gate skip the joiner); a refusal does not (the join goes on, verification holds them). The retry of a list kick or ban writes its case, `raider_actions.case_no` and mod log (`raiders::join::retried`), so staff can undo it.
+
+### Brim sent punishments to a server that refused all of them.
+
+Discord blocks the bot's address in every server for about an hour after 10,000 answers of 401, 403 or 429 in 10 minutes. A raid in a server where Brim lacks Ban Members sent one refused call per raider. *Avoid:* `discord_health` counts the refused calls; a raid checks the permission once (`raid_check`); a server that keeps refusing gets none for the window.

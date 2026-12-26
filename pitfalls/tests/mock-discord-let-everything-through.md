@@ -1,5 +1,0 @@
-# The mock let everything through
-
-Setup passed every test and failed on the first real new server. The mock Discord of the tests answered every write with success, kept nothing and never limited a call. So a test could not see that Discord copies the permissions of @everyone into a role made without them, that it refuses a place at or above the bot's own raw position, that one list may move one channel to another category, or that many reads use up the rate limit.
-*Avoid:* test code that makes or changes roles, channels or members against the strict mock (`crates/dashboard/src/strict_discord.rs`, or `Live` in the bot's `test_support.rs`), never against a mock that answers success to all. When the real Discord refuses something, add that rule to `tests/e2e/strict/rules.py` or `guild.py` first, with its page of the docs, see the test fail, and then fix the code. A rule the docs do not give is marked as an assumption there.
-*Check:* `tests/e2e/strict/test_strict.py` (run by `tests/e2e/run.sh`), `the_dashboard_client_meets_a_strict_discord` and `the_mock_refuses_what_discord_refuses`.

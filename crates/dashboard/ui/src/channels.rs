@@ -237,7 +237,7 @@ pub(crate) fn panel_focus() -> Option<String> {
     a.get_attribute("aria-label")
 }
 
-/// Focuses the control labelled `label` inside `scope` once the rebuilt view is in (PITFALLS 16).
+/// Focuses the control labelled `label` inside `scope` once the rebuilt view is in (pitfalls/view-made-again-on-every-change.md).
 pub(crate) fn refocus(scope: &'static str, label: String) {
     use wasm_bindgen::JsCast;
     request_animation_frame(move || {

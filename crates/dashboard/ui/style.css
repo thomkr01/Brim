@@ -244,7 +244,7 @@ header details.ico summary { background:none; font-size:var(--fs-section-title);
 .modal { animation:fade var(--dur) var(--ease); position:fixed; inset:0; z-index:50; background:#000a; display:grid; place-items:center; overflow:auto; } .modal .card { width:min(calc(92 * var(--vw)),640px); max-height:calc(90 * var(--vh)); overflow:auto; margin:0; }
 button.menu { display:block; width:100%; margin:8px 0; text-align:left; text-transform:none; }
 /* Outlines (design rule): a quiet grey outline when the mouse is over a clickable or movable row or card, an orange one
-   when it is selected or being moved. Every such row uses these two values; a selected rule lists its :hover twin (PITFALLS 3). */
+   when it is selected or being moved. Every such row uses these two values; a selected rule lists its :hover twin (pitfalls/hover-look.md). */
 :root { --ol-hover:inset 0 0 0 1px color-mix(in srgb, var(--muted) 60%, transparent); --ol-pick:inset 0 0 0 1px var(--primary); --lift:0 4px 12px #0006; }
 /* Sortable list (design rule): rows in a card; three grey lines at 25% on the left; a mouse drags the whole row, a finger
    drags from the lines (.touch-grip, provisional); a fixed row shows a lock; the drop line is orange. */

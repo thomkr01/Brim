@@ -410,7 +410,7 @@ pub fn StaffRole(guild: String) -> impl IntoView {
             spawn_local(async move {
                 match api("GET", &format!("/api/guilds/{g}/staff-role"), None).await {
                     Ok(v) => _ = state.try_set(Some(v)),
-                    // The page may be gone after the await (ui PITFALLS rule 1).
+                    // The page may be gone after the await (pitfalls/signal-read-after-the-page-is-gone.md).
                     Err(e) if !msg.text_disposed() => {
                         msg.err(format!("The Staff role could not be loaded: {e}"))
                     }

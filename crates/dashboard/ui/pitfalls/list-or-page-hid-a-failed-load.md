@@ -1,0 +1,27 @@
+# A failed load looked like an empty list or a dead button
+
+When: A page loads a list, or a button waits for an answer.
+Do: Keep a `failed` signal and show "Could not load" with Retry. A button is free again after each failure. An error that a person must fix stays up. Keep the state of a run in its own signal, not in the toast.
+Why: Only the good answer was drawn.
+Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Seen: web app.
+
+## Cases
+
+### A refused save vanished with the toast
+
+(8d72d50). *Avoid:* an error the user must fix stays up until it is fixed or clicked away.
+
+### Auto Setup's steps read their state from the toast text
+
+(#151). The toast closes itself after 3 s, so "Running" and "Done" vanished and the steps never stayed green. *Avoid:* keep a run's state in its own signal and show the result in the page. The toast only announces it.
+
+### The MCP tokens page said "No tokens yet." when the list did not load.
+
+The owner could decide there was nothing to revoke while live tokens existed. *Avoid:* a list keeps a `failed` signal from its load. The empty fallback shows "Could not load ..." with Retry when it is set.
+
+See the pitfalls of the web app for the two worst ones (#143): a `>` in a `view!` attribute ends the tag, and reading a signal after its page is gone crashes the whole dashboard. Also:
+
+### The verify page's button stayed dead after a lost connection, and the raid page was wider than a phone.
+
+The verify script caught a bad answer but not a failed `fetch`: with no connection the button stayed disabled with no text. A 32-character name with no space ran out of the raid report page at 375 px. Server-made pages were tested only on the good path at desktop width. *Avoid:* a script on such a page wraps `fetch` in `try`, shows a message and frees the button; the page body has `overflow-wrap:anywhere`. Only the verify page and the raid report page are server-made with a script or a list.

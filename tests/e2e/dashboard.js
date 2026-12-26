@@ -61,7 +61,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
   // "#/" links was met by the header's links alone, before the sidebar had rendered.
   await page.waitForFunction(() => [...document.querySelectorAll('a[href^="#/"]')].some((a) => /^#\/\d+\/module\//.test(a.getAttribute('href'))), null, { timeout: 15000 });
 
-  // The orange line is as wide as the open tab's text and starts where it starts, within 1 px. The bar's own left and width are read (not the numbers the script set), so a wrong drawing shows too (ui/PITFALLS.md, "The tab line was wider than the text").
+  // The orange line is as wide as the open tab's text and starts where it starts, within 1 px. The bar's own left and width are read (not the numbers the script set), so a wrong drawing shows too (ui/pitfalls/tab-line.md, "The tab line was wider than the text").
   // It reads the line after it stops: a window size change makes the line slide for 0.25 s, and a read during the slide is wrong.
   const lineOff = (p = page) => settle(p).then(() => p.evaluate(() => {
     for (const row of document.querySelectorAll('main .tabs[data-slide]')) {
@@ -217,7 +217,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
   // leaves them unset for the parts after it.
   psql = (q) => require('child_process').execSync(`psql "${process.env.DATABASE_URL}" -qAtc "${q}"`).toString().trim();
   gid = links[0].match(/^#\/(\d+)\//)[1];
-  // A dialog puts focus on its first field, and a picker there stays closed until a click or a key (ui PITFALLS
+  // A dialog puts focus on its first field, and a picker there stays closed until a click or a key (ui pitfalls,
   // "Lists open by themselves"). `listShut` fails when a list is open, or when focus is not in the picker (then the step proves nothing).
   listShut = async (what) => {
     await settle(page);
@@ -1176,7 +1176,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     }
   });
   await part('Route tabs', async () => {
-    // A route tab click keeps its tab row: the page is not built again, so nothing blanks, fades twice or jumps (ui/PITFALLS.md, "A route tab built the whole page again").
+    // A route tab click keeps its tab row: the page is not built again, so nothing blanks, fades twice or jumps (ui/pitfalls/view-made-again-on-every-change.md, "A route tab built the whole page again").
     for (const [from, tab] of [['tickets', 'Panels'], ['logging/brim/essential', 'discord'], ['lockdown', 'Settings']]) {
       await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, `$1${from}`)}`);
       await page.locator('main .tabs > .on').first().waitFor({ timeout: 5000 }).catch(() => failed.push(`route tabs: no open tab on ${from}`));
@@ -1194,7 +1194,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     }
   });
   await part('Cards load', async () => {
-    // A card that grows when its content comes (a message preview) once moved other cards to new columns after the page showed (ui/PITFALLS.md, "Cards moved to other columns when a preview loaded").
+    // A card that grows when its content comes (a message preview) once moved other cards to new columns after the page showed (ui/pitfalls/shown-before-the-first-answer.md, "Cards moved to other columns when a preview loaded").
     // The column of each card is kept when the grid first shows and read again when the page is still; they must be the same.
     await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1overview')}`);
     await settle(page);
@@ -1220,7 +1220,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
   });
   await part('Folds and loads', async () => {
     // Every part that opens or closes eases with the one shared ease, and what a page shows after it loads comes in
-    // smoothly (ui/pitfalls/ease-snap.md): no step at the start or the end, nothing below it jumps. The side menu is
+    // smoothly (ui/pitfalls/shared-fade-and-grow.md): no step at the start or the end, nothing below it jumps. The side menu is
     // checked in a short window, where its rows do not fit and the menu scrolls: there it eased to the room that was
     // left and snapped to its full length at the end.
     const was = page.viewportSize();
@@ -1289,7 +1289,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.setViewportSize(was);
   });
   await part('Page open', async () => {
-    // No page jumps when it opens (ui/PITFALLS.md, "Pages jumped when they opened"): a line, a counter or a font that came
+    // No page jumps when it opens (ui/pitfalls/shown-before-the-first-answer.md, "Pages jumped when they opened"): a line, a counter or a font that came
     // after the page showed pushed the page down or aside. Every page is opened from the page before by its address,
     // as a menu click does, with the jump detector on; then six pages are opened fresh, as a reload or a shared link
     // does, with the detector on from the first frame.
@@ -1585,7 +1585,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     if (psql(`select count(*) from scheduled_jobs where guild_id = ${cg} and kind = 'case_log'`) !== '3') failed.push('cases: not one mod log entry per change');
     if (psql(`select count(*) from case_edits where guild_id = ${cg} and (old_value like '%example.com%' or new_value like '%example.com%')`) !== '0') failed.push('cases: the history kept a removed proof');
     await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1logging')}`);
-    // No wait here on purpose: a change made right after the page loaded once got its bar hidden again (ui/PITFALLS.md #3).
+    // No wait here on purpose: a change made right after the page loaded once got its bar hidden again (ui/pitfalls/shown-before-the-first-answer.md).
     drop = page.locator('.lp input').first();
     // Wait for the channel options too: the list has only "none" until the channel list arrives.
     await drop.click();

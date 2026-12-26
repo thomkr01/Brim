@@ -1466,7 +1466,7 @@ pub(crate) async fn voice_channels(
 }
 
 /// The locks of [`module_channels`], held until the config is saved. `done` ends them: a dropped
-/// transaction keeps its advisory locks until its ROLLBACK runs later (PITFALLS database.md).
+/// transaction keeps its advisory locks until its ROLLBACK runs later (pitfalls/data/lock-key-or-scope-wrong.md).
 pub(crate) struct Held(Option<sqlx::Transaction<'static, sqlx::Postgres>>);
 
 impl Held {

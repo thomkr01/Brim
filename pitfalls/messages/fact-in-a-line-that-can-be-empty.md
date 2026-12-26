@@ -1,0 +1,13 @@
+# A fact stood in a line that can be empty beside its label
+
+When: You add a fact to a message that has labels and fields.
+Do: Give the fact a field of its own.
+Why: An empty value leaves its label alone.
+Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Seen: other modules.
+
+## Cases
+
+### Giveaway card pictures: The giveaway cards show their facts as fields.
+
+**The giveaway cards show their facts as fields.** The default running and ended messages keep Hosted by, Sponsored by and the requirements as lines under the title, and Ends, Entries and Winners as inline fields (the ended card adds a full-width Result field, `Ends` reads just "Ended", and `{ga_winner_count}` is the number asked for). `drop_blank_fields` drops a field with an empty value. *Avoid:* a new fact needs its own field, never a line that can be empty next to a label. A server that saved its own copy keeps it; only the default changed. The place under the title is kept free for a host's own text later.

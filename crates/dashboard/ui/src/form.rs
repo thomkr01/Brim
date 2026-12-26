@@ -247,9 +247,9 @@ const NONE_LABELS: [&str; 2] = ["System Messages channel", "Greetings channel"];
 
 /// Pick one of (id, label): a box that opens the whole list on a click, an arrow key or a typed key, and
 /// filters it as you type (not a native datalist: Firefox shows none on focus). Focus alone never
-/// opens it, so a dialog that puts focus on its first field shows the list closed (ui PITFALLS "Lists
+/// opens it, so a dialog that puts focus on its first field shows the list closed (ui pitfalls, "Lists
 /// open by themselves"). `none` is the label of "nothing" (id "").
-/// The one picker for every channel, role and category field (ui PITFALLS "One picker").
+/// The one picker for every channel, role and category field (pitfalls/shared-part-made-again.md).
 #[component]
 pub fn ListPick(
     #[prop(into)] items: Signal<Vec<(String, String)>>,

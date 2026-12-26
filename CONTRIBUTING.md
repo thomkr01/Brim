@@ -13,7 +13,7 @@ Thank you for your help. This page tells you how to make a change that is easy t
 
 1. Start from today's `main`. Fixes land often.
 2. Check that the work is still open. Search the open and the recent pull requests and the issues for the same change. If someone did it, stop. If someone did part of it, do only the rest.
-3. Read `MAP.md`. It shows where things are. Read the part of `PITFALLS.md` for the area you change.
+3. Read `MAP.md`. It shows where things are. Read `PITFALLS.md`. It shows how to find the mistakes that your change can repeat.
 4. Find the cause before the fix. Say in the pull request what the cause was.
 
 ## Build and test
@@ -32,7 +32,7 @@ Never point the tests at a real database. They refuse a database whose name does
 - **A protection must never get weaker.** A change that turns a protection off needs a clear reason in the pull request.
 - **Keep `MAP.md` true.** When a change moves, adds or removes a thing in the map, update its line in the same change.
 - **Keep the README and its page in `docs/` true.** When a visitor can see the change, update them in the same change.
-- **A bug you fix goes into `PITFALLS.md`** with its cause.
+- **A bug you fix goes into the pitfalls** with its cause. `PITFALLS.md` says where.
 - **Words in the dashboard** are short and plain. Pictures of a visible change must come from the real dashboard.
 
 ## Commits

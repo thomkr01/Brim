@@ -1,4 +1,4 @@
-// Brim does nothing for a server it has left (pitfalls/jobs-concurrency/work-went-on-for-a-left-server.md).
+// Brim does nothing for a server it has left (pitfalls/jobs/work-for-a-server-that-was-left.md).
 // A query that reads rows of many servers either leaves out the servers in `guild_left`, or its
 // function stands in WHY with the reason. A query reads many servers when it returns rows of a table
 // with a `guild_id` and asks for no id. `top` in WHY: outside a function.

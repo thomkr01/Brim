@@ -1,5 +1,5 @@
 // Fails when the dashboard puts something in its place by hand instead of centring it by layout
-// (crates/dashboard/ui/PITFALLS.md "Centre by layout", design README "Centring").
+// (crates/dashboard/ui/pitfalls/placed-by-hand.md, design README "Centring").
 //   node tools/ui-centring.mjs
 // The check reads the style rules and the page code. It never measures a screen.
 // - vertical-align: only keywords. A number or em is a hand-set baseline nudge.

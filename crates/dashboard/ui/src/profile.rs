@@ -83,7 +83,7 @@ struct Page {
     /// A picked avatar and banner file, as object URLs, shown in the previews before the save.
     picked: [RwSignal<Option<String>>; 2],
     files: [NodeRef<html::Input>; 2],
-    /// One save at a time (UI PITFALLS 15).
+    /// One save at a time (pitfalls/request-sent-twice-or-out-of-order.md).
     sending: RwSignal<bool>,
     msg: Msg,
     need: RwSignal<bool>,
@@ -346,7 +346,7 @@ pub fn BotProfile(guild: String) -> impl IntoView {
         p.data.set(Some(r));
         p.sync();
     });
-    // Picked images are freed when the page goes (UI PITFALLS 2: the signal may already be gone).
+    // Picked images are freed when the page goes (the signal may already be gone: pitfalls/signal-read-after-the-page-is-gone.md).
     on_cleanup(move || {
         for sig in p.picked {
             if let Some(Some(u)) = sig.try_get_untracked() {

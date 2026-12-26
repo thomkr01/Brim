@@ -1,0 +1,33 @@
+# A sent copy and its record moved apart
+
+When: You post, edit, repost, delete or trim messages that Brim keeps a record of.
+Do: Keep channel and message id at post time. A copy answers from its own stored body. A row with work left is not trimmed. A delete cleans every panel and post that points to it.
+Why: Only the newest version, or only the database, was changed.
+Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Seen: Message Builder.
+
+## Cases
+
+### A report post did not change when staff decided on the dashboard.
+
+*Avoid:* store the post's channel and message id at post time and edit it from one bot job (`report_post`); appeal log edits go through one job (`appeal_log`) for the same reason.
+
+### Deleting a form left its buttons on panels and review posts.
+
+Saving the panel then failed on a missing form. *Avoid:* a delete takes the form out of every panel in the same transaction and queues `form_posts_gone` for its review posts; an old button answers "no longer in use".
+
+### Old copies answered from the newest version.
+
+Menus on a copy posted before the Sent log (`mb:<embed>:<row>`) were answered from `embeds.published`, which every new Send overwrites. *Avoid:* a posted copy answers from its own stored body: by its send id, else by its Discord message id, and the newest version only when neither is stored.
+
+### The Sent log counted copies by slot with the wrong base.
+
+`slot / 5` and `slot % 5` ignored the 5 fixed slots before the rows. *Avoid:* subtract the fixed slots before the row and column math.
+
+### The Sent log trim dropped answers still waiting to be deleted.
+
+Keeping the last 100 copies removed rows whose `delete_at` was still ahead, so "delete after" never deleted those answers. *Avoid:* a row with pending work (`delete_at`) is never trimmed; trim only finished rows.
+
+### The webhook-deleted log gave one advice for every copy.
+
+The "Message Builder Webhook Deleted" log said "send the message again, then delete the old copy in Discord" for all copies, but a sticky copy is replaced at its next repost and a trigger answer with a delete time is still deleted on time. *Avoid:* advice in a log or notice matches what happens to each kind of copy (kept, timed, sticky); check every source of `message_sends` when one text covers them all. A trigger answer whose timed delete failed was forgotten too: the claim clears `delete_at` first, so a failed delete writes a "delete it by hand" warning on its Sent log row. A sticky copy counts as sticky only while a sticky still holds it (`sticky_msgs.send_id`).

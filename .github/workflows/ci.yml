@@ -86,7 +86,7 @@ jobs:
           toolchain: ${{ env.RUST }}
       - name: One Rust version everywhere
         run: node tools/rust-check.mjs
-      - name: New pitfalls entries are files of their own
+      - name: The pitfalls keep their form
         run: node tools/pitfalls-check.mjs
       - name: Roles and channels are made through the shared code
         run: node tools/make-check.mjs

@@ -1,0 +1,26 @@
+# One failed step ended the run and named nothing
+
+When: You write a test loop or a long browser test.
+Do: Run parts with `part(name, fn)`. Catch each call and fail with its name. Count your own requests against the request limit.
+Why: The run stops at the first throw.
+Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Seen: tests.
+
+## Cases
+
+### One dropped request ended the whole access matrix and named nothing
+
+In CI the browser sweep failed with `FAIL matrix: crashed: page.evaluate: TypeError: Failed to fetch`. Page tests passed, the server log held no error, and the same code passed on the next commit. One thrown error ended the whole matrix loop and only the crash text was kept, so the dropped call among hundreds could not be named.
+*Avoid:* a test loop that makes many calls catches the error of each call and fails with the call's own name (user, method, path), then goes on. A crash that names nothing is a finding nobody can follow up. The matrix in `tests/e2e/deep.js` does this. If the same route drops again, it is a real fault in that route, not the runner.
+
+### One stuck step hid every check after it.
+
+A step that timed out ended `dashboard.js`, so the first run of the v2.0.8 join showed one fail and the next run showed two more. *Avoid:* the checks after the page sweep run as parts (`part(name, fn)` in `dashboard.js`); a step that throws is listed as a fail of its part and the sweep goes on, so one run lists every fail. A new check goes into a part.
+
+### The browser test ran into the dashboard's own request limit.
+
+A session gets 40 API requests at once and 20 more each second (`auth.rs` BURST, RATE). `tests/e2e/dashboard.js` opens pages back to back; the case page steps added about 25 requests in under a second (each page load and change does `/config`, `/access`, the case and a member lookup), so on a fast run the next page (Logging) got 429 for `/config` and `/schema`, showed no channel dropdown and timed out. The page itself was not over the limit for a person, but it asked again for the name of a member who left, after every change. *Avoid:* the test counts its own API requests and `page.goto` waits exactly until the limit has room for a page load (no fixed sleep; the limit stays); new steps need nothing extra. A page that reloads data after a change does not repeat lookups that gave no answer (`asked` in `CasePage`).
+
+### The runner's network changed during a page load.
+
+One sweep (join channel-setup-panel) failed on `net::ERR_NETWORK_CHANGED`, a fault of the runner, not of the page. *Avoid:* the console checks of `dashboard.js` and `deep.js` note that error and do not count it; a page that then stays empty is still caught by the blank-page check.

@@ -1,5 +1,5 @@
 // Roles and channels are made right in their first call, and role places come from Discord's own
-// positions (pitfalls/discord-api/role-places-from-ranks.md). Four rules on the Rust code, tests
+// positions (pitfalls/discord/role-places.md). Four rules on the Rust code, tests
 // left out:
 //  1. The twilight calls that make a role or a channel, or send places, stand only in the shared
 //     functions of crates/bot/src/make.rs.
@@ -11,7 +11,7 @@
 //     role list, whose positions are ranks.
 //  4. The bot puts a permission overwrite on a channel, or takes one off, only through
 //     crates/bot/src/live.rs, so its own copy of the server has the change at once
-//     (pitfalls/discord-api/a-lock-waited-for-the-channel-list.md).
+//     (pitfalls/discord/kept-answer-out-of-date.md).
 // Usage: node tools/make-check.mjs [root]
 import path from 'node:path';
 import { close, sources } from './rust-code.mjs';

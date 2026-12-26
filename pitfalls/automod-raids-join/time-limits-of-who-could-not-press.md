@@ -1,5 +1,0 @@
-# A time limit ran for members who could not verify
-
-One question, "could this member press the button all this time?", was answered for the server only. A member in a real quarantine was kicked, and banned the third time. A limit that the worker had claimed acted after another job moved it, because a claimed row is not read again. A role of another bot that shows the channel was not seen, so the channel was called closed. And while a shard had no connection to Discord, the limits ran on.
-*Avoid:* only `verify/limit.rs::judge` decides who may be removed, and the rule stands at the top of that file. A job that is claimed together with others reads its row again before it does what cannot be undone (`limit::unmoved`), and its row is moved, never copied (`limit::put`). A limit that is moved or made longer is never ended as done. The breaks inside a limit: `a-limit-judged-only-at-its-end.md`.
-*Check:* the table in `verify/limit_tests.rs`, `a_limit_taken_with_the_others_starts_again_too`, `a_role_given_at_the_join_can_show_the_channel`, `a_longer_limit_keeps_the_ones_that_run`, `a_new_session_names_the_gap`.

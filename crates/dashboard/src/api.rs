@@ -724,7 +724,7 @@ async fn check_ids(
     if foreign_id(section, new, old, &Value::Null, &Value::Null).is_none() {
         return Ok(());
     }
-    // What Brim knows: a save never fails because Discord holds a read back (PITFALLS discord-api).
+    // What Brim knows: a save never fails because Discord holds a read back (pitfalls/discord/bulk-work-used-the-shared-bucket.md).
     let get = |p| async move { st.discord.known(&format!("/guilds/{guild}/{p}")).await };
     let (channels, roles) = (get("channels").await?, get("roles").await?);
     match foreign_id(section, new, old, &channels, &roles) {
@@ -3684,7 +3684,7 @@ pub(crate) mod g3_handler_tests {
     }
 
     /// The checks of a settings save read Discord only through `Discord::known`: a fresh read
-    /// there fails the save when Discord holds the read back (PITFALLS discord-api). `users_only`
+    /// there fails the save when Discord holds the read back (pitfalls/discord/bulk-work-used-the-shared-bucket.md). `users_only`
     /// is the one exception: it checks ids Brim has never read, so nothing is known about them.
     #[test]
     fn save_checks_read_discord_only_through_known() {

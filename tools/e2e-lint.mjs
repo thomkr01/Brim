@@ -213,7 +213,7 @@ if (process.argv.length <= 2) {
   if (!seen) faults.push('setup.rs: found no read of the setup page, so rule 7 checks nothing');
 }
 if (faults.length) {
-  console.log(`e2e-lint: ${faults.length} faults (see pitfalls/tests.md, "Browser sweep faults that were first seen on the join"):\n` + faults.join('\n'));
+  console.log(`e2e-lint: ${faults.length} faults (see pitfalls/tests/read-before-the-page-was-ready.md):\n` + faults.join('\n'));
   process.exit(1);
 }
 console.log(`e2e-lint: ok (${files.length} files)`);

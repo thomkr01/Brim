@@ -1632,7 +1632,7 @@ fn HelpPanel(steps: &'static [&'static str]) -> impl IntoView {
     };
     let show = move |_| {
         open.set(true);
-        // Focus moves into the panel once it is drawn; the page may be gone by then (PITFALLS 2).
+        // Focus moves into the panel once it is drawn; the page may be gone by then (pitfalls/signal-read-after-the-page-is-gone.md).
         request_animation_frame(move || {
             if let Some(Some(b)) = close_btn.try_get_untracked() {
                 let _ = b.focus();

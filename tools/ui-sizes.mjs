@@ -1,4 +1,4 @@
-// Fails when the dashboard leaves the shared size scale (crates/dashboard/ui/PITFALLS.md, "One set of sizes").
+// Fails when the dashboard leaves the shared size scale (crates/dashboard/ui/pitfalls/sizes-and-page-width.md).
 //   node tools/ui-sizes.mjs
 // - style.css: every font-size, padding and border-radius uses a token (var(--fs-*), var(--space-*), var(--radius-*)),
 //   0, a percentage or em (relative to a token). Custom property definitions (--x: 26px) are where new sizes are named.
@@ -18,13 +18,13 @@
 // - src/*.rs: no `type="color"` input outside colorpick.rs: ColorField is the one colour box (design README, "Colour picker").
 // - src/*.rs and style.css: every folded part shows FoldArrow from common.rs; no other arrow turns (design README, "Fold arrow").
 // - src/*.rs: a `.pick` (a short scroll box of chips) never holds rows; a list of rows is `.rows` (ui pitfall "Rows in a chip box ran out of their cards").
-// - src/*.rs: no <datalist> or list= input, and no <select> for a channel, role or category: ListPick in form.rs is the one picker (ui PITFALLS "One picker"; only the time zone box in msgrules.rs may keep its list).
+// - src/*.rs: no <datalist> or list= input, and no <select> for a channel, role or category: ListPick in form.rs is the one picker (crates/dashboard/ui/pitfalls/shared-part-made-again.md; only the time zone box in msgrules.rs may keep its list).
 import { readFileSync, readdirSync } from 'node:fs';
 
 const UI = new URL('../crates/dashboard/ui/', import.meta.url);
 const bad = [];
 // Channel Setup's channel list is compact on purpose and is free of the 4 px scale and the padding tokens
-// (owner decision 2026-11-21, ui PITFALLS "Channel Setup list is compact"): only its row rules.
+// (owner decision 2026-11-21, crates/dashboard/ui/pitfalls/sizes-and-page-width.md): only its row rules.
 const CS_LIST = /^\.cs \.(tr|slot|nm)\b/;
 // Comments are blanked (newlines kept, so line numbers stay right).
 const css = readFileSync(new URL('style.css', UI), 'utf8').replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
@@ -72,7 +72,7 @@ css.split('\n').forEach((line, i) => {
   }
 });
 // The screen scale stops at 1.25 (from 1920 px up): a full-page zoom above that made 2560 px look zoomed in (owner decision 2026-11-21).
-for (const m of css.matchAll(/--z\s*:\s*([\d.]+)/g)) if (+m[1] > 1.25) bad.push(`style.css: --z:${m[1]} is above 1.25; the scale stops at 1920 px (ui PITFALLS, "Screen scale stops at 1920")`);
+for (const m of css.matchAll(/--z\s*:\s*([\d.]+)/g)) if (+m[1] > 1.25) bad.push(`style.css: --z:${m[1]} is above 1.25; the scale stops at 1920 px (ui/pitfalls/sizes-and-page-width.md)`);
 // Every rule (inside media queries too) whose selector's last part is .cards itself, not something inside it.
 for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
   if (m[1].split(',').some((sel) => /\.cards(?![\w-])[^\s>+~]*$/.test(sel.trim())) && /display:\s*grid|grid-template/.test(m[2])) bad.push(`style.css: "${m[1].trim()}" makes .cards a grid; it is the two-column flow (Cards in common.rs), so cards move up with no holes`);

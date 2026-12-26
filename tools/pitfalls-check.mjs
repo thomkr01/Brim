@@ -1,74 +1,72 @@
-// Keeps every new pitfalls entry in a file of its own, so that two branches never change the same
-// pitfalls file and never stop a join (pitfalls/ci-release.md, "Two new pitfalls entries stopped a join").
-//  1. The old area files (pitfalls/<area>.md and crates/dashboard/ui/PITFALLS.md) take no new entries:
-//     each has at most the number of entries in OLD. An entry may be changed or removed there.
-//  2. A new entry is one file: pitfalls/<area>/<name>.md (the folder has the name of an area file) or
-//     crates/dashboard/ui/pitfalls/<name>.md. Its first line is "# <title>", and it has an "*Avoid:*"
-//     and a "*Check:*" line.
-//  3. A new area is a folder in pitfalls/ with a row in PITFALLS.md, not a new pitfalls/<area>.md.
-// Usage: node tools/pitfalls-check.mjs
+// Keeps the form of the pitfalls, so that a mistake is found by what somebody is about to do.
+//  1. One file holds one kind of mistake: pitfalls/<area>/<kind>.md, for the web app
+//     crates/dashboard/ui/pitfalls/<kind>.md. No other files stand there.
+//  2. A file begins with "# <title>" and has one line each, in this order, of When, Do, Why, Check and Seen.
+//     When has at most 20 words, because everybody reads the When lines of all kinds. No two kinds have the
+//     same title or the same When.
+//  3. Check names a check, or says "none" with "because". A file that it names in backticks exists.
+//  4. "## Cases" holds the cases, each under "### <title>", in alphabetical order. Two branches that add a
+//     case to the same kind then seldom change the same lines, so a join does not stop on them.
+// Usage: node tools/pitfalls-check.mjs [root]
 import fs from 'node:fs';
 import path from 'node:path';
 
-const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
-const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
-const ENTRY = /^(\*\*[^*].*\*\*\s*$|## )/;
-
-const OLD = new Map([
-  ['pitfalls/anti-nuke-guards.md', 25],
-  ['pitfalls/anti-nuke-panic.md', 15],
-  ['pitfalls/anti-nuke-restore.md', 44],
-  ['pitfalls/automod-links.md', 20],
-  ['pitfalls/automod-raids-filters.md', 37],
-  ['pitfalls/automod-raids-join.md', 50],
-  ['pitfalls/ci-release.md', 56],
-  ['pitfalls/dashboard-server-channels.md', 35],
-  ['pitfalls/dashboard-server-config.md', 29],
-  ['pitfalls/dashboard-ui.md', 6],
-  ['pitfalls/database.md', 33],
-  ['pitfalls/discord-api.md', 38],
-  ['pitfalls/jobs-concurrency.md', 64],
-  ['pitfalls/messages-emoji-builder.md', 7],
-  ['pitfalls/messages-emoji-literals.md', 1],
-  ['pitfalls/messages-emoji-safety.md', 26],
-  ['pitfalls/moderation.md', 32],
-  ['pitfalls/modules-other.md', 12],
-  ['pitfalls/permits-access-levels.md', 29],
-  ['pitfalls/permits-access-sessions-mcp.md', 27],
-  ['pitfalls/tests.md', 29],
-  ['pitfalls/tickets.md', 12],
-  ['crates/dashboard/ui/PITFALLS.md', 174],
-]);
-
+const root = process.argv[2] ?? path.join(path.dirname(new URL(import.meta.url).pathname), '..');
+const FIELDS = ['When', 'Do', 'Why', 'Check', 'Seen'];
 const faults = [];
-const folderOf = (f) => f === 'crates/dashboard/ui/PITFALLS.md' ? 'crates/dashboard/ui/pitfalls/' : f.replace(/\.md$/, '/');
+const seen = new Map();
 
-for (const [f, max] of OLD) {
-  const n = read(f).split('\n').filter((l) => ENTRY.test(l)).length;
-  if (n > max) faults.push(`${f}: ${n} entries, ${max} before. A new entry is a file of its own in ${folderOf(f)}.`);
-}
-
-const entryDirs = ['crates/dashboard/ui/pitfalls'];
-for (const e of fs.readdirSync(path.join(root, 'pitfalls'), { withFileTypes: true })) {
-  const rel = `pitfalls/${e.name}`;
-  if (e.isDirectory()) entryDirs.push(rel);
-  else if (!OLD.has(rel)) faults.push(`${rel}: a new area is a folder pitfalls/<area>/ with a row in PITFALLS.md.`);
-}
-
-for (const dir of entryDirs) {
-  if (!fs.existsSync(path.join(root, dir))) continue;
-  for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+const list = (dir) => fs.readdirSync(path.join(root, dir), { withFileTypes: true });
+const files = [];
+const take = (dir) => {
+  for (const e of list(dir)) {
     const rel = `${dir}/${e.name}`;
-    if (!e.isFile() || !e.name.endsWith('.md')) { faults.push(`${rel}: an entry is one .md file, not a folder or other file.`); continue; }
-    const lines = read(rel).split('\n');
-    if (!/^# \S/.test(lines[0])) faults.push(`${rel}: the first line is "# <title>".`);
-    if (!lines.some((l) => l.startsWith('*Avoid:*'))) faults.push(`${rel}: no "*Avoid:*" line.`);
-    if (!lines.some((l) => l.startsWith('*Check:*'))) faults.push(`${rel}: no "*Check:*" line.`);
+    if (e.isFile() && e.name.endsWith('.md')) files.push(rel);
+    else faults.push(`${rel}: a kind is one .md file, not a folder or other file.`);
   }
+};
+for (const e of list('pitfalls')) {
+  if (e.isDirectory()) take(`pitfalls/${e.name}`);
+  else faults.push(`pitfalls/${e.name}: a kind stands in the folder of its area, pitfalls/<area>/<kind>.md.`);
+}
+take('crates/dashboard/ui/pitfalls');
+
+const once = (what, text, rel) => {
+  const key = `${what} ${text.toLowerCase()}`;
+  if (seen.has(key)) faults.push(`${rel}: the same ${what} as ${seen.get(key)}. Put the case in that file.`);
+  else seen.set(key, rel);
+};
+
+for (const rel of files) {
+  const lines = fs.readFileSync(path.join(root, rel), 'utf8').split('\n');
+  const cases = lines.indexOf('## Cases');
+  const head = lines.slice(0, cases < 0 ? lines.length : cases).filter((l) => l.trim());
+  if (!/^# \S/.test(head[0] ?? '')) faults.push(`${rel}: the first line is "# <title>".`);
+  else once('title', head[0], rel);
+
+  const names = head.slice(1).map((l) => /^([A-Z][a-z]+): \S/.exec(l)?.[1] ?? l.slice(0, 30));
+  if (names.join() !== FIELDS.join()) {
+    faults.push(`${rel}: after the title comes one line each of ${FIELDS.join(', ')}. Found: ${names.join(', ')}.`);
+    continue;
+  }
+  const [when, , , check] = head.slice(1).map((l) => l.slice(l.indexOf(':') + 1).trim());
+  const words = when.split(/\s+/).length;
+  if (words > 20) faults.push(`${rel}: When has ${words} words, 20 at most.`);
+  once('When', when, rel);
+  if (/^none\b/.test(check) && !check.includes('because')) faults.push(`${rel}: Check says "none" with no "because".`);
+  for (const [, f] of check.matchAll(/`((?:tools|tests|scripts|crates|\.cargo)\/[\w./-]+)`/g)) {
+    if (!fs.existsSync(path.join(root, f))) faults.push(`${rel}: Check names ${f}, which does not exist.`);
+  }
+
+  if (cases < 0) { faults.push(`${rel}: no "## Cases".`); continue; }
+  const titles = lines.slice(cases).filter((l) => l.startsWith('### ')).map((l) => l.slice(4).toLowerCase());
+  if (!titles.length) faults.push(`${rel}: no case. A case begins with "### <title>".`);
+  const late = titles.findIndex((t, i) => i && t < titles[i - 1]);
+  if (late > 0) faults.push(`${rel}: "${titles[late]}" comes before "${titles[late - 1]}" in the alphabet.`);
 }
 
 if (faults.length) {
   console.log(`pitfalls-check: ${faults.length} faults:\n` + faults.join('\n'));
   process.exit(1);
 }
-console.log('pitfalls-check: OK');
+console.log(`pitfalls-check: OK, ${files.length} kinds`);

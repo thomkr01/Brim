@@ -626,7 +626,7 @@ async function extras(browser) {
       // Compatibility check and the Overview with an issue that Brim cannot fix.
       await fetch(`${mock}/_strict/as_owner`, { method: 'POST', body: JSON.stringify({ method: 'PATCH', path: `/guilds/${G}/roles/400000000000000008`, body: { permissions: '8' } }) });
     }
-    // Error toast stays until clicked (PITFALLS 6).
+    // Error toast stays until clicked (ui/pitfalls/button-with-nothing-to-do.md).
     await page.goto(`${base}/#/${G}/notes`);
     await settle(page);
     // No member picked: the server refuses the note.

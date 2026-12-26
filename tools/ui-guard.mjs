@@ -1,11 +1,11 @@
 // Fails when the dashboard can drop a choice before it is saved without a question
-// (crates/dashboard/ui/pitfalls/setup-closed-with-no-question.md).
+// (crates/dashboard/ui/pitfalls/typed-text-lost.md).
 //   node tools/ui-guard.mjs
 // - src/*.rs with a Save, Create, Apply or Send button registers with the leave guard (guard.rs).
 // - A Cancel or Close button, and a window's `close`, does not only switch a signal off: it goes
 //   through the guard's `Editor::close` (or a function that does).
 // - What counts as unsaved is asked of same.rs (`same`, `same_draft`), never of a plain `!=`: that calls
-//   a list in another order or a value set back a change (crates/dashboard/ui/pitfalls/set-back-still-unsaved.md).
+//   a list in another order or a value set back a change (crates/dashboard/ui/pitfalls/unsaved-shown-wrong.md).
 // A place with nothing to lose is listed below with the reason.
 import { readFileSync, readdirSync } from 'node:fs';
 

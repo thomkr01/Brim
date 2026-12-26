@@ -1623,7 +1623,7 @@ mod number_tests {
 
     /// A channel the mock makes gets an id from the test's own base. A fixed id is the same in every
     /// test, and `tickets.channel_id` is unique over all servers, so two tests that ran together saved
-    /// the same id and one failed by chance (pitfalls/tests.md, "Tickets tests failed with a duplicate channel id").
+    /// the same id and one failed by chance (pitfalls/tests/shared-ids-or-rows.md, "Tickets tests failed with a duplicate channel id").
     #[test]
     fn a_made_channel_id_comes_from_the_test_base() {
         fn walk(dir: &std::path::Path, out: &mut Vec<String>) {

@@ -1,0 +1,46 @@
+# A refusal, an outage and "not found" were treated as one
+
+When: Code reads the error of a Discord call.
+Do: 404 means gone, other 4xx refused, 429 and 5xx mean try again. Use `http_err::member`, `refused`, `best_effort`. For a gone thing read Discord's error `code` too.
+Why: Every error was read as the most common one.
+Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Seen: Discord calls, Message Builder.
+
+## Cases
+
+### A 429 counted as a refusal.
+
+`http_err::refused` took every 4xx as "Discord says no", also 429, so a rate-limited call was dropped and not tried again. *Avoid:* `refused` leaves out 429; a 429 is Discord's pace and is tried again.
+
+### A Discord outage is not a refusal.
+
+`commands::apply_dm` turned every failed Discord call, a 502 too, into a refusal reply. A job that bans through it (Ban Sync copy) marked the row skipped and never retried. The error arm did not tell "Discord said no" (4xx) from "Discord did not answer" (5xx, timeout).
+*Avoid:* only a 4xx is a refusal (`http_err::refused`); anything else returns `Err`, so jobs retry and commands show "Something went wrong". Other `http_err::why` uses are fine: `confirm`, `reports`, `appeals`, `slash`, `tickets::dm` answer a person who can press again; `verify::deleted` sends the failure to the owner; `joingate::punish` returns the error after its log, so the job retries.
+Join and voice raid punishments only logged the error in a loop, so a 5xx left the raider in. They go through `joingate::punish_or_retry`, which queues a `raid_punish` job for anything not a refusal. A retry is safe only when the error means the action did not happen: `joingate::finish` returned its Join Gate log's error, so a ban that worked plus a failed log was punished again. `finish` only warns now; Warn (case written first) is never retried; the job skips whoever is immune or allowed by then; `raiders::allow` (every unban, ban appeal, Allow) drops a pending retry.
+
+### A gone webhook looked like a gone message.
+
+Discord answers 404 for both "Unknown Webhook" (10015) and "Unknown Message" (10008). Treating every 404 as "copy deleted" hid live copies from the Sent log, and Delete left them up. *Avoid:* read Discord's error `code`, not only the status; delete a copy as the bot when its webhook is gone, and keep a webhook while copies it posted are still up.
+
+### A saved id can point at something deleted in Discord.
+
+Config keeps ids after the role or channel is gone (deleted by hand, backup restore). Auto Setup answered "internal error": the saved Quarantine role was deleted, the PATCH got 404, the whole setup stopped. With the role deleted, each quarantine PATCHed a list holding the dead id, Discord refused it, and no human could be quarantined.
+*Avoid:* treat a 404 on a saved id as "missing" and make it again (`sections::create` checks an existing id first); never let a 404 on reuse fail a whole setup. `quarantine_as` reads the live roles, leaves a missing quarantine role out (the member is stripped to their managed roles) and posts "Quarantine role missing" in the anti-nuke log. The hold and the live containment check use the same `quarantine_parts`.
+Other half: a revert, panic restore or backup load makes the object again with a new id while the config names the old one, and a deleted log channel was already dropped from `logging` (`forget_log_channel`), so logs, catch, tickets and the quarantine role stay broken.
+*Avoid:* every restore passes its old-to-new id map to `relink::relink` (`backup::recreate`, `backup::restore`). It swaps the id everywhere in the config and in `permit_roles` as one config version, and puts back the log routes of the version just before the deletion (the version before the bot's `forget_log_channel` version, never an older one, so a route staff removed on purpose does not come back; a slot that version had empty stays empty). The lookup is per deleted channel (`forget_log_channel` writes one version per channel). `relink` takes the image and looks up only ids that were channels in it (`relink::channels`); the `permit_roles` swap covers every id.
+
+### Not every member lookup error means "not a member".
+
+All `guild_member` errors (5xx, timeouts) were read as "left the server". Staff then lost their permit level for that event, so automod or anti-nuke could act on them.
+*Avoid:* use `http_err::member`. Only a 404 means not a member. Other errors propagate.
+
+### One missing permission stopped every punishment in a server.
+
+The refused-calls guard was per server, so a raid without Ban Members also stopped kicks and timeouts, and the join lock let joiners in. *Avoid:* `discord_health` counts and blocks per server and per punishment (its permission bit).
+
+A member's reaction stays on a message after they leave. `rr_picks` was deleted at the leave, so after a rejoin the catch-up read the old reaction as a new one and gave the role back. *Avoid:* keep the record of a reaction for as long as the reaction can stand; do not tie it to the membership. The record then has to go everywhere the reaction goes: a deleted message or channel, a role taken off the menu. *Check:* `a_rejoin_gets_no_role_back_from_an_old_reaction`, `a_pick_goes_with_its_reaction`.
+
+### Swallowed errors hide missing permissions.
+
+`.await.ok` dropped real failures, so a punishment Discord refused left no trace.
+*Avoid:* use `http_err::best_effort`. It stays quiet only for 404 and closed DMs (50007) and logs everything else. Failed automod actions go to the log with `action_failed`.

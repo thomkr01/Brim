@@ -1,0 +1,29 @@
+# A restore did not carry a new id to every place
+
+When: A role or channel is made again and gets a new id.
+Do: Carry the id to locks, overwrites, settings and waiting jobs. Skip an entry whose old and new id are the same. Judge the new role as a lock would.
+Why: Each user of the old id is in another table.
+Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Seen: restore and undo.
+
+## Cases
+
+### A restore overwrote what the lock had saved
+
+The id map of a restore also names each role that it found in its place, as an entry from the id to the same id. `relink_roles` took these for roles that were made again and saved their locked permissions over the ones from before the lock. After a nuke revert during a lock, the unlock gave @everyone and the main roles nothing back.
+*Avoid:* a user of an id map skips the entries where the old id and the new id are the same.
+*Check:* `a_role_made_again_gets_its_channels_back` compares the permissions of @everyone after the unlock.
+
+### A role from before the lock came back open
+
+A main role was deleted, then the server was locked, and then a restore made the role again. The lock did not know the role, so the role came back with the backup's permissions and members with it could write. `relink_roles` moved only the entries that a lock already had. A staff role that came back in the same way could not write during the lock.
+
+*Avoid:* `relink_roles` also plans each new role that a lock does not know (`plan`), with the permissions as they are without the locks, and saves it in the snapshot before it changes the role. The unlock then gives it back.
+
+*Check:* the test `a_role_made_again_during_a_lock_is_locked_too` (crates/bot/src/lockdown/exact_tests.rs).
+
+### A role that was made again saw no channel
+
+Discord takes a deleted role out of every channel and sends no event for the channels. A nuke revert and a panic restore made the role again and gave its access only to the channels that they also made again. The channels that were still there kept nothing, so members with the new Member role saw nothing.
+*Avoid:* `backup::give_back` puts the overwrites of a role that was made again on the channels that are still there. It gives no more than the role had when it was deleted (`live::Servers::had`), so a channel that staff closed since the backup stays closed. What a lock holds moves to the new role in `lockdown::relink_roles`, locked.
+*Check:* `a_role_made_again_gets_its_channels_back` (an older backup, a channel lock, a hidden server).

@@ -1,4 +1,0 @@
-# A raid over the edge of a gap was not one raid
-The joins made while Brim was offline or not connected had a raid count of their own. A raid with half its joins in the gap was not found, the raiders of a gap in a raid stayed, and a raid found in the gap was over for the live joins. Root cause: two detectors for one stream of joins, and neither knew the other. The check of the gap also waited for the end of the raid.
-*Avoid:* the detector of a gap starts from the live one (`RaidDetector::for_gap`), made before the next live join drops the older ones (`joingate::note_gap`). Live joins go to both (`seen_live`), and what the gap finds goes back (`learn`). A raid that one of them knows is never started again by the other.
-*Check:* `a_raid_over_the_edge_of_a_gap_is_found` and `a_gap_in_a_raid_belongs_to_that_raid` (join.rs), `a_raid_goes_on_over_a_gap` (lifecycle_tests.rs).

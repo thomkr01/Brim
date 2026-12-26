@@ -1,0 +1,40 @@
+# A stored role or channel id pointed at something deleted
+
+When: Code uses a role or channel id from the config or the database.
+Do: Check it against Discord's list first (`channel_access::alive`, `live_staff`). Give a missing channel an Overview row with a fix. A check looks at all roles that must be there.
+Why: "The list is not empty" was read as "it is there".
+Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Seen: Channel Setup and Auto Setup, jobs, tickets.
+
+## Cases
+
+### A channel lock did not follow a channel that a restore made again (2026-12-09).
+
+A restore makes a deleted channel again with a new id and the backup's overwrites. The channel lock still pointed at the old id, so the new channel was open and the unlock touched a channel that was gone. *Avoid:* after a restore or recreate, `lockdown::relink_channels` moves each channel lock and its timed unlock to the new id (`store::move_lock`) and locks the new channel; the prior state is the new channel's own overwrites.
+
+### A channel set up for an old main role kept current members out, and nothing saw it.
+
+Information was made while the saved main role was one deleted in Discord; the Member role came later. Information denied @everyone View and let in no current role, and `info_overwrites` returned nothing once @everyone was denied, so the Overview row, its Fix and Auto Setup all left it hidden. The verification channel had the gap the other way: made before the Member role existed, verified members kept seeing it, and the wizard's "Setup channel" reused it without its overwrites.
+*Avoid:* a check of a channel Brim owns tests every role it must hold, not only whether @everyone is kept out; a reused channel gets the overwrites a new one would. `info_overwrites` (main roles get View and History, lose Send and threads unless allowed) and `verify_overwrites` (each role verification gives is denied View) are used by Auto Setup, the wizard, the Overview row and its Fix. The catch channel already merges current main roles (`catch_overwrites`); open channels stay skipped when @everyone is denied and no main role is let in (that is how a private channel looks). The ticket log channel moves into Logs when elsewhere (`logs_back`, Overview row "Ticket log not with the other logs").
+
+### A deleted catch channel stayed set, and every save logged a failed warning post.
+
+Nothing noticed a catch channel deleted in Discord: no Overview row and no fix, and `catch::post_notice` (run after each save) logged "404 Unknown Channel" each time. *Avoid:* a stored channel Brim depends on gets an Overview row when it is gone (`catch_gone_check`), with a fix that makes it again in the shape Auto Setup makes (`sections::make_catch`, shared with the catch setup button); background posts into a gone channel return quietly and leave the telling to that row.
+
+### A deleted panel category stopped every ticket of that panel.
+
+`panel::open` and `public::ensure` used the saved category id as is, so after staff deleted it every create failed with a vague error. *Avoid:* as in "A saved id can point at something deleted": `tickets::category_live` (cache, then Discord, only 10003 is gone) before using a panel category, else the ticket category through `ensure_category`, which `public::ensure` also calls.
+
+### A role id saved in the config can point at a role deleted in Discord.
+
+Auto Setup and Create Member role made a Member role only when the main-role list was empty. A deleted main role kept its dead id, so no Member role was made, the Overview "Main roles" check passed, "Move to main roles" stopped with "none of the main roles exist any more", and the same dead id as verification role gave members who passed the captcha no role.
+*Avoid:* a check or "make it if missing" step tests that the saved role still exists in Discord, not only that the list is not empty. `checks` counts only live main and verification roles. `member_role_named` drops dead main and verification role ids before deciding; verification whose roles were all deleted gets the main role (verification with no role does nothing). Quarantine and staff roles already check this (`quarantine_missing`, `staff_roles` `alive`); EVERYONE_TO_MAIN skips dead main roles; channel gates (`channel_access::blocked`) count members without a live main role, so a dead id blocks them.
+
+### A stored staff role deleted in Discord broke the channel fixes, and Fix All called it fixed.
+
+The Overview row "Staff cannot use their channels" looked only at staff roles Discord still has, but its Fix and the Information part of "Channels without the standard permissions" wrote overwrites for every stored staff role (permit and level roles). A deleted one gave 404 and an "internal error" toast, and `info_access` stopped each Information channel at that write (staff go first), so members never got Information. That Fix answered ok with a `failed` count the page ignored, so Fix All counted it as fixed and the row stayed.
+*Avoid:* every write of a stored role id checks it against Discord's role list first (`channel_access::alive`, `live_staff`, shared by the row and the fixes). A refused write says which channel and role and why (`channel_access::put`); an unexpected error names the issue, not "internal error" (`internal_text`, never the URL). A refused staff write in Information does not stop the member writes there (only a member or bot write does; @everyone's deny comes last). A fix that answers ok with `failed` or `catch_stays` shows as partly fixed (`refused` in the Overview page). The quarantine channel fix refuses with a plain reason when the stored quarantine role was deleted. `staff_access`, `information`, `info_access`, `verify_access` filter; the standard set and catch channel already stop when a main role is gone; Auto Setup's own staff roles are made in the same run.
+
+### A ticket pinged and gave access to roles that no longer exist (`@unknown-role`).
+
+Nothing removes a permit role row (`permit_roles`) when the Discord role is deleted or re-made, and the stored ids in `tickets.ping_roles` and a panel's `ping_roles` go stale the same way. `tickets::staff_roles` (channel overwrites, at creation and in the public-channel resync) and `panel::ping_staff_roles` (the staff ping of every ticket) read those rows as they were, so the intro showed two `@unknown-role` mentions and the overwrites carried dead ids. The dashboard's role picker lists only live roles, so a dead id stays in the saved value with no way to untick it (not changed: the picker's list can be stale, and dropping unlisted ids there could remove a valid new role; the bot skips dead ids instead). *Avoid:* every place that mentions or grants access to a stored role id first drops ids the server no longer has (`tickets::live_roles` / `live_ids`, which keep the list when the role lookup fails); the same for a new role mention anywhere else. The DB rows stay: `relink` re-points them when Auto Setup or the Overview Fix remakes a role. Checked: every `staff_roles`, `ping_staff_roles`, `ping_roles` and `<@&` in `tickets/`. Role pings in other modules read roles from config the dashboard validates at save, not from permit rows; not changed. Also: the ticket type is in the channel name (`name-type-number`, `tickets::kind_name`, set at creation for a panel type and in `workflow::set_kind` for every later change). Discord allows two renames per 10 minutes per channel: a refused or slow rename (5 s limit) is only logged and the type change stands. Nothing finds a ticket by its channel name (lookups use `channel_id`).

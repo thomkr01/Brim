@@ -33,4 +33,4 @@ It needs postgresql-16, trunk, and Node with Playwright (`NODE_PATH` set to the 
 
 ## Pitfalls
 
-`MAP.md` shows where things are. `PITFALLS.md` lists the bugs that are fixed and why they happened.
+`MAP.md` shows where things are. `PITFALLS.md` says how to find the mistakes that were made before, and why they happened.
