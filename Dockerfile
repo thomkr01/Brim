@@ -90,7 +90,7 @@ FROM postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac
 
 # The GitHub CLI, which checks the Sigstore signature of a build record (scripts/attest.sh). Pinned by
 # the checksum in scripts/verifier.pin: the download fails the build when it differs.
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS ghcli
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS ghcli
 COPY scripts/verifier.pin /verifier.pin
 RUN . /verifier.pin \
  && case "$(uname -m)" in aarch64) a=arm64; s=$GH_SHA256_ARM64 ;; x86_64) a=amd64; s=$GH_SHA256_AMD64 ;; *) exit 1 ;; esac \
