@@ -2,10 +2,13 @@
 // (crates/dashboard/ui/pitfalls/placed-by-hand.md, design README "Centring").
 //   node tools/ui-centring.mjs
 // The check reads the style rules and the page code. It never measures a screen.
-// - vertical-align: only keywords. A number or em is a hand-set baseline nudge.
+// - vertical-align: only keywords, on any element. A number or em is a hand-set baseline nudge.
 // - position:relative with top, bottom, left or right: a nudge.
 // - A negative margin on a control, icon, chip, tab or row: a nudge.
-// - float:left or float:right on a switch, chip, icon, button or nav row: use a flex row with margin-left:auto.
+// - float:left or float:right on any element: use a flex row with margin-left:auto. Only a picture that the text flows around may float.
+// - ::before and ::after get every rule above. A zero-height line break in a flex row is no exception: it gets the row gap, not a negative margin.
+// - src/*.rs: an inline style (style="..." or style=format!(...)) sets no hand position: vertical-align, float, margin, top, left,
+//   right, bottom or transform with a fixed number. A position computed from a value ({x}) is an anchor (a popup at the pointer).
 // - A hover that moves the box (translate or scale): hover is a layer (outline or colour), never a jump.
 // - position:absolute with top/left/right/bottom offsets on an icon, a button or a chip, other than the listed corners.
 // - A rule that sets padding, min-width or line-height on `button` and is at least as strong as the icon-only rule:
@@ -84,8 +87,8 @@ const ALLOW = [
   [/^\.embed \.x$/, 'corner anchor of the embed close'],
   // The knob sits inside the switch track by flex; the thumbnail slot and the popup anchors are anchors.
   [/^\.thumbslot|\.popbg|\.pop$|\.cpop$|^\.toast|^\.dialog|^\.ovl|^\.modal/, 'anchored layer'],
-  // A zero-height line-break spacer inside a flex row that cancels the row gap above it.
-  [/::after$/, 'flex line-break spacer'],
+  // The mascot pose beside a card text: a picture that the text flows around.
+  [/^\.pose-side$/, 'picture in the text flow'],
   // Stars and decorative layers of the front page and login are art, not content.
   [/^\.star|\.stars|\.sky|\.scene|\.glow|^\.bg\b/, 'decor'],
 ];
@@ -106,7 +109,7 @@ rules.forEach((r, idx) => {
     if (allowed(sel)) continue;
     // vertical-align
     const va = d['vertical-align'];
-    if (va && !/^(baseline|middle|top|bottom|text-top|text-bottom|sub|super|inherit|initial)$/.test(va) && ICONISH.test(sel)) {
+    if (va && !/^(baseline|middle|top|bottom|text-top|text-bottom|sub|super|inherit|initial)$/.test(va)) {
       fail('hand baseline offset', where, `${sel} { vertical-align:${va} }`);
     }
     // relative nudges
@@ -118,7 +121,7 @@ rules.forEach((r, idx) => {
       if (d[k] && /(^|\s)-\d*\.?\d+(px|em)\b/.test(flat(d[k])) && ICONISH.test(sel)) fail('negative margin', where, `${sel} { ${k}:${d[k]} }`);
     }
     // floats inside rows
-    if (/^(left|right)$/.test(d.float || '') && /(\.sw\b|\.chip\b|\.i\b|\bbutton\b|\bnav\b|\.mini\b)/.test(sel)) fail('float in a row', where, `${sel} { float:${d.float} }`);
+    if (/^(left|right)$/.test(d.float || '')) fail('float in a row', where, `${sel} { float:${d.float} }`);
     // hover that moves the box
     if (/:hover/.test(sel) && !/\.bubble\b/.test(sel) && /translate|scale/.test(d.transform || '')) fail('hover moves the box', where, `${sel} { transform:${d.transform} }`);
     // absolute offsets on small parts
@@ -171,6 +174,22 @@ for (const f of readdirSync(SRC).filter((n) => n.endsWith('.rs'))) {
   for (const m of text.matchAll(/<button\b(?:(?!<button\b)[\s\S])*?>\s*\{crate::icons::icon\("close"\)\}\s*<\/button>/g)) {
     const line = text.slice(0, m.index).split('\n').length;
     if (!bad.some((b) => b.startsWith(`src/${f}:${line}:`))) fail('hand-written close cross', `src/${f}:${line}`, 'use CloseButton (common.rs)');
+  }
+}
+
+// An inline style sets no hand position: a fixed number on a position property. A value computed from a variable
+// (`left:{x}px`) is an anchor and stays.
+for (const f of readdirSync(SRC).filter((n) => n.endsWith('.rs'))) {
+  const text = readFileSync(new URL(f, SRC), 'utf8');
+  for (const m of text.matchAll(/style=(?:"([^"]*)"|(?:move \|\| )?(?:\{[^"]*)?format!\("([^"]*)")/g)) {
+    const style = m[1] ?? m[2];
+    for (const d of style.split(';')) {
+      const k = d.indexOf(':');
+      if (k < 0) continue;
+      const [prop, val] = [d.slice(0, k).trim(), d.slice(k + 1).trim()];
+      if (!/^(vertical-align|float|margin(-[a-z]+)?|top|left|right|bottom|transform|inset)$/.test(prop) || val.includes('{')) continue;
+      if (/-?\d*\.?\d+(px|em|rem|%)?\b/.test(val) && !/^0(px)?$/.test(val) || /^(left|right)$/.test(val)) fail('hand position in an inline style', `src/${f}:${text.slice(0, m.index).split('\n').length}`, `style ${prop}:${val}; use a class that centres by layout`);
+    }
   }
 }
 

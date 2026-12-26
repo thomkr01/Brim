@@ -1149,7 +1149,7 @@ body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([styl
 .row > .tog { display:flex; align-items:center; gap:var(--space-12); margin:0; min-width:0; } .row > .tog label { flex:0 1 auto; } /* a long label wraps on a phone, the switch stays in view */ .fside code { min-width:0; }
 /* List card: the title and the grey line on the left. On a phone the label with its switch and all buttons sit on their own rows under them. On a wider screen the buttons stand together on the right, centered next to the text, and the red button (Cancel) is alone under them; with a switch, the switch is alone on top and all buttons, the red one last, are under it. The card is `.card > .row` holding `.grow` and a button group; one rule for every list card. */
 @media (min-width:601px) {
-  .card > .row:has(> .grow):has(> .row) > .row { align-self:center; justify-content:flex-end; } .card > .row:has(> .grow):has(> .row) > .row:has(> .danger)::after { content:""; flex:1 0 100%; order:2; height:0; margin:-4px 0 0; }
+  .card > .row:has(> .grow):has(> .row) > .row { align-self:center; justify-content:flex-end; } .card > .row:has(> .grow):has(> .row) > .row:has(> .danger)::after { content:""; flex:1 0 100%; order:2; height:0; }
   .card > .row:has(> .grow):has(> .row) > .row > :not(.danger) { order:1; } .card > .row:has(> .grow):has(> .row) > .row > .danger { order:3; margin-left:auto; }
   .card > .row:has(> .grow):has(> .row) > .row:has(> .tog)::after { display:none; } .card > .row:has(> .grow):has(> .row) > .row:has(> .tog) > .danger { order:1; margin-left:0; } .card > .row:has(> .grow):has(> .row) > .row > .tog { order:0; flex:1 0 100%; display:flex; align-items:center; justify-content:flex-end; }
 }
