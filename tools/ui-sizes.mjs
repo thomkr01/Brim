@@ -14,6 +14,7 @@
 // - src/*.rs: every <table> has class "data" (the table card: one header style, labelled rows on a phone; owner decision 2026-11-20).
 // - style.css: `.cards` is the column flow (Cards in common.rs), never a CSS grid or CSS columns (owner decisions 2026-11-20 "no empty spaces",
 //   2026-12-15 "as short as possible"); Cards takes no hand weights.
+// - src/*.rs: no menu dots (⋮, ⋯, icon "more") outside common.rs: MENU_DOTS is the one mark of a row menu (design README, "Row menu").
 // - src/*.rs: no `type="color"` input outside colorpick.rs: ColorField is the one colour box (design README, "Colour picker").
 // - src/*.rs and style.css: every folded part shows FoldArrow from common.rs; no other arrow turns (design README, "Fold arrow").
 // - src/*.rs: a `.pick` (a short scroll box of chips) never holds rows; a list of rows is `.rows` (ui pitfall "Rows in a chip box ran out of their cards").
@@ -113,6 +114,7 @@ for (const f of readdirSync(new URL('src/', UI))) {
     if (/\bstyle=["']/.test(line)) bad.push(`src/${f}:${i + 1}: fixed style="..." attribute, use a class`);
     if (f !== 'common.rs' && !/aria-label="more"/.test(line) && (/>"\+[^"]*"<\/button>/.test(line) || /\blabel="\+/.test(line))) bad.push(`src/${f}:${i + 1}: a "+" button, use AddButton from common.rs`);
     if (/<table\b/.test(line) && !/<table class="(?:[^"]*\s)?data(?=[\s"])/.test(line)) bad.push(`src/${f}:${i + 1}: a table without class "data", use the table card (table.data inside a card)`);
+    if (f !== 'common.rs' && /"(⋮|⋯)"|icon\("more"\)/.test(line)) bad.push(`src/${f}:${i + 1}: menu dots of its own, use MENU_DOTS from common.rs`);
     if (f !== 'colorpick.rs' && /type="color"/.test(line)) bad.push(`src/${f}:${i + 1}: a system colour input, use ColorField from colorpick.rs`);
     if (f !== 'msgrules.rs' && /<datalist\b|<input[^>]*\slist=/.test(line)) bad.push(`src/${f}:${i + 1}: a datalist input, use ListPick from form.rs (the one picker)`);
     if (/<select\b[^>]*(channel|role|categor)/i.test(line) && !/aria-label="Raider List category"|CATEGORIES/.test(line)) bad.push(`src/${f}:${i + 1}: a select for a channel, role or category, use ListPick from form.rs (the one picker)`);

@@ -973,7 +973,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 }
             };
             view! { <details class="rowmenu" class:up=up on:click=|e| e.stop_propagation() on:touchstart=|e| e.stop_propagation()
-                on:keydown=|e| { e.stop_propagation(); if e.key() == "Escape" { if let Some(d) = event_target::<web_sys::Element>(&e).closest("details").ok().flatten() { let _ = d.remove_attribute("open"); } } }><summary class="link" title="More" aria-label="more actions">"⋮"</summary><div>
+                on:keydown=|e| { e.stop_propagation(); if e.key() == "Escape" { if let Some(d) = event_target::<web_sys::Element>(&e).closest("details").ok().flatten() { let _ = d.remove_attribute("open"); } } }><summary class="link" title="More" aria-label="more actions">{crate::common::MENU_DOTS}</summary><div>
                 // Rename and Delete live here and not as row buttons: a row holds nothing hidden, so its badges stand next to this menu.
                 <button on:click=move |e| { close(&e); editing.set(Some((m4.clone(), false))) }>"Rename"</button>
                 <button disabled={at == 0} on:click=move |e| { close(&e); step(m1.clone(), p1.clone(), false) }>"Move up"</button>

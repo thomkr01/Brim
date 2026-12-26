@@ -468,7 +468,7 @@ pub fn Commands() -> impl IntoView {
                             {move || (entry("prefix") == false).then(|| view! { <span class="chip warn" title="The prefix form is turned off on this server">"Prefix off"</span> })}
                             {move || (has_slash && entry2("slash") == false).then(|| view! { <span class="chip warn" title="The slash form is turned off on this server">"Slash off"</span> })}
                             <span class="chip">{s(&c["who"])}</span>{no.then(|| view! { <span class="chip warn" title="Your permit on this server does not include this command">"No access"</span> })}
-                            {edit.then(|| view! { <button class="ghost kebab" aria-label=format!("settings for {n5}") title="Settings on this server" on:click=move |e| { e.prevent_default(); e.stop_propagation(); start(n3.clone(), safety, has_slash) }>"⋮"</button> })}
+                            {edit.then(|| view! { <button class="ghost kebab" aria-label=format!("settings for {n5}") title="Settings on this server" on:click=move |e| { e.prevent_default(); e.stop_propagation(); start(n3.clone(), safety, has_slash) }>{crate::common::MENU_DOTS}</button> })}
                         <crate::common::FoldArrow /></summary>
                         <div class="cmd-body">
                         {(!s(&c["who"]).is_empty()).then(|| view! { <p><b>"Who may use it"</b>" "{s(&c["who"])}</p> })}

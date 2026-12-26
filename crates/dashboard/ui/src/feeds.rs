@@ -576,7 +576,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                 <span class="sp"></span>
                 {move || (busy.get() && doing.get().starts_with(&format!("{i3}:"))).then(|| view! { <Working /> })}
                 {admin().then(|| view! {
-                    <details class="rowmenu"><summary aria-label=format!("actions for {}", name_of(&f4))>{icon("more")}</summary><div>
+                    <details class="rowmenu"><summary aria-label=format!("actions for {}", name_of(&f4))>{crate::common::MENU_DOTS}</summary><div>
                         {menu_btn("Send latest", Box::new(move || act(format!("{i2}/ask"), json!({"what": "test"}), format!("{i2}:ask"), "Sending. Brim posts the latest item within 30 seconds.")))}
                         {(hook && state == "broken").then(|| { let i = id.clone(); menu_btn("Turn on again", Box::new(move || act(format!("{i}/ask"), json!({"what": "check"}), format!("{i}:ask"), "Feed on again. New events post from now."))) })}
                         {hook.then(|| menu_btn("Show setup", Box::new(move || setup.set(Some(f5.clone())))))}

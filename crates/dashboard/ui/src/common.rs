@@ -3318,3 +3318,6 @@ pub(crate) fn shown_id(id: &str) -> String {
         id.into()
     }
 }
+
+/// The one mark of a row menu or a row's settings button: three standing dots. Every page uses this and draws no dots of its own (tools/ui-sizes.mjs).
+pub const MENU_DOTS: &str = "⋮";

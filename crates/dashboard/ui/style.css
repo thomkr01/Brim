@@ -950,8 +950,8 @@ main[data-old] *, main[data-old] *::before, main[data-old] *::after { animation:
 .feeds .fhead { flex-wrap:wrap; gap:var(--space-12); margin-bottom:var(--space-12); }
 .feeds-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:var(--space-12); }
 .frow { display:flex; align-items:center; gap:var(--space-12); padding:var(--space-12) var(--space-20); background:var(--b2); border:1px solid var(--line); border-radius:var(--radius-card); } .frow:hover { border-color:var(--muted); } .frow.off .fmain { opacity:.7; }
-.frow .ico, .frow .rowmenu summary { width:24px; height:24px; display:grid; place-items:center; flex:none; } .frow .ico .i, .frow .rowmenu summary .i { width:20px; height:20px; display:block; } .frow .fmain { min-width:0; } .frow .fmain .chip { margin-left:var(--space-8); }
-.frow .rowmenu { margin:0; } .frow .rowmenu summary { width:40px; height:40px; border-radius:50%; padding:0; } .frow > button { flex:none; white-space:nowrap; }
+.frow .ico, .frow .rowmenu summary { width:24px; height:24px; display:grid; place-items:center; flex:none; } .frow .ico .i { width:20px; height:20px; display:block; } .frow .fmain { min-width:0; } .frow .fmain .chip { margin-left:var(--space-8); }
+.frow .rowmenu { margin:0; } .frow .rowmenu summary { width:40px; height:40px; border-radius:50%; padding:0; font-size:var(--fs-ui); } .frow > button { flex:none; white-space:nowrap; }
 /* A phone (owner's layout): icon, title and switch on the top line (the title wraps); the details
    and error lines under it use the whole width of the row; the ⋯ menu and Edit on the last line at
    its right end. `.fmain` gives its lines to the grid (`display:contents`). */

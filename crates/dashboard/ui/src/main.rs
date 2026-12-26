@@ -758,7 +758,7 @@ fn History(guild: String) -> impl IntoView {
     }
 }
 
-/// Closes every open dropdown (header menus and row ⋯ menus), except the one whose button `click`
+/// Closes every open dropdown (header menus and row ⋮ menus), except the one whose button `click`
 /// hit (the browser toggles that). A click inside an open menu's list is outside its button, so a
 /// list must stop its own clicks (Channel Setup) or close itself after a choice (Feeds).
 fn close_menus(click: Option<web_sys::EventTarget>) {
