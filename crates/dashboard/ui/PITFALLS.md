@@ -404,9 +404,9 @@ The table scrolled sideways inside its card, but the columns still shrank first:
 
 ## The sidebar lists modules, not pages
 
-The sidebar has a few general links and one line per module; a module's parts are rows on its module page (`#/<server>/module/<slug>`). A page not in a NAV group has no row, and the e2e sweeps (`dashboard.js`, `deep.js`) find pages through the sidebar and module rows, so it would never be tested.
+The sidebar has a few general links and one line per module; a module's parts are rows on its module page (`#/<server>/module/<slug>`), or tabs when the module is one page (`ONE_PAGE`). A page not in a NAV group has no row, and the e2e sweeps (`dashboard.js`, `deep.js`) find pages through the sidebar and module rows, so it would never be tested.
 
-*Avoid:* a new page goes into a NAV group in `main.rs` (the header search, breadcrumb and module page read it) and gets a one-line `blurb` in `modules.rs`. A part with an on/off switch is added to `modules::flag` so the row shows "Set up" while it is off. Old links `#/<server>/<page>` keep working; never remove a route.
+*Avoid:* a new page goes into a NAV group in `main.rs` (the header search, breadcrumb and module page read it) and gets a one-line `blurb` in `modules.rs`. A part with an on/off switch is added to `modules::flag`, so its row has the switch and its page the "is off" line. Old links `#/<server>/<page>` keep working; never remove a route.
 
 - **Reading `access` inside the route closure rebuilt the page on every access fetch.** `module_of(.., |k| access.of(k) ..)` ran inside the `move ||` that builds the page, so it tracked `access.pages`; access is fetched again on each page change, so the page was rebuilt a moment after it appeared and typed text was lost. The `page_access` memo exists to prevent this. *Avoid:* inside the route closure read access only through `page_access`; wrap any other access read in `untrack(..)`.
 

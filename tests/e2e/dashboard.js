@@ -129,6 +129,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
   links.push(links[0].replace(/^(#\/\d+\/).*/, '$1raider_matches'));
   links.push(links[0].replace(/^(#\/\d+\/).*/, '$1mod_stats'));
   links.push(links[0].replace(/^(#\/\d+\/).*/, '$1stats/recent'));
+  for (const p of ['antinuke_filters', 'tickets/publish', 'tickets/cases', 'tickets/stats', 'logging/discord/essential', 'logging/brim/customize']) links.push(links[0].replace(/^(#\/\d+\/).*/, `$1${p}`));
   links.push('#/commands', '#/update', '#/raiders', '#/raider-appeal');
   console.log(`${links.length} pages`);
   const check = async (page, errors, h) => {
@@ -745,6 +746,66 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     after = await (await fetch(`${mock}/sent`)).json();
     if (!after.some((m) => m.path === `/channels/300000000000000002/permissions/${gid}`)) failed.push(`log setup: public Logs category not made private (${setup})`);
   });
+  await part('Pages that are off', async () => {
+    // One line at the top says it, with a button that turns the page on; the cards say nothing.
+    const at = (p) => page.goto(`${base}/#/${gid}/${p}`);
+    const saved = (k) => psql(`select coalesce(config #>> '{${k}}', 'null') from guild_config where guild_id = ${gid} order by version desc limit 1`);
+    const line = page.locator('main .note.offline');
+    for (const p of ['raider_list', 'joinraid']) {
+      if (saved(`${p},enabled`) === 'true') { failed.push(`off line: ${p} is on already`); continue; }
+      await at(p);
+      const name = p === 'joinraid' ? 'Join Raid' : 'Raider List';
+      await line.waitFor({ timeout: 8000 }).catch(() => failed.push(`off line: none on ${p}`));
+      await settle(page);
+      const text = await line.innerText().catch(() => '');
+      if (!text.includes(`${name} is off, so nothing here runs.`)) failed.push(`off line: ${p} says ${text}`);
+      if (await page.locator('main .cards .offnote:visible').count()) failed.push(`off line: a card of ${p} says it too`);
+      await line.locator('button').click({ timeout: 5000 }).catch(() => failed.push(`off line: ${p} has no button`));
+      await settle(page);
+      if (!(await gone(line))) failed.push(`off line: ${p} keeps its line after the button`);
+      if (saved(`${p},enabled`) !== 'true') failed.push(`off line: the button did not turn ${p} on`);
+    }
+    // "Share what Brim catches here" is the saved key no_collect the other way round.
+    await at('raider_list');
+    const share = page.locator('main [role=group][aria-label="Share what Brim catches here"] input.sw');
+    await share.waitFor({ timeout: 8000 }).catch(() => failed.push('raider list: no sharing switch'));
+    await settle(page);
+    if (!(await share.isChecked().catch(() => false))) failed.push('raider list: sharing shows off while it is on');
+    await share.click();
+    await page.locator('main .bar').getByRole('button', { name: 'Save', exact: true }).click();
+    await until(() => saved('raider_list,no_collect'), (v) => v === 'true');
+    if (saved('raider_list,no_collect') !== 'true') failed.push(`raider list: sharing off saved no_collect = ${saved('raider_list,no_collect')}`);
+    // One choice writes the three numbers; other numbers show as Custom, and Custom puts them back.
+    await at('joinraid');
+    const strict = page.locator('main [role=group][aria-label="How strict"] select');
+    await strict.waitFor({ timeout: 8000 }).catch(() => failed.push('join raid: no How strict choice'));
+    await settle(page);
+    if ((await strict.inputValue()) !== 'Normal') failed.push(`join raid: a new server shows ${await strict.inputValue()}`);
+    await strict.selectOption('Loose');
+    await page.locator('main .bar').getByRole('button', { name: 'Save', exact: true }).click();
+    await until(() => saved('joinraid,id_flag_min'), (v) => v === '6');
+    if (saved('joinraid,id_flag_min') !== '6' || saved('joinraid,id_granularity') !== 'Hour') failed.push('join raid: Loose did not save its numbers');
+    await page.locator('details.adv > summary').click();
+    const min = page.locator('main [role=group][aria-label="Minimum matches"] .step input');
+    await min.fill('9');
+    await min.press('Tab');
+    if (!(await until(() => strict.inputValue(), (v) => v === 'Custom'))) failed.push('join raid: other numbers do not show as Custom');
+    await page.locator('main .bar').getByRole('button', { name: 'Save', exact: true }).click();
+    await until(() => saved('joinraid,id_flag_min'), (v) => v === '9');
+    await settle(page);
+    await strict.selectOption('Strict');
+    await strict.selectOption('Custom');
+    await settle(page);
+    if ((await min.inputValue()) !== '9') failed.push('join raid: Custom does not put the saved numbers back');
+    if (!(await gone(page.locator('main .fade-wrap:not(.out) > .bar')))) failed.push('join raid: Custom again leaves something to save');
+    // An old link to the page of rows opens the page itself, and its menu row is marked.
+    for (const [old, h1] of [['module/tickets', 'Tickets'], ['module/logging', 'Logging'], ['module/anti_nuke', 'Anti Nuke']]) {
+      await at(old);
+      await page.locator('main .head h1', { hasText: h1 }).waitFor({ timeout: 8000 }).catch(() => failed.push(`${old}: does not open ${h1}`));
+      if (!(await shows(page.locator('main .tabs a.on')))) failed.push(`${old}: shows no open tab`);
+      if (!(await shows(page.locator('nav a.on', { hasText: h1 })))) failed.push(`${old}: the menu does not mark ${h1}`);
+    }
+  });
   await part('Permits', async () => {
     // Permits: a sortable list and one add button, also with no permits of your own. Extra Owner and Trusted Admin are
     // fixed rows with a lock; a permit row moves with the arrow keys; Delete is in Edit, not on the row.
@@ -1267,7 +1328,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await fresh.ctx.close();
   });
   await part('Switch rows', async () => {
-    // A switch that turns a part off eases the cards' "Not in use right now" lines in and out: the cards below must not jump.
+    // A switch opens and closes rows, and a card that is not in use gets its line, with an ease: the cards below must not jump.
     await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1automod')}`);
     await page.locator('main input[type=checkbox].sw:not([disabled])').first().waitFor({ timeout: 5000 }).catch(() => failed.push('switch rows: no switch on automod'));
     await settle(page);

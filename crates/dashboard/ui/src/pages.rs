@@ -737,7 +737,7 @@ pub fn Score(guild: String) -> impl IntoView {
             {MODULE_CARDS.iter().map(|(m, d)| {
                 let (g, cfg) = (g2.clone(), expect_context::<modules::Cfg>().0);
                 let sw = move || modules::module_on(&cfg.get(), m).zip(modules::switch_of(m)).map(|(on, (sec, key))| view! { <modules::ModuleSwitch guild=g.clone() section=sec key group=m.to_string() on msg need busy=sw_busy /> });
-                view! { <div class="card sys"><h3>{*m}</h3><p>{*d}</p><div class="foot"><a class="btn" href=format!("#/{g2}/module/{}", modules::slug(m))>"Settings"</a>{sw}</div></div> }
+                view! { <div class="card sys"><h3>{*m}</h3><p>{*d}</p><div class="foot"><a class="btn" href=modules::home(&g2, m)>"Settings"</a>{sw}</div></div> }
             }).collect_view()}
         </div>
         <Toast msg />
@@ -1124,7 +1124,6 @@ pub fn NukeCoverage(guild: String) -> impl IntoView {
             <h3>"Rule coverage"</h3>
             <p class="muted">"The limits anti-nuke counts with the saved settings. The Owner, Extra Owners and Trusted Admins are always exempt; the permits listed are exempt from the count too. A member counts only their highest permit."</p>
             <p class="muted">"Dangerous permissions (a role, a member's role, a channel permission or an added bot) are always guarded, also with Anti Nuke off: only the Owner, Extra Owners and Trusted Admins may give them. No permit or bot is exempt."</p>
-            {move || data.with(|d| d["enabled"] == false).then(|| view! { <p class="warn">"Anti Nuke is off: the limits below are not counted until you turn it on. Dangerous permissions and permit roles are still taken back, and nobody is punished."</p> })}
             <table class="data">
                 <thead><tr><th>"Action"</th><th>"State"</th><th>"Limit"</th><th>"Undone"</th><th>"Exempt permits"</th></tr></thead>
                 <tbody>{rows}</tbody>

@@ -43,7 +43,7 @@ const SECTIONS: [(&str, &[Scene]); 9] = [
     ("Verification.", &[
         ("Members solve a captcha before they talk", "base", &[T("Join log", &[("Mika joined", "new"), ("Mika solved the captcha", "verified"), ("bot-4821 failed the captcha", "kicked")]), E("verify_captcha"), C("Captcha")]),
         ("Make the panel your own", "builder", &[B]),
-        ("Set up in the dashboard", "dash", &[D("Server Joins", "Verification", "General Settings", &[
+        ("Set up in the dashboard", "dash", &[D("Server Joins", "Verification", "Verification", &[
             ("General", &[
                 r#"{"path":"verification.enabled","kind":"bool","title":"Use Verification","tip":"Off: nobody has to verify."}"#,
                 r#"{"path":"verification.target","kind":"choice","title":"Verification targets","options":["Everyone","SuspiciousOnly"],"default":"Everyone"}"#,

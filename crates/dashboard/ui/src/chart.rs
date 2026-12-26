@@ -97,7 +97,7 @@ pub fn display_name(k: &str) -> String {
     if k == "quarantine" {
         return words(k);
     }
-    let page = crate::title(k).0;
+    let page = crate::title(k);
     if page == k.replace('_', " ") {
         words(k)
     } else {

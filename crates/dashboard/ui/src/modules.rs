@@ -1,5 +1,5 @@
 //! Module pages (`#/<server>/module/<slug>`): one row per part of a sidebar module, with a short line and an
-//! arrow, or a blue "Set up" while the part is still off. The open module's master switch sits in the sidebar
+//! arrow. A module that is one page with tabs ([`ONE_PAGE`]) has none: the menu opens the page. The open module's master switch sits in the sidebar
 //! ([`ModuleSwitch`], review, question Q2 option b); the module's General page has the same switch.
 use crate::{common::*, icons, nav_key, page_icon, NAV, TOP};
 use leptos::prelude::*;
@@ -68,6 +68,39 @@ pub const GENERAL_GROUPS: &[&str] = &["Tools"];
 /// NAV groups under "Tools" that open a page with a row per part, like a module.
 pub const TOOL_GROUPS: &[&str] = &["Recovery"];
 
+/// Modules that are one page with tabs: the menu opens that page at once, with no page of rows before it.
+pub const ONE_PAGE: &[&str] = &["Anti Nuke", "Tickets", "Logging"];
+
+/// The first page of a module that is one page: Logging's is `logging`, with its tabs behind it.
+fn one_page(group: &str) -> Option<&'static str> {
+    let (_, items) = NAV
+        .iter()
+        .find(|(g, _)| *g == group && ONE_PAGE.contains(g))?;
+    items[0].0.split('/').next()
+}
+
+/// The address a module's name opens: its one page, else its page of rows.
+pub fn home(guild: &str, group: &str) -> String {
+    match one_page(group) {
+        Some(p) => format!("#/{guild}/{p}"),
+        None => format!("#/{guild}/module/{}", slug(group)),
+    }
+}
+
+/// The address parts of the open page. The page of rows that Anti Nuke, Tickets and Logging had before opens their one
+/// page, so an old link still works.
+pub fn moved(mut route: Vec<String>) -> Vec<String> {
+    let to = match route.get(1).zip(route.get(2)) {
+        Some((m, s)) if m == "module" => group_by_slug(s).and_then(one_page),
+        _ => None,
+    };
+    if let Some(p) = to {
+        route.truncate(1);
+        route.push(p.into());
+    }
+    route
+}
+
 pub fn slug(group: &str) -> String {
     group.to_lowercase().replace(' ', "_")
 }
@@ -80,7 +113,8 @@ pub fn is_module(group: &str) -> bool {
 pub fn group_of(p: &str) -> Option<&'static str> {
     let key = nav_key(p);
     NAV.iter()
-        .find(|(_, items)| items.iter().any(|(k, _)| *k == key))
+        // Logging has a menu key per tab, and its page is the part before the "/".
+        .find(|(_, items)| items.iter().any(|(k, _)| *k == key || k.split('/').next() == Some(key)))
         .map(|(g, _)| *g)
 }
 
@@ -187,13 +221,114 @@ pub(crate) fn off_effect(section: &str) -> &'static str {
         "verification" => "New members no longer pass a check. If your channels are open only to a main role, new members see no channels, because nothing gives them that role.",
         "catch" => "Brim no longer punishes anyone who writes in the golden channel.",
         "raider_list" => "New members are no longer checked against the Raider List.",
+        "appeals" => "Punished members cannot ask for the punishment to be lifted.",
+        "backups" => "No backups are made, by hand or on a schedule.",
+        "giveaways" => "Nobody can start or enter a giveaway. Running giveaways still end and draw their winners.",
         "voice" => "Members can no longer make a temporary voice channel. Open ones stay until they are empty.",
         _ => "",
     }
 }
 
+/// Whether this person may flip the switch of `section`.
+fn may_flip(access: Access, cfg: RwSignal<Value>, section: &'static str) -> impl Fn() -> bool + Copy {
+    // `modules` is no page: its bar is a Trusted Admin (the server checks it, and the 2FA step-up).
+    // A part of an off module turns the module on too, so it needs that bar as well.
+    move || match section {
+        "modules" => access.rank() >= 3,
+        _ if module_off(&cfg.get(), section).is_some() => {
+            access.rank() >= 3 && access.of(section) == "full"
+        }
+        _ => access.of(section) == "full",
+    }
+}
+
+/// Turns the switch `key` of `section` over: one way for the menu, the module pages and the "is off" line. It saves
+/// through `PUT /config/<section>`, asks before it turns something off, and reads the new state back.
+#[allow(clippy::too_many_arguments)]
+fn flip(
+    guild: &str,
+    section: &'static str,
+    key: &'static str,
+    group: &str,
+    cfg: RwSignal<Value>,
+    msg: Msg,
+    need: RwSignal<bool>,
+    busy: RwSignal<bool>,
+) {
+    let v = cfg.get_untracked();
+    if busy.get_untracked() {
+        return;
+    }
+    if v["unread"]
+        .as_array()
+        .is_some_and(|u| u.iter().any(|x| x == section))
+    {
+        return msg.err(format!(
+            "Brim could not read the {group} settings, so open its page to see why."
+        ));
+    }
+    let (g, group, version, now) = (
+        guild.to_string(),
+        group.to_string(),
+        v["version"].as_i64().unwrap_or(0),
+        switch_on(&v, section, key).unwrap_or(false),
+    );
+    // A part that is kept on in an off module: turning it on means turning its module on.
+    let (section, key) = match module_off(&v, section) {
+        Some(m) if v["config"][section]["enabled"] == true => ("modules", m),
+        _ => (section, key),
+    };
+    let mut value = if v["config"][section].is_object() {
+        v["config"][section].clone()
+    } else {
+        json!({})
+    };
+    value[key] = json!(!now);
+    let go = move |_: String| {
+        busy.set(true);
+        run_act(
+            async move {
+                let mut r = api(
+                    "PUT",
+                    &format!("/api/guilds/{g}/config/{section}"),
+                    Some(json!({"expected_version": version, "value": value})),
+                )
+                .await;
+                // The config is read again, except while the 2FA prompt is open: rebuilding the nav would
+                // drop the control that is clicked again after the code. A conflict means another tab saved first.
+                if r.as_ref().err().is_none_or(|e| e != "step_up_required")
+                    && crate::hash().first().map(String::as_str) == Some(g.as_str())
+                {
+                    match api("GET", &format!("/api/guilds/{g}/config"), None).await {
+                        Ok(c) => _ = cfg.try_set(c),
+                        // The switch still shows the old state: say so, not "Saved!".
+                        Err(_) if r.is_ok() => r = Err("Saved, but the page could not load the new state. Reload the page.".into()),
+                        Err(_) => {}
+                    }
+                }
+                busy.try_set(false);
+                r
+            },
+            msg,
+            need,
+            move |_| msg.done("Saved!"),
+        )
+    };
+    if now {
+        ask(
+            Ask::new(format!("Turn {group} off?"))
+                .text(effect(section, key))
+                .yes("Turn off")
+                .danger(),
+            go,
+        )
+    } else {
+        go(String::new())
+    }
+}
+
 /// The on/off switch of a module (sidebar) or a part (module page). It saves the section through the same
-/// `PUT /config/<section>` as the section's own page, so access and the 2FA step-up are the server's. Turning
+/// `PUT /config/<section>` as the section's own page ([`flip`]), so access and the 2FA step-up are the server's. Turning
 /// off asks first; a section the bot could not read is left to its own page, which shows the problem.
 #[component]
 pub fn ModuleSwitch(
@@ -209,89 +344,12 @@ pub fn ModuleSwitch(
     let access = expect_context::<Access>();
     let cfg = expect_context::<Cfg>().0;
     let aria = format!("{group} on or off");
-    // `modules` is no page: its bar is a Trusted Admin (the server checks it, and the 2FA step-up).
-    // A part of an off module turns the module on too, so it needs that bar as well.
-    let may = move || match section {
-        "modules" => access.rank() >= 3,
-        _ if module_off(&cfg.get(), section).is_some() => {
-            access.rank() >= 3 && access.of(section) == "full"
-        }
-        _ => access.of(section) == "full",
-    };
+    let may = may_flip(access, cfg, section);
     let click = move |e: leptos::ev::MouseEvent| {
         // The switch sits in the module's link: no navigation, and the checkbox follows the saved state only.
         e.prevent_default();
         e.stop_propagation();
-        let v = cfg.get_untracked();
-        if busy.get_untracked() {
-            return;
-        }
-        if v["unread"]
-            .as_array()
-            .is_some_and(|u| u.iter().any(|x| x == section))
-        {
-            return msg.err(format!(
-                "Brim could not read the {group} settings, so open its page to see why."
-            ));
-        }
-        let (g, group, version, now) = (
-            guild.clone(),
-            group.clone(),
-            v["version"].as_i64().unwrap_or(0),
-            switch_on(&v, section, key).unwrap_or(false),
-        );
-        // A part that is kept on in an off module: turning it on means turning its module on.
-        let (section, key) = match module_off(&v, section) {
-            Some(m) if v["config"][section]["enabled"] == true => ("modules", m),
-            _ => (section, key),
-        };
-        let mut value = if v["config"][section].is_object() {
-            v["config"][section].clone()
-        } else {
-            json!({})
-        };
-        value[key] = json!(!now);
-        let go = move |_: String| {
-            busy.set(true);
-            run_act(
-                async move {
-                    let mut r = api(
-                        "PUT",
-                        &format!("/api/guilds/{g}/config/{section}"),
-                        Some(json!({"expected_version": version, "value": value})),
-                    )
-                    .await;
-                    // The config is read again, except while the 2FA prompt is open: rebuilding the nav would
-                    // drop the control that is clicked again after the code. A conflict means another tab saved first.
-                    if r.as_ref().err().is_none_or(|e| e != "step_up_required")
-                        && crate::hash().first().map(String::as_str) == Some(g.as_str())
-                    {
-                        match api("GET", &format!("/api/guilds/{g}/config"), None).await {
-                            Ok(c) => _ = cfg.try_set(c),
-                            // The switch still shows the old state: say so, not "Saved!".
-                            Err(_) if r.is_ok() => r = Err("Saved, but the page could not load the new state. Reload the page.".into()),
-                            Err(_) => {}
-                        }
-                    }
-                    busy.try_set(false);
-                    r
-                },
-                msg,
-                need,
-                move |_| msg.done("Saved!"),
-            )
-        };
-        if now {
-            ask(
-                Ask::new(format!("Turn {group} off?"))
-                    .text(off_effect(if section == "modules" { key } else { section }))
-                    .yes("Turn off")
-                    .danger(),
-                go,
-            )
-        } else {
-            go(String::new())
-        }
+        flip(&guild, section, key, &group, cfg, msg, need, busy)
     };
     view! { <input type="checkbox" class="sw" role="switch" aria-label=aria prop:checked=on disabled=move || busy.get() || !may() on:click=click /> }
 }
@@ -303,7 +361,6 @@ pub fn blurb(p: &str) -> &'static str {
         "discord_automod" => "Rules for Discord's built-in AutoMod.",
         "whitelist" => "What Auto Mod leaves alone.",
         "antinuke" => "Limits for dangerous actions and what happens when one is passed.",
-        "antinuke_filters" => "Which dangerous actions are counted, and their limits.",
         "panic" => "Locks the server when many accounts are quarantined or punished in a short time.",
         "lockdown" => "Lock channels or the whole server, by hand or on a timer.",
         "quarantine" => "Who is quarantined now, why, and Release.",
@@ -347,21 +404,108 @@ pub fn blurb(p: &str) -> &'static str {
 /// What stops while a module is off, from the same words as its switch's confirm question
 /// (`off_effect`), so the module page, the page banner and the switch say one thing.
 fn stops(group: &str) -> &'static str {
-    switch_of(group).map_or("", |(sec, key)| {
-        off_effect(if sec == "modules" { key } else { sec })
-    })
+    switch_of(group).map_or("", |(sec, key)| effect(sec, key))
 }
 
-/// A banner on each page of an off module: what does not run, with a link to the module.
+fn effect(section: &str, key: &str) -> &'static str {
+    off_effect(if section == "modules" { key } else { section })
+}
+
+/// The section with a page's own on/off switch.
+fn part_of(page: &str) -> Option<&'static str> {
+    match nav_key(page) {
+        "appeal_list" => Some("appeals"),
+        "backups" => Some("backups"),
+        p => flag(p),
+    }
+}
+
+/// What a page waits on while it is off: the name, the switch behind it, and what stops. `None` in `stops`: nothing of
+/// the page runs.
+#[derive(Clone, PartialEq, Debug)]
+struct Off {
+    name: String,
+    section: &'static str,
+    key: &'static str,
+    stops: Option<&'static str>,
+}
+
+impl Off {
+    fn line(&self) -> String {
+        // "Tickets are off", but "Server Joins" is the name of one module.
+        let are = self.name.ends_with('s') && self.name != "Server Joins";
+        let rest = if self.stops.is_none() { ", so nothing here runs" } else { "" };
+        format!("{} {} off{rest}.", self.name, if are { "are" } else { "is" })
+    }
+}
+
+/// The off switch that stops `page`: its module's first, then its own.
+fn off_now(cfg: &Value, page: &str) -> Option<Off> {
+    if !cfg["config"].is_object() {
+        return None;
+    }
+    let key = nav_key(page);
+    let voice = cfg["config"]["joinraid"]["voice"]["enabled"] == true;
+    // Pages of which some part goes on say what stops instead.
+    let idle = |of_module: bool| match key {
+        "joinraid" => of_module || !voice,
+        "automod" | "filters" | "whitelist" | "joingate" | "verification" | "raider_list" | "catch" | "panic" => true,
+        _ => false,
+    };
+    let off = |name: String, section, key, of_module| Off {
+        name,
+        section,
+        key,
+        stops: (!idle(of_module)).then(|| effect(section, key)),
+    };
+    if let Some((g, (section, k))) = group_of(page).and_then(|g| Some((g, switch_of(g)?))) {
+        if switch_on(cfg, section, k) == Some(false) {
+            return Some(off(g.to_string(), section, k, true));
+        }
+    }
+    let section = part_of(page)?;
+    (cfg["config"][section]["enabled"] != true)
+        .then(|| off(label(key), section, "enabled", false))
+}
+
+/// The one line at the top of a page that is off, with a button that turns it on.
 #[component]
 pub fn OffBanner(guild: String, page: String) -> impl IntoView {
+    let access = expect_context::<Access>();
     let cfg = expect_context::<Cfg>().0;
-    let group = group_of(&page).filter(|g| switch_of(g).is_some());
-    move || {
-        let g = group?;
-        (module_on(&cfg.get(), g) == Some(false)).then(|| {
-            view! { <p class="note setup-first" role="note"><b>{format!("{g} is off.")}</b><span class="muted">{stops(g)}</span><a href=format!("#/{guild}/module/{}", slug(g))>{format!("Open {g}")}</a></p> }
-        })
+    let (msg, need, busy) = (Msg::default(), step_up(), RwSignal::new(false));
+    let off = Memo::new(move |_| off_now(&cfg.get(), &page));
+    // The line keeps its words while it eases away.
+    let shown = Memo::new(move |was: Option<&Option<Off>>| off.get().or_else(|| was.cloned().flatten()));
+    view! {
+        <Toast msg />
+        <Grow when=Signal::derive(move || off.get().is_some())>{
+            let guild = guild.clone();
+            move || shown.get().map(|o| {
+                let (guild, line, turn) = (guild.clone(), o.line(), format!("Turn on {}", o.name));
+                let may = may_flip(access, cfg, o.section);
+                view! { <div class="row note chk offline" role="note">
+                    <div><b class="warn">{icons::icon("warning")}" "{line}</b>{o.stops.map(|t| view! { " "<span class="muted">{t}</span> })}</div>
+                    <Show when=may><span class="acts"><button class="go" disabled=move || busy.get() on:click={
+                        let (guild, name) = (guild.clone(), o.name.clone());
+                        move |_| flip(&guild, o.section, o.key, &name, cfg, msg, need, busy)
+                    }>{turn.clone()}</button></span></Show>
+                </div> }
+            })
+        }</Grow>
+    }
+}
+
+/// The one line under a page's title that says what the page is about, for a page whose name does not.
+pub fn lead(page: &str) -> Option<Signal<String>> {
+    let cfg = expect_context::<Cfg>().0;
+    match nav_key(page) {
+        "raider_list" => Some(Signal::derive(|| "A list of known raiders, checked by the bot owner. Brim acts when one of them joins.".into())),
+        "automod" | "filters" => Some(Signal::derive(move || {
+            let max = cfg.with(|c| c["config"]["automod"]["heat"]["max"].as_f64()).unwrap_or(100.0);
+            format!("Each message adds heat. At {max}, Brim acts.")
+        })),
+        _ => None,
     }
 }
 
@@ -399,13 +543,12 @@ pub fn ModulePage(guild: String, group: &'static str) -> impl IntoView {
                 let (g, p, t) = (g.clone(), *p, *t);
                 let g2 = g.clone();
                 // A part with its own on/off shows its switch; the others are pages without one.
-                // A part that is a module itself (Moderation's Tickets) opens that module's page.
-                let href = if is_module(t) { format!("#/{g}/module/{}", slug(t)) } else { format!("#/{g}/{p}") };
+                let href = format!("#/{g}/{p}");
                 view! { <a class="card link" href=href>
                     <span class="ico">{icons::icon(page_icon(p))}</span>
                     <span><h3>{t}</h3><span class="muted">{blurb(p)}</span></span>
                     <span class="sp"></span>
-                    {move || part_on(&cfg.get(), p).filter(|_| group != "Tickets").map(|on| view! { <ModuleSwitch guild=g2.clone() section=p group=t.to_string() on msg need busy /> })}
+                    {move || part_on(&cfg.get(), p).map(|on| view! { <ModuleSwitch guild=g2.clone() section=p group=t.to_string() on msg need busy /> })}
                     {icons::icon("chevron_right")}
                 </a> }
             }).collect_view()}
@@ -431,6 +574,50 @@ pub fn label(entry: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An old link to the page of rows of a module that is one page opens that page.
+    #[test]
+    fn an_old_module_link_opens_the_one_page() {
+        let go = |s: &str| moved(s.split('/').map(String::from).collect()).join("/");
+        assert_eq!(go("5/module/tickets"), "5/tickets");
+        assert_eq!(go("5/module/logging"), "5/logging");
+        assert_eq!(go("5/module/anti_nuke"), "5/antinuke");
+        assert_eq!(go("5/module/auto_mod"), "5/module/auto_mod");
+        assert_eq!(go("5/tickets/publish"), "5/tickets/publish");
+        // The menu shows the open page of each.
+        for (p, g) in [("logging", "Logging"), ("tickets", "Tickets"), ("antinuke_filters", "Anti Nuke")] {
+            assert_eq!(group_of(p), Some(g));
+        }
+        assert_eq!(home("5", "Tickets"), "#/5/tickets");
+        assert_eq!(home("5", "Community"), "#/5/module/community");
+    }
+
+    /// One line per page says what is off: the module first, then the page's own switch. It says that nothing runs only
+    /// where that is so.
+    #[test]
+    fn the_off_line_says_what_stops() {
+        let line = |c: Value, p: &str| off_now(&json!({ "config": c }), p).map(|o| (o.line(), o.section, o.stops.is_some()));
+        let said = |t: &str, s, more| Some((t.to_string(), s, more));
+        assert_eq!(line(json!({}), "joingate"), said("Join Gate is off, so nothing here runs.", "joingate", false));
+        assert_eq!(line(json!({}), "joingate_log"), said("Join Gate is off, so nothing here runs.", "joingate", false));
+        let on = json!({"joingate": {"enabled": true}});
+        assert_eq!(line(on, "joingate"), None);
+        let module = json!({"modules": {"server_joins": false}, "joingate": {"enabled": true}});
+        assert_eq!(line(module, "joingate"), said("Server Joins is off, so nothing here runs.", "modules", false));
+        // Voice Raid has its own switch and goes on, but not while its module is off.
+        let voice = json!({"joinraid": {"enabled": false, "voice": {"enabled": true}}});
+        assert_eq!(line(voice.clone(), "joinraid"), said("Join Raid is off.", "joinraid", true));
+        let mut all = voice;
+        all["modules"] = json!({"server_joins": false});
+        assert_eq!(line(all, "raid_log"), said("Server Joins is off, so nothing here runs.", "modules", false));
+        assert_eq!(line(json!({}), "antinuke_filters"), said("Anti Nuke is off.", "antinuke", true));
+        assert_eq!(line(json!({}), "filters"), said("Auto Mod is off, so nothing here runs.", "automod", false));
+        assert_eq!(line(json!({}), "giveaways"), said("Giveaways are off.", "giveaways", true));
+        assert_eq!(line(json!({}), "appeal_blacklist"), said("Appeals are off.", "appeals", true));
+        // A page with no switch, and a config that is not loaded.
+        assert_eq!(line(json!({}), "lockdown"), None);
+        assert_eq!(off_now(&Value::Null, "joingate"), None);
+    }
 
     #[test]
     fn part_of_off_module_shows_off() {

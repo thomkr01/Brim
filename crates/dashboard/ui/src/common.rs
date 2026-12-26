@@ -1423,8 +1423,9 @@ pub fn StepUp(enrolled: ReadSignal<bool>) -> impl IntoView {
     }
 }
 
-/// Page header: "Module › Page" over the big title (the server name unless `big` is given; an empty `big`
-/// hides it). `module` is the module's name and link; `help` adds a "?" that opens the page's "How it works".
+/// Page header: where the page is ("Module › Page"; the server's name for a page in no module) over the page's name as
+/// the big title. A global page gives its own title in `big`, under `page`. `module` is the module's name and link;
+/// `help` adds a "?" that opens the page's "How it works".
 #[component]
 pub fn Head(
     guild: String,
@@ -1436,17 +1437,23 @@ pub fn Head(
     #[prop(optional_no_strip)] help: Option<&'static [&'static str]>,
     // Brim beside the title on wide screens: the page's kind (security, logs, keys), see `page_pose` in main.rs.
     #[prop(optional_no_strip)] pose: Option<Brim>,
+    // One line that says what the page is about.
+    #[prop(optional_no_strip)] lead: Option<Signal<String>>,
 ) -> impl IntoView {
     let guilds = expect_context::<ReadSignal<Vec<Value>>>();
-    let title = move || {
-        big.clone().unwrap_or_else(|| {
-            guilds
-                .get()
-                .iter()
-                .find(|g| g["id"] == guild.as_str())
-                .and_then(|g| g["name"].as_str().map(String::from))
-                .unwrap_or_else(|| guild.clone())
-        })
+    let alone = big.is_none() && module.is_none() && up.is_none();
+    let title = big.unwrap_or_else(|| page.clone());
+    // The line keeps its place while the server list loads.
+    let above = move || {
+        if !alone {
+            return page.clone();
+        }
+        guilds
+            .get()
+            .iter()
+            .find(|g| g["id"] == guild.as_str())
+            .and_then(|g| g["name"].as_str().map(String::from))
+            .unwrap_or_else(|| "\u{a0}".into())
     };
     let link = |(name, href): (String, String)| view! { <a href=href>{name}</a><span class="sep" aria-hidden="true">" › "</span> };
     let crumb = (module.map(link), up.map(link));
@@ -1454,8 +1461,9 @@ pub fn Head(
         <div class="head">
             {pose.map(|pose| view! { <Pose pose class="pose-head" /> })}
             {help.map(|steps| view! { <HelpPanel steps /> })}
-            <small>{crumb}{page}</small>
-            {move || Some(title()).filter(|t| !t.is_empty()).map(|t| view! { <h1>{t}</h1> })}
+            <small>{crumb}{above}</small>
+            <h1>{title}</h1>
+            {lead.map(|t| view! { <p class="lead">{t}</p> })}
         </div>
     }
 }

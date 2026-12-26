@@ -666,10 +666,10 @@ async function extras(browser) {
     await settle(page);
     if (!(await shows(page.locator('nav.open')))) fail('mobile', 'menu button did not open the menu');
     await page.screenshot({ path: `${out}/mobile_menu.png` });
-    await page.locator('nav.open a[href$="/module/anti_nuke"]').click().catch(() => {});
+    await page.locator('nav.open a[href$="/antinuke"]').click().catch(() => {});
     await settle(page);
     if (!(await gone(page.locator('nav.open')))) fail('mobile', 'menu stayed open after picking a page');
-    if (!page.url().endsWith('/module/anti_nuke')) fail('mobile', 'menu link did not open the module page');
+    if (!page.url().endsWith('/antinuke')) fail('mobile', 'menu link did not open the page');
     await ctx.close();
   }
 }

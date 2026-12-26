@@ -81,7 +81,7 @@ const look = () => {
   };
   const state = () => page.evaluate(() => ({ ...window.__load, stay: null }));
 
-  for (const p of ['', 'overview', 'tickets', 'verification', 'history', 'backups', 'cases', 'permits', 'tickets/cases', 'module/tickets', 'module/anti_nuke']) {
+  for (const p of ['', 'overview', 'tickets', 'verification', 'history', 'backups', 'cases', 'permits', 'tickets/cases', 'module/auto_mod', 'antinuke_filters']) {
     const h = p ? `#/${g}/${p}` : `#/${g}`;
     await open(h);
     await page.waitForTimeout(700); // e2e-lint: a part that comes late would come now; nothing else to wait for

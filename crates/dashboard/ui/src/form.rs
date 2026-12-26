@@ -1452,8 +1452,6 @@ pub fn Section(
     let side = use_context::<crate::modules::Cfg>();
     let dc = RwSignal::new(json!({}));
     let fields = RwSignal::new(Vec::<Value>::new());
-    // The default of the section's `enabled` field, from the whole schema: a page may not show the switch.
-    let switch_default = RwSignal::new(None::<bool>);
     let orig = RwSignal::new(json!({}));
     provide_context(Saved(orig));
     provide_context(Start(orig.into()));
@@ -1522,17 +1520,6 @@ pub fn Section(
                             }
                         })
                 };
-                switch_default.set(
-                    sec["fields"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .find(|f| {
-                            f["path"] == "enabled"
-                                && f["section"].as_str().is_none_or(|x| x == n.as_str())
-                        })
-                        .map(|f| f["default"].as_bool().unwrap_or(false)),
-                );
                 // The channel and role names come before the fields: drawn first, a set channel showed "none" until they came.
                 let d = api("GET", &format!("/api/guilds/{g}/discord"), None).await;
                 if val.is_disposed() {
@@ -1769,15 +1756,6 @@ pub fn Section(
     }
     // The boxes of the create channels are rebuilt only when one is added or removed, not on every keystroke.
     let creator_count = Memo::new(move |_| val.with(|v| v["voice"]["creators"].as_array().map_or(0, Vec::len)));
-    // Read per card, not in the grouping closure: rebuilding the cards on every switch flip cut the knob's animation.
-    // A missing key reads as the switch's own default, like the switch shows it (every system starts off).
-    // A section without a master switch (Logging, Lockdown, ...) is never off.
-    let off = Memo::new(move |_| {
-        let sec = n.get_value();
-        switch_default
-            .get()
-            .is_some_and(|d| !val.with(|v| v[sec.as_str()]["enabled"].as_bool().unwrap_or(d)))
-    });
     view! {
         <Show when=move || unread.get()><p class="card err" role="alert">"Brim could not read these saved settings, so it runs this section on its defaults (off for most systems) whatever this page shows. A newer Brim version saved them: update Brim again, or fix and save this page."</p></Show>
         <Show when=move || !fields.get().is_empty() fallback=move || Some(if loaded.get() { raw_editor(val, n.get_value(), msg).into_any() } else { view! { <p class="wait-below"><Working /></p> }.into_any() })>
@@ -1796,25 +1774,19 @@ pub fn Section(
                         let g = f["group"].as_str().map_or_else(|| p.rsplit_once('.').map_or("General".to_string(), |(g, _)| g.replace(['.', '_'], " ")), String::from);
                         match groups.iter_mut().find(|(k, _)| *k == g) { Some((_, v)) => v.push(f), None => groups.push((g, vec![f])) }
                     }
-                    // A system that is switched off rings its cards red (the card holding the switch stays plain).
+                    // That the whole section is off stands once, at the top of the page (`modules::OffBanner`).
                     let sec = n.get_value();
-                    let switch = format!("{sec}.enabled");
-                    let note = format!("Your whole {sec} is disabled, the settings of this card have no effect.");
                     let id = |g: &str| format!("grp-{}", g.to_lowercase().replace(' ', "-"));
                     let cards = groups.into_iter().map(|(g, fs)| {
                         let gid = id(&g);
-                        let plain = fs.iter().any(|f| f["path"] == switch.as_str());
-                        // A card whose `used` condition fails (e.g. captcha look in website mode) rings red too.
+                        // A card whose `used` condition fails (e.g. captcha look in website mode) rings red.
                         let used: Vec<Value> = fs.iter().map(|f| f["used"].clone()).filter(|c| !c.is_null()).collect();
-                        let unused = move || val.with(|v| !used.iter().all(|c| holds(v, c)));
-                        let ring = Signal::derive(move || (!plain && off.get()) || unused());
-                        let note = note.clone();
-                        let text = move || if !plain && off.get() { note.clone() } else { "Your current choices do not use this card, so its settings have no effect.".into() };
+                        let ring = Signal::derive(move || val.with(|v| !used.iter().all(|c| holds(v, c))));
                         let fields = fs.into_iter().map(|f| { let only = f["only"].clone(); view! { <crate::common::Grow when=Signal::derive(move || val.with(|v| holds(v, &only)))><Field f=f.clone() val dc /></crate::common::Grow> } }).collect_view();
                         let captcha = (sec == "verification" && g == "Captcha").then(|| view! { <CaptchaPreview guild=gs.get_value() val /> });
                         let look = (sec == "tickets" && g == "Messages").then(|| view! { <TicketPreview guild=gs.get_value() val greeting=true /> });
                         let adv = g == "Advanced" || (sec == "joinraid" && g.ends_with(": numbers")) || (sec == "misc" && matches!(g.as_str(), "Data kept" | "Invites" | "Message buttons"));
-                        (view! { <div class="card" id=gid class:off=ring><h2>{g}</h2>{fields}{captcha}{look}<crate::common::Grow when=ring><p class="offnote"><crate::common::Tip text=Signal::derive(text.clone()) />"Not in use right now"</p></crate::common::Grow></div> }.into_any(), adv)
+                        (view! { <div class="card" id=gid class:off=ring><h2>{g}</h2>{fields}{captcha}{look}<crate::common::Grow when=ring><p class="offnote"><crate::common::Tip text="Your current choices do not use this card, so its settings have no effect.".to_string() />"Not in use right now"</p></crate::common::Grow></div> }.into_any(), adv)
                     }).collect::<Vec<_>>();
                     // Long optional settings sit in the folded "Advanced" part at the page bottom.
                     let (cards, adv): (Vec<_>, Vec<_>) = cards.into_iter().partition(|c| !c.1);

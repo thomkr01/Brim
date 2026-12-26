@@ -116,10 +116,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Anti Nuke",
-        &[
-            ("antinuke", "General"),
-            ("antinuke_filters", "Limits"),
-        ],
+        &[("antinuke", "Anti Nuke")],
     ),
     (
         "Protection",
@@ -282,6 +279,7 @@ const VERIFY_TABS: &[(&str, &str)] = &[
     ("verification_log", "Verification Log"),
     ("not_alt", "Not an Alt"),
 ];
+const NUKE_TABS: &[(&str, &str)] = &[("antinuke", "General"), ("antinuke_filters", "Limits")];
 const GATE_TABS: &[(&str, &str)] = &[("joingate", "Settings"), ("joingate_log", "Join Gate Log")];
 const STATS_TABS: &[(&str, &str)] = &[
     ("stats", "Server"),
@@ -334,37 +332,19 @@ const FILTER_PAGES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// (small label, big title) page header; no title means the server name.
-fn title(p: &str) -> (String, Option<String>) {
-    let two = |a: &str, b: &str| (a.to_string(), Some(b.to_string()));
+/// A page's name, its big title: the name in the menu, and the module's name for a module that is one page with tabs.
+fn title(p: &str) -> String {
     match p {
-        "permits" => two("Permits", "Who may do what with Brim"),
-        "logging" => ("Logging".into(), None),
-        _ if p.starts_with("lockdown") => two("Lockdown", "Manage your lockdown modes"),
-        _ if p.starts_with("appeal") => ("Appeals".into(), None),
-        _ if p.starts_with("report") => ("Reports".into(), None),
-        "wizard" => ("Setup wizard".into(), Some(String::new())),
-        "discord_automod" => ("Discord built-in AutoMod".into(), None),
-        "automod" => two("Auto Mod", "General Settings"),
-        "filters" => two("Auto Mod", "Filters"),
-        "whitelist" => two("Auto Mod", "Allow lists"),
-        "antinuke" => two("Anti Nuke", "General Settings"),
-        "antinuke_filters" => two("Anti Nuke", "Limits"),
-        "joingate" => two("Join Gate", "General Settings"),
-        "joingate_log" => ("Join Gate".into(), None),
-        "embeds" | "automation" => ("Custom messages".into(), None),
-        "joinraid" | "raid_log" => ("Join Raid".into(), None),
-        "raider_list" | "raider_matches" => ("Raider List".into(), None),
-        "verification" => two("Verification", "General Settings"),
-        "verification_log" | "not_alt" => ("Verification".into(), None),
-        _ => (
-            NAV.iter()
-                .flat_map(|(_, i)| i.iter())
-                .chain(TOP)
-                .find(|(k, _)| *k == nav_key(p))
-                .map_or_else(|| p.replace('_', " "), |(_, t)| t.to_string()),
-            None,
-        ),
+        "logging" => "Logging".into(),
+        "tickets" => "Tickets".into(),
+        "automod" => "Auto Mod".into(),
+        "discord_automod" => "Discord built-in AutoMod".into(),
+        _ => NAV
+            .iter()
+            .flat_map(|(_, i)| i.iter())
+            .chain(TOP)
+            .find(|(k, _)| *k == nav_key(p))
+            .map_or_else(|| p.replace('_', " "), |(_, t)| t.to_string()),
     }
 }
 
@@ -402,6 +382,7 @@ pub(crate) fn section_name(section: &str) -> Option<String> {
 fn nav_key(p: &str) -> &str {
     match p {
         "raid_log" => "joinraid",
+        "antinuke_filters" => "antinuke",
         "mod_stats" => "stats",
         "automation" => "embeds",
         "joingate_log" => "joingate",
@@ -467,23 +448,18 @@ fn no_access(access: Access, guild: &str, why: &str, text: &'static str) -> AnyV
 fn module_of(
     guild: &str,
     p: &str,
-    part: Option<&str>,
     visible: impl Fn(&str) -> bool,
 ) -> Option<((String, String), String)> {
     let key = nav_key(p);
-    // A hub's part (Tickets > Panels) is a key like "tickets/publish".
-    let own = part.map(|s| format!("{key}/{s}"));
-    NAV.iter().find_map(|(grp, items)| {
-        let (_, name) = items
-            .iter()
-            .find(|(k, _)| Some(*k) == own.as_deref())
-            .or_else(|| items.iter().find(|(k, _)| *k == key))?;
+    // A module that is one page with tabs is the page itself: nothing stands above it.
+    NAV.iter().filter(|(grp, _)| !modules::ONE_PAGE.contains(grp)).find_map(|(grp, items)| {
+        let (_, name) = items.iter().find(|(k, _)| *k == key)?;
         let first = items
             .iter()
             .find(|(k, _)| visible(k))
             .map_or(key, |(k, _)| *k);
         let href = if modules::is_module(grp) {
-            format!("#/{guild}/module/{}", modules::slug(grp))
+            modules::home(guild, grp)
         } else {
             format!("#/{guild}/{first}")
         };
@@ -560,14 +536,16 @@ pub(crate) fn hash() -> Vec<String> {
         .hash()
         .unwrap_or_default();
     // Page state (a filter, a tab) after "?" is not part of the route.
-    h.trim_start_matches('#')
+    let parts = h
+        .trim_start_matches('#')
         .split('?')
         .next()
         .unwrap_or_default()
         .split('/')
         .filter(|s| !s.is_empty())
         .map(String::from)
-        .collect()
+        .collect();
+    modules::moved(parts)
 }
 
 /// The open "Diff vs current" box: the version, the current version and its lines (None while they load).
@@ -1227,14 +1205,14 @@ fn App() -> impl IntoView {
                             // Every module row with a single on/off shows its switch, open or not (owner decision 2026-11-21).
                             let switch = { let g = g.clone(); std::sync::Arc::new(move |entry: &str| modules::switch_of(entry).and_then(|(sec, key)| modules::switch_on(&cfg.0.get(), sec, key).map(|on| view! { <modules::ModuleSwitch guild=g.clone() section=sec key group=modules::label(entry) on msg=switch_msg need=two_fa busy=switch_busy /> }))) };
                             let link = { let (g, page, hits, switch) = (g.clone(), page.clone(), hits.clone(), switch.clone()); std::sync::Arc::new(move |p: &str, t: &str| { if access.of(p) == "hidden" { return ().into_any(); } let n: usize = hits.iter().filter(|(k, _)| *k == p || k.starts_with(&format!("{p}/"))).map(|(_, n)| n).sum(); let on = nav_key(&page) == p; let only = access.only(p); view! { <a class:on=on class:ro=only.is_some() title=only href=format!("#/{g}/{p}")>{icons::icon(page_icon(p))}<span>{t.to_string()}</span>{switch(p)}{(n > 0).then(|| view! { <span class="chip hits">{n}</span> })}</a> }.into_any() }) };
-                            // A sidebar group opens its own page with a row per part.
+                            // A sidebar group opens its own page with a row per part, or its one page (`modules::home`).
                             let group = { let (g, hits, link, switch) = (g.clone(), hits.clone(), link.clone(), switch.clone()); std::sync::Arc::new(move |entry: &str| match NAV.iter().find(|(grp, _)| *grp == entry) {
                                 None => link(entry, &modules::label(entry)),
                                 Some((grp, items)) => {
                                     if items.iter().all(|(p, _)| access.of(p) == "hidden") { return ().into_any(); }
                                     let n: usize = hits.iter().filter(|(k, _)| items.iter().any(|(p, _)| k == p || k.starts_with(&format!("{p}/")))).map(|(_, n)| n).sum();
                                     let is_open = open == Some(*grp);
-                                    view! { <a class:on=is_open href=format!("#/{g}/module/{}", modules::slug(grp))>{icons::icon(page_icon(grp))}<span>{*grp}</span>{switch(grp)}{(n > 0).then(|| view! { <span class="chip hits">{n}</span> })}</a> }.into_any()
+                                    view! { <a class:on=is_open href=modules::home(&g, grp)>{icons::icon(page_icon(grp))}<span>{*grp}</span>{switch(grp)}{(n > 0).then(|| view! { <span class="chip hits">{n}</span> })}</a> }.into_any()
                                 }
                             }) };
                             let tools: Vec<(&str, &str)> = NAV.iter().filter(|(grp, _)| modules::GENERAL_GROUPS.contains(grp)).flat_map(|(_, items)| items.iter().copied()).collect();
@@ -1339,7 +1317,7 @@ fn App() -> impl IntoView {
                             let acc = page_gate.get();
                             if !acc.is_empty() {
                                 let body = if acc != "loading" { no_access(access, g, &acc, if p == "wizard" { "Only the server owner and the people they add in Permits can set up Brim. Ask the owner to open the dashboard." } else { "Your permit does not give access to this page. Ask a server owner if you need it." }) } else { view! { <div class="skel" data-gate=""></div> }.into_any() };
-                                let head = (p != "wizard").then(|| view! { <Head guild=g.clone() page=title(p).0 /> });
+                                let head = (p != "wizard").then(|| view! { <Head guild=g.clone() page=title(p) /> });
                                 return view! { {head}{body} }.into_any();
                             }
                             // A tab click must not build the tab row or the page again (that blanked the page, faded it in twice
@@ -1382,6 +1360,7 @@ const TAB_ROWS: &[&[(&str, &str)]] = &[
     LOCK_TABS,
     MSG_TABS,
     APPEAL_TABS,
+    NUKE_TABS,
     RAID_TABS,
     RAIDER_TABS,
     GATE_TABS,
@@ -1501,9 +1480,7 @@ fn page_body(
         ("report_blacklist", _) => view! { <Blacklist guild=g.clone() base="reports" /> }.into_any(),
         ("appeals", _) => view! { {sec("appeals", "")} }.into_any(),
         ("filters", None) => view! { <div class="stack">{FILTER_PAGES.iter().map(|(sub, t, d)| view! { <a class="card link" href=format!("#/{g}/filters/{sub}")><span class="ico">{icons::icon(page_icon(sub))}</span><span><h3>{*t}</h3><span class="muted">{*d}</span></span><span class="sp"></span>{icons::icon("chevron_right")}</a> }).collect_view()}</div> }.into_any(),
-        ("filters", Some(sub)) => {
-                                                view! { <h3 class="center">{match sub.as_str() { "spam_text" => "Text Message Filters", "spam_mentions" => "Mention Filters", "spam_attach" => "Attachment Filters", _ => "" }}</h3>{sec("automod", sub)} }.into_any()
-        }
+        ("filters", Some(sub)) => sec("automod", sub).into_any(),
         ("whitelist", sub) => {
             view! { <p class="muted">"The Owner, Extra Owners, Trusted Admins and every permit with Automod Immunity are always allowed. You give that on the "<a href=format!("#/{g}/permits")>"Permits"</a>" page."</p>{sec("whitelist", sub.map_or("general", String::as_str))} }.into_any()
         }
@@ -1529,25 +1506,9 @@ fn page_top(g: &String, p: &String, rest: &[String], acc: &str, access: Access) 
         return read_note(p, acc, access).into_any();
     }
     {
-        let (page_name, big) = title(p);
         // Untracked: reading the access here rebuilt the whole page (and cleared typed text) each time the access was fetched again.
-        let (module, page_name) = untrack(|| {
-            module_of(
-                g,
-                p,
-                if p == "logging" {
-                    Some(if rest.first().is_some_and(|r| r == "discord") {
-                        "discord"
-                    } else {
-                        "brim"
-                    })
-                } else {
-                    rest.first().map(String::as_str)
-                },
-                |k| access.of(k) != "hidden",
-            )
-        })
-        .map_or((None, page_name), |(m, n)| (Some(m), n));
+        let (module, page_name) = untrack(|| module_of(g, p, |k| access.of(k) != "hidden"))
+            .map_or((None, title(p)), |(m, n)| (Some(m), n));
         let help = help::steps(nav_key(p));
         // A detail page's crumb adds its parent ("Moderation › Filters › Anti Spam"); there is no back button.
         let detail = match (p.as_str(), rest.first()) {
@@ -1565,24 +1526,15 @@ fn page_top(g: &String, p: &String, rest: &[String], acc: &str, access: Access) 
             ("backups", Some(code)) => Some(("Backups", "backups", format!("Backup #{code}"))),
             _ => None,
         };
-        let (up, page_name, big) = match detail {
+        let (up, page_name) = match detail {
             Some((parent, path, name)) => (
                 Some((parent.to_string(), format!("#/{g}/{path}"))),
-                name.clone(),
-                Some(name),
+                name,
             ),
-            None => (None, page_name, big),
+            None => (None, page_name),
         };
-        // A page inside a module shows its own name as the big title.
-        let big = big.or_else(|| module.as_ref().map(|_| page_name.clone()));
         let pose = page_pose(p);
-        let head = match big {
-            Some(b) => view! { <Head guild=g.clone() page=page_name big=b module up help pose /> }
-                .into_any(),
-            None => {
-                view! { <Head guild=g.clone() page=page_name module up help pose /> }.into_any()
-            }
-        };
+        let head = view! { <Head guild=g.clone() page=page_name module up help pose lead=modules::lead(p) /> };
         let note = read_note(p, acc, access);
         // A protection this user may only turn on (an Editor on Auto Mod): say so before a save is refused.
         let weaker = (acc == "full").then(|| untrack(|| access.weaker(p))).flatten().map(|w| view! {

@@ -64,6 +64,8 @@ const sweep = async (editor) => {
     // An editor has one that never ends, so the wait there is a fixed one.
     if (editor) await new Promise((r) => later(r, 600));
     else await Promise.all(document.getAnimations().filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime)).map((a) => a.finished.catch(() => {})));
+    // The page takes a closed part away 0.1 s after it slid shut (`Grow`): a list read before that loses an entry.
+    if (!editor) await new Promise((r) => later(r, 150));
     await draw();
     for (let i = 0; i < all(sel).length; i++) await f(all(sel)[i], () => all(sel)[i], i);
   };
