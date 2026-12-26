@@ -82,7 +82,7 @@ EXPOSE 8090
 CMD ["brim-mcp"]
 
 # Its own stage so Dependabot (which reads FROM lines only) proposes new digests.
-FROM docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 AS dockercli
+FROM docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS dockercli
 
 # psql and the libraries it loads, copied out of the official Postgres image (the same pinned image the
 # updater used to be built on), so the updater is plain Alpine plus these files and no package is installed.
