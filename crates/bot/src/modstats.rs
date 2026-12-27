@@ -105,6 +105,7 @@ pub async fn on_audit(app: &App, e: &AuditLogEntry) -> Result<()> {
     if actor == app.me {
         return Ok(());
     }
+    drop_older_jobs(app, e, kind).await?;
     cases::record(
         &mut *app.pool.acquire().await?,
         ModAction {
@@ -120,6 +121,32 @@ pub async fn on_audit(app: &App, e: &AuditLogEntry) -> Result<()> {
         },
     )
     .await
+}
+
+/// Staff lifted or replaced in the Discord app what Brim did for a time: the job that ends or renews
+/// it goes, or it would undo what staff do next. Only jobs from before the entry: a late entry must
+/// not drop the job of a newer ban. A verification retry stays: it checks the ban when it runs.
+async fn drop_older_jobs(app: &App, e: &AuditLogEntry, kind: &str) -> Result<()> {
+    let kinds: &[&str] = match kind {
+        "ban" => crate::scheduler::BANNED,
+        "unban" => &["unban"],
+        "untimeout" => &["timeout_renew"],
+        _ => return Ok(()),
+    };
+    let (Some(gid), Some(target)) = (e.guild_id, e.target_id) else {
+        return Ok(());
+    };
+    sqlx::query(
+        "DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = ANY($2) AND payload->>'user' = $3
+           AND queued_at < to_timestamp($4::float8 / 1000) AND NOT payload ? 'verify_retry'",
+    )
+    .bind(gid.get() as i64)
+    .bind(kinds)
+    .bind(target.to_string())
+    .bind(crate::voice_nuke::created_ms(e.id.get()) as f64)
+    .execute(&app.pool)
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]

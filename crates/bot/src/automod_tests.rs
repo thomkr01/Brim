@@ -1778,3 +1778,67 @@ async fn the_end_of_test_mode_starts_fresh() {
     assert!(!t.app.pings.lock().unwrap().contains_key(&(gid.get(), old)));
     done(t).await;
 }
+
+/// Staff lift a temp ban or a long timeout in the Discord app: the job that ends or renews it goes.
+/// A newer job, a verification retry and Brim's own entry change nothing.
+#[tokio::test]
+async fn a_lift_in_discord_drops_the_older_job() {
+    let Some(t) = T::new(319).await else { return };
+    let (gid, user) = (t.g(0), t.base + 5);
+    t.server_config(0, t.owner(), json!({})).await;
+    let entry = |kind: u16, by: u64, at_ms: i64| {
+        let changes = match kind {
+            24 => {
+                json!([{"key": "communication_disabled_until", "old_value": "2099-01-01T00:00:00+00:00"}])
+            }
+            _ => json!([]),
+        };
+        serde_json::from_value(json!({
+            "id": (((at_ms - 1_420_070_400_000) as u64) << 22).to_string(), "action_type": kind,
+            "guild_id": gid.to_string(), "target_id": user.to_string(), "user_id": by.to_string(),
+            "reason": null, "changes": changes}))
+        .unwrap()
+    };
+    let left = async |kind: &str| -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2")
+            .bind(gid.get() as i64)
+            .bind(kind)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap()
+    };
+    let now = now_ms();
+    for (kind, entry_kind) in [("unban", 23), ("timeout_renew", 24)] {
+        let job = json!({"user": user, "until_secs": now / 1000 + 999_999});
+        let at = now / 1000 + 9_999;
+        brim_core::jobs::enqueue(&t.app.pool, gid.get() as i64, kind, job, at)
+            .await
+            .unwrap();
+        let me = crate::test_support::ME;
+        for (by, at_ms) in [(me, now + 60_000), (t.owner(), now - 60_000)] {
+            crate::modstats::on_audit(&t.app, &entry(entry_kind, by, at_ms))
+                .await
+                .unwrap();
+            assert_eq!(
+                left(kind).await,
+                1,
+                "{kind}: Brim's own, or the job is newer"
+            );
+        }
+        let retry = json!({"user": user, "verify_retry": true});
+        brim_core::jobs::enqueue(&t.app.pool, gid.get() as i64, "unban", retry, at)
+            .await
+            .unwrap();
+        crate::modstats::on_audit(&t.app, &entry(entry_kind, t.owner(), now + 60_000))
+            .await
+            .unwrap();
+        assert_eq!(left("timeout_renew").await, 0);
+        assert_eq!(
+            t.take("unban").await.len(),
+            1,
+            "the verification retry stays"
+        );
+    }
+    t.exec("DELETE FROM mod_actions WHERE guild_id = $1").await;
+    t.cleanup().await;
+}

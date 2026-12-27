@@ -16,6 +16,14 @@ O → X → Y → Z: the first run read two renames and restored O, then the row
 
 `guard_perms` restored the entry's old permissions on a role or channel overwrite without looking at the current value, so a replayed or slow entry could undo a later, correct change. *Avoid:* before the undo it reads the role (`http.roles`) or the overwrite (the channel) live; when the current value is no longer the entry's new value it skips the undo and logs that. Anti-nuke on or off. `guard_lock` sets back to the lock's snapshot, which is meant to win, so it has no such check.
 
+### A lift in the Discord app left the job of the older punishment
+
+Only Brim's own unban and untimeout dropped the waiting `unban` or `timeout_renew` job. Staff who did it in the Discord app got the timeout back at the next renewal, and a later ban by hand was lifted by the old job.
+
+*Avoid:* `modstats::drop_older_jobs` drops them from the audit entry, and only jobs that were queued before that entry. The gateway event is no good for this: a softban sends it too.
+
+*Check:* `a_lift_in_discord_drops_the_older_job`.
+
 ### A nuker's ban and unban made the revert ban the member.
 
 The unban row's undo (ban again) ran first, then the ban row's undo was skipped as "a later unban exists". *Avoid:* `cases::reban_current` skips the re-ban when the same actor banned the member first or a later ban change exists, and `reban_ok` never bans an immune member.
