@@ -172,8 +172,8 @@ pub async fn on_voice(
         left(app, gid, o, v.user_id).await?;
     }
     let Some(n) = new else { return Ok(()) };
-    if store::get(&app.pool, n.get() as i64).await?.is_some() {
-        return joined(app, gid, n, v.user_id).await;
+    if let Some(row) = store::get(&app.pool, n.get() as i64).await? {
+        return joined(app, gid, n, v.user_id, &row).await;
     }
     if v.member.as_ref().is_some_and(|m| m.user.bot) {
         return Ok(());
@@ -443,6 +443,7 @@ async fn joined(
     gid: Id<GuildMarker>,
     ch: Id<ChannelMarker>,
     user: Id<UserMarker>,
+    row: &store::Row,
 ) -> Result<()> {
     {
         let mut j = JOINED.lock().unwrap_or_else(|e| e.into_inner());
@@ -451,13 +452,9 @@ async fn joined(
         }
         j.entry((gid.get(), user.get())).or_insert_with(now_ms);
     }
-    let c = ch.get() as i64;
     // A lockdown on the channels: a member who comes in (an overwrite still allows Connect) goes
     // out again at once, as `disconnect_all` did for those inside when it started.
-    if store::get(&app.pool, c).await?.is_some()
-        && channels_locked(app, gid).await
-        && !app.is_immune(gid, user).await?
-    {
+    if channels_locked(app, gid).await && !app.is_immune(gid, user).await? {
         app.http
             .update_guild_member(gid, user)
             .channel_id(None)
@@ -465,13 +462,10 @@ async fn joined(
             .await?;
         return Ok(());
     }
-    store::clear_empty(&app.pool, c).await?;
-    if let Some(r) = store::get(&app.pool, c)
-        .await?
-        .filter(|r| r.owner_id == user.get() as i64)
-    {
-        store::clear_claimable(&app.pool, c).await?;
-        if r.claimable_since.is_some() {
+    store::clear_empty(&app.pool, row.channel_id).await?;
+    if row.owner_id == user.get() as i64 {
+        store::clear_claimable(&app.pool, row.channel_id).await?;
+        if row.claimable_since.is_some() {
             // The owner is back: Claim goes from the panel.
             crate::temp_voice_panel::refresh(app, ch).await;
         }

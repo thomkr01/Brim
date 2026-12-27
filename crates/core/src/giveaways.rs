@@ -820,21 +820,26 @@ pub async fn candidates(pool: &PgPool, g: &Giveaway, skip: &[i64], limit: i64) -
 
 /// The running giveaways of the server that `user` has an entry in, with their entry weight.
 pub async fn entered_running(pool: &PgPool, guild: i64, user: i64) -> Result<Vec<(Giveaway, i16)>> {
-    let ids: Vec<(i64, i16)> = sqlx::query_as(
-        "SELECT e.giveaway_id, e.weight FROM giveaway_entries e JOIN giveaways g ON g.id = e.giveaway_id
-         WHERE e.guild_id = $1 AND e.user_id = $2 AND g.status = 'running'",
-    )
+    #[derive(sqlx::FromRow)]
+    struct Entered {
+        #[sqlx(flatten)]
+        giveaway: Giveaway,
+        entry_weight: i16,
+    }
+    let rows: Vec<Entered> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLS}, entry_weight FROM giveaways
+         JOIN (SELECT giveaway_id, weight AS entry_weight FROM giveaway_entries
+               WHERE guild_id = $1 AND user_id = $2) e ON giveaway_id = id
+         WHERE guild_id = $1 AND status = 'running'"
+    )))
     .bind(guild)
     .bind(user)
     .fetch_all(pool)
     .await?;
-    let mut out = vec![];
-    for (id, w) in ids {
-        if let Some(g) = get(pool, guild, id).await? {
-            out.push((g, w));
-        }
-    }
-    Ok(out)
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.giveaway, r.entry_weight))
+        .collect())
 }
 
 /// Removes one entry of a running giveaway; true when there was one. An ended giveaway keeps its
