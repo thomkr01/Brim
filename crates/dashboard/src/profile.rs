@@ -206,25 +206,19 @@ fn clean(f: Field, v: &str) -> Result<String, String> {
     Ok(v.to_string())
 }
 
-/// Parses an upload as a real PNG or JPEG and encodes it again, which drops EXIF, GPS, text chunks
-/// and anything appended to the file (a polyglot). The limits stop a tiny file that claims a huge
-/// size before it allocates.
-pub(crate) fn reencode(b: &[u8], min: (u32, u32)) -> Result<(&'static str, Vec<u8>), String> {
-    use image::{ImageFormat, ImageReader};
-    use std::io::Cursor;
-    let only = "only PNG and JPEG images can be used";
-    let fmt = image::guess_format(b).map_err(|_| only.to_string())?;
-    let mime = match fmt {
-        ImageFormat::Png => "image/png",
-        ImageFormat::Jpeg => "image/jpeg",
-        _ => return Err(only.into()),
-    };
+/// Decodes an upload of format `fmt` that is at least `min` pixels. The limits stop a tiny file
+/// that claims a huge size before it allocates. Every upload goes through here, under [`DECODE`].
+pub(crate) fn decode(
+    b: &[u8],
+    fmt: image::ImageFormat,
+    min: (u32, u32),
+) -> Result<image::DynamicImage, String> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(128 << 20);
     let reader = || {
-        let mut r = ImageReader::with_format(Cursor::new(b), fmt);
+        let mut r = image::ImageReader::with_format(std::io::Cursor::new(b), fmt);
         r.limits(limits.clone());
         r
     };
@@ -239,7 +233,22 @@ pub(crate) fn reencode(b: &[u8], min: (u32, u32)) -> Result<(&'static str, Vec<u
             min.0, min.1
         ));
     }
-    let img = reader().decode().map_err(unreadable)?;
+    reader().decode().map_err(unreadable)
+}
+
+/// Parses an upload as a real PNG or JPEG and encodes it again, which drops EXIF, GPS, text chunks
+/// and anything appended to the file (a polyglot).
+pub(crate) fn reencode(b: &[u8], min: (u32, u32)) -> Result<(&'static str, Vec<u8>), String> {
+    use image::ImageFormat;
+    use std::io::Cursor;
+    let only = "only PNG and JPEG images can be used";
+    let fmt = image::guess_format(b).map_err(|_| only.to_string())?;
+    let mime = match fmt {
+        ImageFormat::Png => "image/png",
+        ImageFormat::Jpeg => "image/jpeg",
+        _ => return Err(only.into()),
+    };
+    let img = decode(b, fmt, min)?;
     let mut out = Vec::new();
     let done = match fmt {
         ImageFormat::Png => img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png),

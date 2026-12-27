@@ -24,7 +24,6 @@ use sha2::{Digest, Sha256};
 const MAX_BYTES: usize = 1 << 20;
 const MAX_STORED: i64 = 50;
 const SIDE: u32 = 512;
-const MAX_PIXELS: u64 = 16_000_000;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -131,10 +130,9 @@ pub(crate) async fn not_staff_name(st: &AppState, guild: i64, name: &str) -> Res
 }
 
 /// Parses an upload as a real image and encodes it again as a PNG of at most 512 x 512 (first
-/// frame only), which drops metadata and anything appended to the file. The limits stop a small
-/// file that claims a huge size before it allocates.
+/// frame only), which drops metadata and anything appended to the file.
 fn reencode(b: &[u8]) -> Result<Vec<u8>, String> {
-    use image::{ImageFormat, ImageReader};
+    use image::ImageFormat;
     use std::io::Cursor;
     let only = "only PNG, JPEG, GIF and WebP images can be used";
     let fmt = image::guess_format(b).map_err(|_| only.to_string())?;
@@ -144,22 +142,8 @@ fn reencode(b: &[u8]) -> Result<Vec<u8>, String> {
     ) {
         return Err(only.into());
     }
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(128 << 20);
-    let reader = || {
-        let mut r = ImageReader::with_format(Cursor::new(b), fmt);
-        r.limits(limits.clone());
-        r
-    };
-    let unreadable = |_| "the image could not be read".to_string();
-    let (w, h) = reader().into_dimensions().map_err(unreadable)?;
-    if u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return Err("the image has more than 16 megapixels".into());
-    }
-    let mut img = reader().decode().map_err(unreadable)?;
-    if w > SIDE || h > SIDE {
+    let mut img = crate::profile::decode(b, fmt, (0, 0))?;
+    if img.width() > SIDE || img.height() > SIDE {
         img = img.thumbnail(SIDE, SIDE);
     }
     let mut out = Vec::new();
@@ -168,7 +152,6 @@ fn reencode(b: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-static DECODE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 /// /media needs no login, so only a few reads of it run at the same time.
 static SERVE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
@@ -179,7 +162,10 @@ async fn upload(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>, bod
     let body = axum::body::to_bytes(body, MAX_BYTES)
         .await
         .map_err(|_| ApiError::BadRequest("the picture is larger than 1 MB".into()))?;
-    let slot = DECODE.acquire().await.map_err(anyhow::Error::from)?;
+    let slot = crate::profile::DECODE
+        .acquire()
+        .await
+        .map_err(anyhow::Error::from)?;
     let png = tokio::task::spawn_blocking(move || (reencode(&body), drop(slot)).0)
         .await
         .map_err(anyhow::Error::from)?
