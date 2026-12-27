@@ -425,6 +425,15 @@ fn protections() -> impl Iterator<Item = (&'static str, &'static str, &'static s
     ROWS.iter().map(|r| (r.0, r.1, r.2)).chain([golden])
 }
 
+/// The name of a config section as the setup's steps say it.
+fn step_name(sec: &str) -> String {
+    protections()
+        .map(|r| (r.0, r.1))
+        .chain(EXTRAS.iter().map(|r| (r.0, r.1)))
+        .find(|r| r.0 == sec)
+        .map_or_else(|| sentence(sec), |r| r.1.to_string())
+}
+
 /// What a setup left to do: the texts that share one button, and that button. An end that says
 /// nothing (cut off by a restart) still gets one.
 fn left_of(report: &Value) -> Vec<(Vec<String>, Value)> {
@@ -950,11 +959,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                             // The 2FA prompt: the whole save runs again after it.
                             Err(e) if e == "step_up_required" => return Err(e),
                             Err(e) => {
-                                let row = ROWS.iter().map(|r| (r.0, r.1));
-                                let name = row
-                                    .chain(EXTRAS.iter().map(|r| (r.0, r.1)))
-                                    .find(|r| r.0 == sec)
-                                    .map_or_else(|| sentence(sec), |r| r.1.to_string());
+                                let name = step_name(sec);
                                 refused.push(json!({"step": name, "text": format!("{name} was not saved. {e}"), "action": {"kind": "again", "label": "Try again"}}));
                                 // Someone else may have saved in between: go on from their version.
                                 let url = format!("/api/guilds/{g}/config");
@@ -1727,6 +1732,12 @@ pub fn Wizard(guild: String) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refused save names the step, not the section.
+    #[test]
+    fn the_golden_channel_keeps_its_name_when_refused() {
+        assert_eq!(step_name("catch"), "Golden channel");
+    }
 
     #[test]
     fn changes_holds_only_what_differs() {

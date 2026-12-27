@@ -8,6 +8,10 @@ Seen: moderation, web app.
 
 ## Cases
 
+### A refused save of the Golden channel was named "Catch"
+
+The setup looked the step name up in `ROWS` only, and the Golden channel is added by `protections()`. *Avoid:* every name lookup of a setup step goes through `step_name`. Test: `the_golden_channel_keeps_its_name_when_refused`.
+
 ### An off switch said one thing, the page another.
 
 The module page said "Nothing below runs", the pages of an off module still showed their parts as on, the Overview switches turned a protection off with no question, and a reaction-role menu of an off module answered "This menu is out of date". Root cause: each place wrote its own off text, and some had none. *Avoid:* what a switch stops is written once, in `modules.rs::off_effect`. The confirm question of every switch (menu, module page, Overview), the module page line and the off banner (`OffBanner` in `page_top`) all read it. A new switch adds its line there, and a reply to a member names the real reason, never a general fault.
