@@ -71,9 +71,8 @@ impl Row {
 pub async fn run(app: Arc<App>) {
     crate::stop::spawn_loop(|pause| events(app.clone(), pause));
     let client = feed::client();
-    // Per address: the ETag and Last-Modified of the last full answer. Lost at a restart, which
-    // only costs one full fetch.
-    let mut seen_headers: HashMap<String, Headers> = HashMap::new();
+    // Lost at a restart, which only costs one full fetch.
+    let mut seen_headers = HashMap::new();
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     loop {
         tick.tick().await;
@@ -86,7 +85,7 @@ pub async fn run(app: Arc<App>) {
 pub(crate) async fn round(
     app: &App,
     client: &reqwest::Client,
-    headers: &mut HashMap<String, Headers>,
+    headers: &mut HashMap<i64, Seen>,
 ) -> Result<()> {
     // A paused feed is only read for Send latest; a check on it waits for resume.
     let due: Vec<Row> = sqlx::query_as(
@@ -106,38 +105,51 @@ pub(crate) async fn round(
     for r in due {
         by_url.entry(r.url()).or_default().push(r);
     }
-    // shortcut: forget all headers past 2000 addresses (costs one full fetch each), prune by
-    // address if servers ever hold that many feeds.
-    if headers.len() > 2000 {
+    // shortcut: forget all headers past 10 000 feeds (costs one full fetch each), prune by feed if
+    // servers ever hold that many.
+    if headers.len() > 10_000 {
         headers.clear();
     }
     let known = &*headers;
     // Several addresses at once, so one slow site does not hold up every other server's feeds.
-    let done_urls: Vec<(String, Option<Headers>)> = futures_util::stream::iter(by_url)
-        .map(|(url, rows)| async move {
-            let keep = check(app, client, &url, rows, known.get(&url)).await;
-            (url, keep)
-        })
+    let checked: Vec<Vec<(i64, Option<Seen>)>> = futures_util::stream::iter(by_url)
+        .map(|(url, rows)| async move { check(app, client, &url, rows, known).await })
         .buffer_unordered(8)
         .collect()
         .await;
-    for (url, keep) in done_urls {
-        if let Some(h) = keep {
-            headers.insert(url, h);
-        }
+    for (feed, seen) in checked.into_iter().flatten() {
+        match seen {
+            Some(s) => headers.insert(feed, s),
+            None => headers.remove(&feed),
+        };
     }
     Ok(())
 }
 
-/// Reads one address and handles every feed on it. Returns the headers to send next time, only
-/// when every feed finished: else a 304 next round would hide the items not yet posted.
+/// The headers to send with a check of `rows`: only when every feed read the same full answer of
+/// `url`. A 304 to another feed's headers would hide the items this one has not read yet. None
+/// also for a feed that has to read every item (first check, test post).
+fn shared<'a>(known: &'a HashMap<i64, Seen>, url: &str, rows: &[Row]) -> Option<&'a Headers> {
+    let of = |r: &Row| {
+        let full = !r.primed || r.asked.as_deref() == Some("test");
+        known.get(&r.id).filter(|s| !full && s.0 == url)
+    };
+    let first = of(rows.first()?)?;
+    rows.iter()
+        .all(|r| of(r) == Some(first))
+        .then_some(&first.1)
+}
+
+/// Reads one address and handles every feed on it. After a full answer, returns what each feed
+/// keeps: the headers only when it finished, else a 304 next round would hide the items not yet
+/// posted.
 async fn check(
     app: &App,
     client: &reqwest::Client,
     url: &str,
     rows: Vec<Row>,
-    known: Option<&Headers>,
-) -> Option<Headers> {
+    known: &HashMap<i64, Seen>,
+) -> Vec<(i64, Option<Seen>)> {
     // Protection first: a feed of a server Brim protects now waits, unchecked, and posts what is
     // new when it ends (at most `MAX_POSTS`, as after any gap).
     let mut rows = rows;
@@ -149,40 +161,41 @@ async fn check(
     }
     let rows = kept;
     if rows.is_empty() {
-        return None;
+        return vec![];
     }
-    // A feed that has to read every item (first check, test post) gets the full answer.
-    let full = rows
-        .iter()
-        .any(|r| !r.primed || r.asked.as_deref() == Some("test"));
-    let (etag, modified) = match (full, known) {
-        (false, Some((e, m))) => (e.as_deref(), m.as_deref()),
-        _ => (None, None),
+    let (etag, modified) = match shared(known, url, &rows) {
+        Some((e, m)) => (e.as_deref(), m.as_deref()),
+        None => (None, None),
     };
     let got = match feed::check_url(url) {
         Ok(_) => feed::fetch(client, url, etag, modified).await,
         Err(e) => Err(e),
     };
-    let mut all_ok = true;
+    let mut keep = vec![];
     for r in rows {
         let res = match &got {
             Ok(Got::Same) => Ok(()),
             Ok(Got::Feed(f)) => handle(app, &r, f).await,
             Err(e) => Err(Fail::Check(e.clone())),
         };
-        all_ok &= res.is_ok();
+        if let Ok(Got::Feed(f)) = &got {
+            // A test post reads the newest item only: the next check must read the rest.
+            let finished = res.is_ok() && r.asked.as_deref() != Some("test");
+            let headers = (f.etag.clone(), f.modified.clone());
+            keep.push((r.id, finished.then(|| (url.to_string(), headers))));
+        }
         if let Err(e) = done(app, &r, res).await {
             tracing::warn!(?e, feed = r.id, "saving a feed check failed");
         }
     }
-    match got {
-        Ok(Got::Feed(f)) if all_ok => Some((f.etag, f.modified)),
-        _ => None,
-    }
+    keep
 }
 
 /// ETag and Last-Modified of an address's last full answer.
-pub(crate) type Headers = (Option<String>, Option<String>);
+type Headers = (Option<String>, Option<String>);
+
+/// What a feed keeps of its last full answer: the address and the headers.
+pub(crate) type Seen = (String, Headers);
 
 /// Why a feed check did not go through.
 #[derive(Debug)]
@@ -1131,6 +1144,27 @@ mod tests {
             asked: None,
             fails: 0,
         }
+    }
+
+    #[test]
+    fn feeds_on_one_address_share_headers_only_after_the_same_answer() {
+        let url = "https://a.example/feed";
+        let at = |id| Row { id, ..row() };
+        let seen = |tag: &str| (url.to_string(), (Some(tag.to_string()), None));
+        let rows = [at(1), at(2)];
+        let mut known = HashMap::from([(1, seen("new"))]);
+        // The other feed has not read this answer: a 304 would hide its items.
+        assert_eq!(shared(&known, url, &rows), None);
+        known.insert(2, seen("old"));
+        assert_eq!(shared(&known, url, &rows), None);
+        known.insert(2, seen("new"));
+        assert_eq!(shared(&known, url, &rows), Some(&seen("new").1));
+        assert_eq!(shared(&known, "https://b.example/feed", &rows), None);
+        let test = Row {
+            asked: Some("test".into()),
+            ..at(2)
+        };
+        assert_eq!(shared(&known, url, &[at(1), test]), None);
     }
 
     #[test]

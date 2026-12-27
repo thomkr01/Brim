@@ -1,7 +1,7 @@
 # A feed posted an item twice, late or never
 
 When: You change how a feed is read, what it remembers, or what counts as new.
-Do: Give an item without an id one from its link or title. Keep "read until here" only after every feed on that address is done. Take pushes from the commits, not from GitHub's event list.
+Do: Give an item without an id one from its link or title. Keep what a feed has read per feed, not per address. Take pushes from the commits, not from GitHub's event list.
 Why: Feeds leave out ids, order and times.
 Check: none for the whole kind, because each test covers one case. The cases name their tests.
 Seen: other modules.
@@ -15,6 +15,10 @@ The feed parser makes a random UUID for an RSS item with no `<guid>`, so the see
 ### A feed poller lost, doubled and stuck items.
 
 The poller saved the ETag before it handled the feeds, so a failed post was hidden by the next 304; a database write after Discord took the post failed the post, so the item went out again; a 400 from Discord broke the feed and the same item failed at every Check now; Check now on a paused feed posted; a good check never turned a broken feed on; a click during a check was wiped. *Avoid:* save conditional-request headers only when every feed on that address finished; bookkeeping after an outside side effect (a post, a DM) never fails that action; remember (skip) an item Discord refuses with 400 and still break the feed; a paused feed only does a test post; clear a request flag only if it is still the value the run answered. `is_public` also refuses `::/96`, site-local `fec0::/10`, `64:ff9b:1::/48` and Teredo `2001::/32`. Automod must not trust every message from a Brim webhook (anyone with Manage Webhooks can read its token and post past automod): it skips only the message ids Brim got back from its own sends (`feeds::sent_by_us`, which waits up to 5 s while a send in that channel is under way) and checks every other post and every edit.
+
+### A feed that shared its address with another missed items.
+
+The ETag was kept per address, but each feed is checked at its own time. One feed read a new item and stored the new ETag, and the other sent it, got 304 and posted nothing. *Avoid:* the headers are kept per feed, and `feeds::shared` sends them only when every feed of the check holds the same pair. Test: `feeds_on_one_address_share_headers_only_after_the_same_answer`.
 
 ### A followed repository posted old pushes hours or days late, out of order.
 
