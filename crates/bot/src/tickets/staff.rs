@@ -239,7 +239,10 @@ pub(super) async fn close(
     )
     .await?;
     tx.commit().await?;
-    say_key(app, gid, ch, "reply.ticket.closing", &[]).await?;
+    // Only a notice: a channel that is gone, or that Brim may not send to, still closes.
+    if let Err(e) = say_key(app, gid, ch, "reply.ticket.closing", &[]).await {
+        tracing::warn!(?e, %ch, "posting the closing notice failed");
+    }
     let reopen = || async {
         sqlx::query(
             "UPDATE tickets SET status = 'open' WHERE channel_id = $1 AND status = 'closing' AND guild_id = $2",
@@ -425,12 +428,20 @@ async fn close_log(
         (None, vec![])
     });
     let e = closed_log((staff, &shown), reason, user, kind.as_deref(), &changes).footer(&who);
-    let (file, complete) = if full {
-        let (text, complete) = history(app, ch, panel.then_some(user)).await?;
-        let f = Attachment::from_bytes(format!("ticket_log_{user}.txt"), text.into_bytes(), 1);
-        (Some(f), complete)
-    } else {
-        (None, false)
+    let read = match full {
+        true => match history(app, ch, panel.then_some(user)).await {
+            // The channel is gone, and the conversation with it: the log goes without the file.
+            Err(e) if http_err::gone_any(&e) => None,
+            r => Some(r?),
+        },
+        false => None,
+    };
+    let (file, complete) = match read {
+        Some((text, complete)) => {
+            let f = Attachment::from_bytes(format!("ticket_log_{user}.txt"), text.into_bytes(), 1);
+            (Some(f), complete)
+        }
+        None => (None, false),
     };
     let (posted, file) = crate::events::send_private(app, gid, log, e, file).await?;
     if let Some(f) = file {
@@ -540,5 +551,43 @@ mod tests {
             Some("bob (Staff)")
         );
         assert_eq!(speaker("New Ticket", None, None), None);
+    }
+
+    /// The "closing" line is only a notice: the close goes on when it cannot be posted, and a
+    /// channel that is already gone leaves no conversation to save.
+    #[tokio::test]
+    async fn a_close_goes_on_without_the_notice_or_the_channel() {
+        let Some(t) = crate::test_support::T::new(525).await else {
+            return;
+        };
+        let gid = t.g(0);
+        let cfg = json!({"tickets": {"enabled": true, "log_channel": "700", "full_log": true}});
+        t.server_config(0, t.owner(), cfg).await;
+        let ch = gid.get() + 4;
+        t.set(|m| {
+            m.fail_channels = vec![ch];
+            m.gone_channels = vec![ch];
+            m.text_channels.insert(700, (gid.get(), false));
+        });
+        sqlx::query("INSERT INTO tickets (guild_id, number, user_id, channel_id, status) VALUES ($1, 1, 5, $2, 'open')")
+            .bind(gid.get() as i64)
+            .bind(ch as i64)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        let staff: User = serde_json::from_value(
+            json!({"id": "9", "username": "s", "discriminator": "0", "avatar": null}),
+        )
+        .unwrap();
+        close(&t.app, gid, Id::new(ch), Id::new(5), &staff, "", false, 0)
+            .await
+            .unwrap();
+        let status: String = sqlx::query_scalar("SELECT status FROM tickets WHERE guild_id = $1")
+            .bind(gid.get() as i64)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "closed");
+        t.cleanup().await;
     }
 }

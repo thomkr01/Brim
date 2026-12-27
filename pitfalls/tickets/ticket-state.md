@@ -8,6 +8,10 @@ Seen: tickets.
 
 ## Cases
 
+### A failed "closing" notice stopped the close.
+
+The notice was posted with `?` after the ticket was set to `closing`, so a channel that was gone or closed to Brim left the ticket there until the check job. A full log then also failed on the gone channel. *Avoid:* the notice only warns, and a gone channel means no transcript. *Check:* `a_close_goes_on_without_the_notice_or_the_channel` (tickets/staff.rs).
+
 ### A ticket was marked closed before its log and channel delete, and a half-opened one blocked the member.
 
 `staff::close` set `closed_at` first, so a restart before the delete left a live channel that no longer counted as a ticket (no close, no relay), and a second close returned silently. `dm::create` took the number with `channel_id = NULL`; a restart before the channel was made left that row open forever, and the unique open-ticket index then refused every new ticket of that member in that server.
