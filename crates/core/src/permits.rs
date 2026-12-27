@@ -110,6 +110,18 @@ macro_rules! staff_permits {
     };
 }
 
+/// The one permit that counts for user `$2` on guild `$1`: highest rank, then lowest id.
+macro_rules! top_permit_sql {
+    () => {
+        "SELECT p.rank, p.perms, p.whitelist, p.limits FROM permits p
+         WHERE p.guild_id = $1
+           AND EXISTS (SELECT 1 FROM permit_members pm WHERE pm.permit_id = p.id AND pm.user_id = $2)
+           -- A quarantine strips the roles and the permit with them: it still does.
+           AND NOT EXISTS (SELECT 1 FROM quarantines q WHERE q.guild_id = $1 AND q.user_id = $2)
+         ORDER BY p.rank DESC, p.id LIMIT 1"
+    };
+}
+
 /// Role ids of the staff permits: Admins, Moderators and every permit ranked at or above
 /// Moderators (owner decision 2026-12-09). Who Channel Setup, the logs, Auto Setup and every fix
 /// let into staff channels: the one staff list, with the level roles added by [`all_staff_roles`].
@@ -835,18 +847,11 @@ pub async fn top_permit(
     guild_id: i64,
     user_id: UserId,
 ) -> sqlx::Result<Option<(i32, Vec<String>, Vec<String>, serde_json::Value)>> {
-    sqlx::query_as(
-        "SELECT p.rank, p.perms, p.whitelist, p.limits FROM permits p
-         WHERE p.guild_id = $1
-           AND EXISTS (SELECT 1 FROM permit_members pm WHERE pm.permit_id = p.id AND pm.user_id = $2)
-           -- A quarantine strips the roles and the permit with them: it still does.
-           AND NOT EXISTS (SELECT 1 FROM quarantines q WHERE q.guild_id = $1 AND q.user_id = $2)
-         ORDER BY p.rank DESC, p.id LIMIT 1",
-    )
-    .bind(guild_id)
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await
+    sqlx::query_as(top_permit_sql!())
+        .bind(guild_id)
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
 }
 
 /// Whether the bot moved the guild's permit role holders into `permit_members` yet.
@@ -1123,20 +1128,17 @@ pub async fn resolve(
         Option<serde_json::Value>,
     );
     let (owner, eo, ta, rank, perms, whitelist, limits): Row = sqlx::query_as(
+        concat!(
         "SELECT COALESCE((SELECT user_id FROM rescue_owners WHERE server_id = $1), $3),
                 EXISTS (SELECT 1 FROM extra_owners WHERE guild_id = $1 AND user_id = $2),
                 EXISTS (SELECT 1 FROM trusted_admins WHERE guild_id = $1 AND user_id = $2)
                   -- A quarantined Trusted Admin has no permit power (owner decision 2026-11-15).
                   AND NOT EXISTS (SELECT 1 FROM quarantines q WHERE q.guild_id = $1 AND q.user_id = $2),
                 p.rank, p.perms, p.whitelist, p.limits
-         FROM (SELECT 1) one LEFT JOIN LATERAL (
-           SELECT p.rank, p.perms, p.whitelist, p.limits FROM permits p
-           WHERE p.guild_id = $1
-             AND EXISTS (SELECT 1 FROM permit_members pm WHERE pm.permit_id = p.id AND pm.user_id = $2)
-             -- A quarantine strips the roles and the permit with them: it still does.
-             AND NOT EXISTS (SELECT 1 FROM quarantines q WHERE q.guild_id = $1 AND q.user_id = $2)
-           ORDER BY p.rank DESC, p.id LIMIT 1) p ON true",
-    )
+         FROM (SELECT 1) one LEFT JOIN LATERAL (",
+        top_permit_sql!(),
+        ") p ON true"
+    ))
     .bind(guild_id)
     .bind(user_id)
     .bind(owner_id)
