@@ -171,23 +171,14 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     // Every answer here is a `reply.ticket.*` entry of this server.
     let said =
         async |key: &str, vars: &[(&str, &str)]| crate::reply::say(app, gid, key, vars).await;
-    let reply = |s: crate::reply::Said| InteractionResponse {
-        kind: InteractionResponseType::ChannelMessageWithSource,
-        data: Some(InteractionResponseData {
-            content: Some(s.text).filter(|t| !t.is_empty()),
-            embeds: Some(s.embeds),
-            flags: Some(MessageFlags::EPHEMERAL),
-            ..Default::default()
-        }),
-    };
     // A forged or old button: the message must be one we posted here, for a panel still on.
     let Some(panel) = panel.filter(|_| cfg.tickets.enabled) else {
-        let r = reply(said("reply.ticket.panel_unused", &[]).await);
+        let r = private(said("reply.ticket.panel_unused", &[]).await);
         client.create_response(i.id, &i.token, &r).await?;
         return Ok(true);
     };
     if !posted(app, gid, msg, &panel.id).await? {
-        let r = reply(said("reply.ticket.panel_unused", &[]).await);
+        let r = private(said("reply.ticket.panel_unused", &[]).await);
         client.create_response(i.id, &i.token, &r).await?;
         return Ok(true);
     }
@@ -198,7 +189,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
         Some(h) => match type_of_hash(types, h) {
             Some(t) if button_types(&panel, types, cfg.tickets.button_per_type).len() > 1 => t,
             _ => {
-                let r = reply(said("reply.ticket.form_changed", &[]).await);
+                let r = private(said("reply.ticket.form_changed", &[]).await);
                 client.create_response(i.id, &i.token, &r).await?;
                 return Ok(true);
             }
@@ -209,7 +200,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     let submitted = match &i.data {
         Some(InteractionData::ModalSubmit(m)) => {
             if parts.get(3) != Some(&form_hash(&panel).as_str()) {
-                let r = reply(said("reply.ticket.form_changed", &[]).await);
+                let r = private(said("reply.ticket.form_changed", &[]).await);
                 client.create_response(i.id, &i.token, &r).await?;
                 return Ok(true);
             }
@@ -221,7 +212,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     if submitted.is_none() && !panel.fields.is_empty() {
         // Refused members are told before they fill in the form (owner decision 11-15).
         if let Some(why) = gate(app, gid, &cfg, user).await? {
-            let r = reply(said(why, &[]).await);
+            let r = private(said(why, &[]).await);
             client.create_response(i.id, &i.token, &r).await?;
             return Ok(true);
         }
@@ -259,7 +250,11 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
 
 /// A private answer made of the short reply entry `key`.
 async fn answer(app: &App, gid: Id<GuildMarker>, key: &str) -> InteractionResponse {
-    let s = crate::reply::say(app, gid, key, &[]).await;
+    private(crate::reply::say(app, gid, key, &[]).await)
+}
+
+/// What `s` says, shown to the presser alone.
+fn private(s: crate::reply::Said) -> InteractionResponse {
     InteractionResponse {
         kind: InteractionResponseType::ChannelMessageWithSource,
         data: Some(InteractionResponseData {
@@ -638,15 +633,6 @@ async fn staff_button(
     values: &[String],
 ) -> Result<()> {
     let client = app.http.interaction(app.me.cast());
-    let say_back = |s: crate::reply::Said| InteractionResponse {
-        kind: InteractionResponseType::ChannelMessageWithSource,
-        data: Some(InteractionResponseData {
-            content: Some(s.text).filter(|t| !t.is_empty()),
-            embeds: Some(s.embeds),
-            flags: Some(MessageFlags::EPHEMERAL),
-            ..Default::default()
-        }),
-    };
     let cfg = app.cfg(gid.get()).await?;
     let ch = i.channel.as_ref().map(|c| c.id);
     let here = match ch {
@@ -747,7 +733,7 @@ async fn staff_button(
             let log = cfg.tickets.log_channel;
             let r = workflow::note_form(app, gid, &here, ch, user, &typed, log).await?;
             client
-                .create_response(i.id, &i.token, &say_back(shown_of(app, gid, r).await))
+                .create_response(i.id, &i.token, &private(shown_of(app, gid, r).await))
                 .await?;
         }
         "prio" => {
@@ -801,7 +787,7 @@ async fn staff_button(
         }
         _ => {
             let r = workflow::claim(app, gid, ch, user.id).await?;
-            let mut reply = say_back(shown_of(app, gid, r).await);
+            let mut reply = private(shown_of(app, gid, r).await);
             // No type yet: staff get the same menu the member had (owner decision 11-15).
             let unset = workflow::kind_of(app, gid, ch).await?.is_none();
             if let (true, Some(d)) = (unset && !cfg.tickets.types.is_empty(), reply.data.as_mut()) {
