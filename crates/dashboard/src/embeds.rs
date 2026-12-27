@@ -12,6 +12,10 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use brim_antinuke::{
+    reach::{perms_in, EMBED, SEND, VIEW},
+    ChannelImg, RoleImg,
+};
 use brim_core::msgvars;
 use reqwest::Method;
 use serde::Deserialize;
@@ -660,59 +664,25 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
         .collect::<Vec<_>>())))
 }
 
-const VIEW: u64 = 1 << 10;
-const SEND: u64 = 1 << 11;
-const EMBED: u64 = 1 << 14;
-
-/// Why Brim cannot post a message in a channel, or None when it can: Discord's permission
-/// order (server roles, then the channel's @everyone, role and member overwrites).
+/// Why Brim cannot post a message in a channel, or None when it can, by Discord's permission
+/// order ([`perms_in`]).
 fn cannot_post(
-    c: &Value,
-    guild: &str,
-    roles: &[Value],
-    mine: &[String],
-    me: &str,
+    c: &ChannelImg,
+    roles: &[RoleImg],
+    guild: u64,
+    mine: &[u64],
+    me: u64,
 ) -> Option<&'static str> {
-    let bits = |v: &Value| v.as_str().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
-    let perm_of = |id: &str| {
-        roles
-            .iter()
-            .find(|r| r["id"] == id)
-            .map_or(0, |r| bits(&r["permissions"]))
-    };
-    let mut p = perm_of(guild) | mine.iter().fold(0, |a, r| a | perm_of(r));
-    if p & (1 << 3) == 0 {
-        let ows = c["permission_overwrites"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let ow = |id: &str| {
-            ows.iter()
-                .find(|o| o["id"] == id)
-                .map(|o| (bits(&o["allow"]), bits(&o["deny"])))
-        };
-        if let Some((a, d)) = ow(guild) {
-            p = (p & !d) | a;
-        }
-        let (a, d) = mine
-            .iter()
-            .filter_map(|r| ow(r))
-            .fold((0, 0), |(a, d), (x, y)| (a | x, d | y));
-        p = (p & !d) | a;
-        if let Some((a, d)) = ow(me) {
-            p = (p & !d) | a;
-        }
-        if p & VIEW == 0 {
-            return Some("Brim cannot see this channel (View Channel).");
-        }
-        if p & SEND == 0 {
-            return Some("Brim cannot send messages here (Send Messages).");
-        }
-        if p & EMBED == 0 {
-            return Some("Brim cannot post embeds here (Embed Links).");
-        }
+    let p = perms_in(c, roles, guild, mine, Some(me));
+    if p & VIEW == 0 {
+        Some("Brim cannot see this channel (View Channel).")
+    } else if p & SEND == 0 {
+        Some("Brim cannot send messages here (Send Messages).")
+    } else if p & EMBED == 0 {
+        Some("Brim cannot post embeds here (Embed Links).")
+    } else {
+        None
     }
-    None
 }
 
 /// The Send tab's channel picker: text and announcement channels with their category, in server
@@ -722,12 +692,14 @@ async fn channels(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -
     let list = |v: Value| v.as_array().cloned().unwrap_or_default();
     let d = &st.discord;
     let known = |p: &'static str| async move { d.known(&format!("/guilds/{guild}/{p}")).await };
-    let chans = list(known("channels").await?);
-    let roles = list(known("roles").await?);
+    let listed = known("channels").await?;
+    let image = crate::recovery::live_image(guild, &known("roles").await?, &listed);
+    let chans = list(listed);
     let me = st.discord.client_id.clone();
     // Without Brim's own roles the check would grey channels it can post in: skip it then.
     let mine = st.discord.member_roles(guild, &me).await.ok();
-    let g = guild.to_string();
+    let mine: Option<Vec<u64>> = mine.map(|l| l.iter().filter_map(|r| r.parse().ok()).collect());
+    let me: u64 = me.parse().unwrap_or(0);
     // Brim's own channels are marked at once, not only refused at Send (the one rule).
     let (_, config) = crate::store::current(&st.db, guild).await?;
     let made: Vec<i64> = sqlx::query_scalar(
@@ -739,8 +711,9 @@ async fn channels(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -
     let id = |v: &Value| v.as_str().and_then(|v| v.parse::<i64>().ok());
     let mut out: Vec<Value> = chans
         .iter()
-        .filter(|c| matches!(c["type"].as_u64(), Some(0 | 4 | 5)))
-        .map(|c| {
+        .zip(&image.channels)
+        .filter(|(c, _)| matches!(c["type"].as_u64(), Some(0 | 4 | 5)))
+        .map(|(c, img)| {
             let kind = match c["type"].as_u64() {
                 Some(4) => "category",
                 Some(5) => "announcement",
@@ -763,7 +736,7 @@ async fn channels(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -
                 (kind != "category")
                     .then_some(mine.as_ref())
                     .flatten()
-                    .and_then(|mine| cannot_post(c, &g, &roles, mine, &me))
+                    .and_then(|mine| cannot_post(img, &image.roles, guild as u64, mine, me))
                     .map(str::to_string)
             });
             json!({"id": c["id"], "name": c["name"], "kind": kind, "parent": c["parent_id"],
@@ -2032,32 +2005,28 @@ mod tests {
             json!({"id": "2", "permissions": "0"}),
             json!({"id": "3", "permissions": "8"}),
         ];
-        let mine = vec!["2".to_string()];
-        let ch = |ows: serde_json::Value| json!({"permission_overwrites": ows});
-        assert_eq!(cannot_post(&ch(json!([])), "1", &roles, &mine, "9"), None);
-        let hidden = ch(json!([{"id": "1", "allow": "0", "deny": super::VIEW.to_string()}]));
-        assert!(cannot_post(&hidden, "1", &roles, &mine, "9")
-            .unwrap()
-            .contains("see"));
+        let mine = [2];
+        let img = |ows: serde_json::Value| {
+            let c = json!([{"id": "5", "permission_overwrites": ows}]);
+            crate::recovery::live_image(1, &json!(roles), &c)
+        };
+        let why = |ows: serde_json::Value, mine: &[u64]| {
+            let i = img(ows);
+            cannot_post(&i.channels[0], &i.roles, 1, mine, 9)
+        };
+        assert_eq!(why(json!([]), &mine), None);
+        let hidden = json!([{"id": "1", "type": 0, "allow": "0", "deny": super::VIEW.to_string()}]);
+        assert!(why(hidden.clone(), &mine).unwrap().contains("see"));
         // A role overwrite lets the bot back in; a member overwrite wins over roles.
-        let back = ch(
-            json!([{"id": "1", "allow": "0", "deny": super::VIEW.to_string()}, {"id": "2", "allow": super::VIEW.to_string(), "deny": "0"}]),
-        );
-        assert_eq!(cannot_post(&back, "1", &roles, &mine, "9"), None);
-        let muted = ch(json!([{"id": "9", "allow": "0", "deny": super::SEND.to_string()}]));
-        assert!(cannot_post(&muted, "1", &roles, &mine, "9")
-            .unwrap()
-            .contains("Send"));
+        let back = json!([{"id": "1", "type": 0, "allow": "0", "deny": super::VIEW.to_string()}, {"id": "2", "type": 0, "allow": super::VIEW.to_string(), "deny": "0"}]);
+        assert_eq!(why(back, &mine), None);
+        let muted = json!([{"id": "9", "type": 1, "allow": "0", "deny": super::SEND.to_string()}]);
+        assert!(why(muted, &mine).unwrap().contains("Send"));
         // A member allow wins over a role deny.
-        let mine_back = ch(
-            json!([{"id": "2", "allow": "0", "deny": super::VIEW.to_string()}, {"id": "9", "allow": super::VIEW.to_string(), "deny": "0"}]),
-        );
-        assert_eq!(cannot_post(&mine_back, "1", &roles, &mine, "9"), None);
+        let mine_back = json!([{"id": "2", "type": 0, "allow": "0", "deny": super::VIEW.to_string()}, {"id": "9", "type": 1, "allow": super::VIEW.to_string(), "deny": "0"}]);
+        assert_eq!(why(mine_back, &mine), None);
         // Administrator skips overwrites.
-        assert_eq!(
-            cannot_post(&hidden, "1", &roles, &["3".to_string()], "9"),
-            None
-        );
+        assert_eq!(why(hidden, &[3]), None);
     }
 
     /// Discord answers 0 x 0 for a picture it could not load (seen live: a site that answers
