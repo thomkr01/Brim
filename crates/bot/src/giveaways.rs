@@ -1652,11 +1652,21 @@ pub async fn on_member_update(
     // An update without the join time must not read as "joined just now": the time in the
     // server was checked at the press, and the draw checks it again.
     let joined = ms(m.joined_at).or(Some(0));
+    // No timeout here: it ends by itself, so the entry stays and the draw skips the member while it
+    // runs. The other rules are checked as usual.
+    let (u, bot) = (user.get(), m.user.bot);
+    let refusal = |g: &Giveaway, f: &Facts| store::refusal(&g.req, g.host_id, g.sponsor_id, f);
+    let mut f = facts(app, gid, u, bot, &m.roles, joined, None).await?;
+    // The main roles that Brim took for a timeout come back with its end: they still count.
+    let with_held;
+    if entered.iter().any(|(g, _)| refusal(g, &f).is_some()) {
+        if let Some(roles) = crate::timeout_roles::with_held(app, m).await? {
+            with_held = roles;
+            f = facts(app, gid, u, bot, &with_held, joined, None).await?;
+        }
+    }
     for (g, had) in entered {
-        // No timeout here: it ends by itself, so the entry stays and the draw skips the member
-        // while it runs. The other rules are checked as usual.
-        let refused = check(app, &g, user.get(), m.user.bot, &m.roles, joined, None).await?;
-        if let Some(r) = refused {
+        if let Some(r) = refusal(&g, &f) {
             if store::remove_entry(&app.pool, g.guild_id, g.id, user.get() as i64).await? {
                 queue_refresh(app, gid).await;
                 // No DM to a member the moderation caught: it would tell a raider what was seen.
@@ -1666,7 +1676,7 @@ pub async fn on_member_update(
             }
             continue;
         }
-        let (w, _) = store::weight(&g.req, &m.roles);
+        let (w, _) = store::weight(&g.req, f.roles);
         if w as i16 != had {
             store::set_weight(&app.pool, g.guild_id, g.id, user.get() as i64, w).await?;
         }
@@ -4224,5 +4234,60 @@ mod tests {
         }
         t.exec("DELETE FROM member_roles WHERE guild_id = $1").await;
         t.cleanup().await;
+    }
+
+    /// Brim takes the main roles of a timed-out member. The entry that needs one stays, while the
+    /// timeout runs and when it is lifted. Without a timeout, a lost role ends the entry.
+    #[tokio::test]
+    async fn a_timeout_that_takes_the_main_roles_keeps_the_entry() {
+        let Some(t) = crate::test_support::T::new(313).await else {
+            return;
+        };
+        let cfg = json!({"giveaways": {"enabled": true}, "lockdown": {"main_roles": ["601", "602"]},
+            "misc": {"remove_main_roles_on_timeout": true}});
+        t.server_config(0, t.owner(), cfg).await;
+        let (gid, g, u) = (t.g(0), t.g(0).get() as i64, t.base + 11);
+        t.set(|m| {
+            m.members.insert((gid.get(), u), vec![601, 602]);
+        });
+        let mut n = plain(g);
+        n.req.required = vec![Id::new(602)];
+        let gw = store::create(&t.app.pool, &n, 25).await.unwrap().unwrap();
+        sqlx::query(
+            "INSERT INTO giveaway_entries (giveaway_id, guild_id, user_id) VALUES ($1, $2, $3)",
+        )
+        .bind(gw.id)
+        .bind(g)
+        .bind(u as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        // As the gateway tells it: `timeout_roles` first, then the giveaways.
+        let update = async |roles: &[&str], until: Option<&str>| {
+            let m: twilight_model::gateway::payload::incoming::MemberUpdate =
+                serde_json::from_value(json!({
+                    "guild_id": gid.to_string(), "roles": roles, "pending": false, "deaf": false,
+                    "mute": false, "joined_at": "2020-01-01T00:00:00.000000+00:00",
+                    "communication_disabled_until": until,
+                    "user": {"id": u.to_string(), "username": "x", "discriminator": "0", "avatar": null},
+                }))
+                .unwrap();
+            crate::timeout_roles::on_member_update(&t.app, &m)
+                .await
+                .unwrap();
+            on_member_update(&t.app, &m).await.unwrap();
+            store::entry_count(&t.app.pool, gw.id).await.unwrap()
+        };
+        let end = Some("2099-01-01T00:00:00.000000+00:00");
+        assert_eq!(update(&["601", "602"], end).await, 1);
+        assert_eq!(update(&[], end).await, 1, "Brim holds the role");
+        // Lifted early: the event has no role yet, Brim gives them back while it handles it.
+        assert_eq!(update(&[], None).await, 1, "the role is back");
+        assert_eq!(t.take(crate::timeout_roles::KIND).await.len(), 0);
+        t.set(|m| {
+            m.members.insert((gid.get(), u), vec![601]);
+        });
+        assert_eq!(update(&["601"], None).await, 0, "staff took the role");
+        wipe(&t, g).await;
     }
 }

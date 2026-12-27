@@ -15,3 +15,11 @@ A giveaway can get 100,000 entries, and a button press can come from 10,000 memb
 ### A repeat that starts a giveaway must claim its run and make the giveaway in one transaction.
 
 The message schedule stores the next run first and sends after, so a crash between the two loses a run. *Avoid:* for a plan, the plan row lock (`FOR UPDATE SKIP LOCKED`), the new giveaway (`giveaways::create_in`, under the per-server lock that counts the limit) and the next run are one transaction: two runners, a restart or a late tick start it once, and a crash starts it never or once, not twice. A run more than an hour late is skipped with the reason on the plan (the last run of a plan has 6 hours); a plan over the limit of running giveaways skips the run, it does not queue. "Start after the last giveaway ends" keeps `held` and looks again every minute: one indexed read per waiting plan.
+
+### A timeout took the entry of a member
+
+Brim takes the main roles of a member in timeout. The update without the roles looked like a lost role, so an entry that needs one was removed for good.
+
+*Avoid:* a role that Brim holds back counts as held (`timeout_roles::with_held`).
+
+*Check:* `a_timeout_that_takes_the_main_roles_keeps_the_entry`.

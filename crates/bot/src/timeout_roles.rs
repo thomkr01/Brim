@@ -6,7 +6,10 @@ use serde_json::{json, Value};
 use twilight_http::request::AuditLogReason;
 use twilight_model::{
     gateway::payload::incoming::MemberUpdate,
-    id::{marker::GuildMarker, Id},
+    id::{
+        marker::{GuildMarker, RoleMarker},
+        Id,
+    },
     util::Timestamp,
 };
 
@@ -47,10 +50,13 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<()> {
     if main.iter().all(|r| m.roles.contains(r)) {
         return Ok(());
     }
-    // Timeout lifted early: restore now instead of at the old end.
-    let early: Vec<Value> = sqlx::query_scalar(
-        "DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2 AND payload->>'user' = $3
-         RETURNING payload",
+    // Timeout lifted early: restore now instead of at the old end. The claim keeps the job until
+    // the roles are back: `with_held` reads it, and a stop halfway loses no role.
+    let early: Vec<(i64, Value)> = sqlx::query_as(
+        "UPDATE scheduled_jobs SET locked_until = now() + interval '1 minute'
+         WHERE guild_id = $1 AND kind = $2 AND payload->>'user' = $3
+           AND (waiting OR locked_until IS NULL OR locked_until < now())
+         RETURNING id, payload",
     )
     .bind(g)
     .bind(KIND)
@@ -58,16 +64,46 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<()> {
     .fetch_all(&app.pool)
     .await?;
     let mut failed = None;
-    for p in early {
-        // The job is already gone: a failed restore queues it again, or the roles are lost.
-        if let Err(e) = restore(app, m.guild_id, &p).await {
-            if let Err(q) = jobs::enqueue(&app.pool, g, KIND, p, now_secs() + 60).await {
-                tracing::warn!(?q, "queueing the role restore again failed");
+    for (id, p) in early {
+        match restore(app, m.guild_id, &p).await {
+            Ok(()) => jobs::finish(&app.pool, id).await?,
+            Err(e) => {
+                // Tried again in a minute.
+                let again = "UPDATE scheduled_jobs SET run_at = now() + interval '1 minute',
+                     locked_until = NULL WHERE id = $1";
+                sqlx::query(again).bind(id).execute(&app.pool).await?;
+                failed = Some(e);
             }
-            failed = Some(e);
         }
     }
     failed.map_or(Ok(()), Err)
+}
+
+/// The roles of `m` with the main roles that Brim took for a timeout and gives back at its end.
+/// When none waits, the roles may have come back since the event: they are read again. None: the
+/// event's roles are all there is.
+pub(crate) async fn with_held(app: &App, m: &MemberUpdate) -> Result<Option<Vec<Id<RoleMarker>>>> {
+    let cfg = app.cfg(m.guild_id.get()).await?;
+    let main = &cfg.lockdown.main_roles;
+    if !cfg.misc.remove_main_roles_on_timeout || main.iter().all(|r| m.roles.contains(r)) {
+        return Ok(None);
+    }
+    let job: Option<Value> = sqlx::query_scalar(
+        "SELECT payload->'roles' FROM scheduled_jobs
+         WHERE guild_id = $1 AND kind = $2 AND payload->>'user' = $3 LIMIT 1",
+    )
+    .bind(m.guild_id.get() as i64)
+    .bind(KIND)
+    .bind(m.user.id.get().to_string())
+    .fetch_optional(&app.pool)
+    .await?;
+    let Some(job) = job else {
+        let live = crate::http_err::member(&app.http, m.guild_id, m.user.id).await?;
+        return Ok(live.map(|l| l.roles));
+    };
+    let held = job.as_array().into_iter().flatten();
+    let held = held.filter_map(|r| r.as_u64().and_then(Id::new_checked));
+    Ok(Some(m.roles.iter().copied().chain(held).collect()))
 }
 
 /// Keeps one restore job for the member with every main role Brim took during this timeout. A
