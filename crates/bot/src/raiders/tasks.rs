@@ -157,6 +157,10 @@ pub async fn scan_job(app: &App, gid: Id<GuildMarker>, walk: &Walk) -> Result<()
         if !c.enabled || !c.scan_members {
             return Ok(());
         }
+        // Its reads of the members and its alerts share limits with the punishments.
+        if crate::protecting::now(app, gid).await?.is_some() {
+            return walk.wait(app).await;
+        }
         let req = app.http.guild_members(gid).limit(PAGE);
         let req = match after {
             Some(a) => req.after(a),

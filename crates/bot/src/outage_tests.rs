@@ -294,3 +294,27 @@ async fn a_sticky_role_given_in_a_quarantine_is_taken_after_an_outage() {
     );
     t.cleanup().await;
 }
+
+#[tokio::test]
+async fn a_full_minute_of_sticky_roles_reads_nothing() {
+    let Some(t) = T::new(27).await else { return };
+    server(&t, 0, json!({"sticky_roles": {"enabled": true}})).await;
+    let u = t.base * 10 + 1;
+    let g = t.g(0).get();
+    let payload = json!({"user": u, "roles": [ROLE], "joined_at": 1, "tries": 0});
+    let job = claimed(&t, crate::sticky::KIND, payload).await;
+    let minute = now_secs() / 60;
+    t.app
+        .sticky_budget
+        .lock()
+        .unwrap()
+        .insert(g, (minute, u32::MAX));
+    let e = crate::sticky::run_job(&t.app, t.g(0), &job).await;
+    if now_secs() / 60 == minute {
+        assert!(e.unwrap_err().is::<crate::channel_push::Held>());
+        assert_eq!(t.calls("/guilds/"), 0);
+        let waits = "SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1 AND waiting";
+        assert_eq!(t.count(waits).await, 1);
+    }
+    t.cleanup().await;
+}

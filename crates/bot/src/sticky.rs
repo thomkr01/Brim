@@ -303,6 +303,13 @@ async fn restore_or_queue(
 /// here, at add time: a member who left and came back, was quarantined, was banned (the row is
 /// a tombstone then), or must verify again gets nothing from this job.
 pub async fn run_job(app: &App, gid: Id<GuildMarker>, job: &jobs::Job) -> Result<()> {
+    // After a mass rejoin hundreds of these are due at once: without room, not even a read.
+    let now = now_secs();
+    if !room(&app.sticky_budget.lock().unwrap(), gid.get(), now) {
+        let next = 61 - (now % 60) as i32;
+        jobs::retry(&app.pool, job.id, next, false).await?;
+        return Err(crate::channel_push::Held.into());
+    }
     http_err::short_waits(restore_job(app, gid, &job.payload)).await
 }
 
@@ -509,6 +516,13 @@ async fn add(
         jobs::enqueue(&app.pool, gid.get() as i64, KIND, job, now_secs() + wait).await?;
     }
     Ok(given)
+}
+
+/// The guild may still add a role this minute.
+fn room(budget: &HashMap<u64, (i64, u32)>, guild: u64, now: i64) -> bool {
+    budget
+        .get(&guild)
+        .is_none_or(|&(minute, used)| minute != now / 60 || used < PER_MIN)
 }
 
 /// How many of `want` role adds the guild may make this minute; takes them from its budget.
