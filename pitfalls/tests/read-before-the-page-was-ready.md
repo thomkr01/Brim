@@ -34,6 +34,10 @@ The lint looked only at a check line right after a step, so a value read into a 
 
 `embeds: list shows no Sent icon` counted the icons at once after the click on Back and failed the v2.0.8 tag: the list was not drawn yet. Sixty-eight more checks read `count()` or an `is...()` state the same way. *Avoid:* after a click, a key, a navigation or a size change, a check that a part is there or gone waits with a time limit: `shows(locator)`, `gone(locator)`, or `until(read, ok)` for a count or a state (`tests/e2e/settle.js`). *Check:* `tools/e2e-lint.mjs` fails a check line that reads `count()`, `isVisible()`, `isHidden()`, `isChecked()`, `isDisabled()`, `isEnabled()` or `isEditable()` after a step with no wait between.
 
+### A test left a page before its requests were sent
+
+"setup: leaving with a change" failed now and then with "the page reads score, and the test has no answer for it". The setup closed to the Overview, and the test opened the setup again as soon as the setup was gone. On a slow runner the Overview sent its request after that, so the test took it for a request of the setup. *Avoid:* call `settle()` on the page that a step opens before the next `goto`, also when the test reads nothing there. *Check:* the same part of `tests/e2e/setup.js`.
+
 ### A test read the page while a part still moved.
 
 The tab line check read the line during its 0.25 s slide after a window size change (join v2.0.8). Fixed waits (`waitForTimeout(300)`) had the same fault on a slow runner in eleven more places. *Avoid:* after a window size change, a click, a key, a drag or a navigation, a read of a place, a size or a style comes after `await settle(page)` (`tests/e2e/settle.js`: fonts loaded, two frames, every animation with an end ended). *Check:* `tools/e2e-lint.mjs` (CI job `dashboard-ui`, and the start of `run.sh`) fails such a read with no `settle` or `waitForFunction` between. A read that must see the part move carries `e2e-lint: <reason>` on its line.

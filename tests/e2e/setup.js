@@ -309,6 +309,7 @@ const run = async (browser, gid, { shots, only } = {}) => {
     await modal(page, 'Discard changes');
     await page.waitForFunction(() => !document.querySelector('.setup'), null, { timeout: 8000 });
     if (await page.evaluate((g) => (localStorage.getItem(`setup:${g}`) || '').includes('joinraid'), gid)) failed.push('setup: Discard changes kept the draft');
+    await settle(page); // the Overview has all its answers before the setup opens again
     await page.goto(`${base}/#/${gid}/wizard`);
     await page.waitForSelector('.setup h1');
     await button(page, 'Choose myself').click();
