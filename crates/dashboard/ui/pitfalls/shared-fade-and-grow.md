@@ -32,6 +32,12 @@ The same kind of fault was in other places:
 
 The switch was a cross-fade (old scene fades out while moving down 48 px, new one fades in over it); for about half of it both were half visible, two sets of text and two orange labels showing through each other. A check on single frames in a headless browser found the motion "as written". *Avoid:* a switch between two pieces of content in one place never shows both readable: the old one leaves fast (0.1 s), the new one starts when the old is gone and settles with an ease-out (a linear end reads as a snap). Check motion in a recording from a real browser at the owner's window size (about 1070 px wide, also 1920 and 390) and with a slow CPU, beside the reference when there is one; look at the recording, not one still.
 
+### A part that moved in twice lost its second move
+
+A page part snapped to its place or showed at once, with no fade. A tab click moves the content in twice within a few frames: once when the page shows, once from the tab line. `motion::play_once` takes the class of a move away when the move ends or is cut off. The second move can have the same class as the first, and the late event of the first one then took the class of the second one, which stopped it. The sweep also saw the Anti Nuke limits page snap by 7 px once as it opened. This cause is likely for that jump, but not proven.
+*Avoid:* an event of an animation says what happened to one run, not what runs now. Before it changes the part, look at what runs on the part (`motion::runs`).
+*Check:* the part "Route tabs" of `tests/e2e/dashboard.js` clicks two tabs right after each other and fails when a part in view does not reach the end of its move.
+
 ### A row under a switch moved the page at once (2026-11-25): A switch that turns a part off showed or hid the "Not in use right now" line of each card at once (26 px), and a fixed check on the Overview took its row away at once (75 px): every card below jumped.
 
 **A switch that turns a part off showed or hid the "Not in use right now" line of each card at once (26 px), and a fixed check on the Overview took its row away at once (75 px): every card below jumped.** `Show` adds and removes in one frame.

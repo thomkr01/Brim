@@ -1187,6 +1187,34 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       if (faults.length) failed.push(`route tabs: ${from} -> ${tab} jumped: ${JSON.stringify(faults)}`);
       if (!(await page.locator('main .tabs[data-kept]').count())) failed.push(`route tabs: ${from} built its tab row again on a tab click`);
     }
+    // Two tab clicks right after each other: a part that moves in again while its first move runs goes on to the end
+    // (ui/pitfalls/shared-fade-and-grow.md, "A part that moved in twice lost its second move"). The second click comes
+    // from the start of the first move, so the speed of the runner does not decide. The part can also be told to move
+    // again before its first move started; then the two clicks are made again.
+    await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1tickets')}`);
+    await page.locator('main .tabs > .on').first().waitFor({ timeout: 5000 });
+    await settle(page);
+    await page.evaluate(() => {
+      const tab = (t) => [...document.querySelectorAll('main .tabs > a')].find((e) => e.textContent.trim() === t).click();
+      for (const kind of ['animationstart', 'animationcancel', 'animationend']) {
+        document.addEventListener(kind, (e) => {
+          if (!/^mv-/.test(e.animationName) || !e.target.closest('main')) return;
+          if (!window.__moves.size) tab('All tickets');
+          window.__moves.set(e.target, [...(window.__moves.get(e.target) || []), kind.slice(9)]);
+        }, true);
+      }
+      window.__quick = () => { window.__moves = new Map(); tab('Panels'); };
+    });
+    await settle(page);
+    let moves = [];
+    for (let i = 0; i < 12 && !moves.some((m) => m.length > 2 || m.at(-1) === 'cancel'); i++) {
+      await page.evaluate(() => window.__quick());
+      await page.waitForFunction(() => location.hash.endsWith('/tickets/cases') && window.__moves.size, null, { timeout: 5000 });
+      await settle(page);
+      moves = await page.evaluate(() => [...window.__moves].filter(([e]) => e.getClientRects().length).map(([, m]) => m)); // a part of the first tab is hidden by now
+    }
+    if (!moves.some((m) => m.length > 2 || m.at(-1) === 'cancel')) failed.push('route tabs: two quick tab clicks moved no part in twice, so the check saw nothing');
+    if (moves.some((m) => m.at(-1) !== 'end')) failed.push(`route tabs: two quick tab clicks stopped a part before its move ended: ${JSON.stringify(moves)}`);
   });
   await part('Cards load', async () => {
     // A card that grows when its content comes (a message preview) once moved other cards to new columns after the page showed (ui/pitfalls/shown-before-the-first-answer.md, "Cards moved to other columns when a preview loaded").

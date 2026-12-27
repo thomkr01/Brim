@@ -122,6 +122,17 @@ pub(crate) fn enter(el: &web_sys::Element, from: From) {
     let _ = c.add_1(if flip { "mv-a" } else { "mv-b" });
 }
 
+/// An animation with the keyframes `name` runs on `el` now.
+fn runs(el: &web_sys::Element, name: &str) -> bool {
+    let get = |o: &wasm_bindgen::JsValue, k: &str| js_sys::Reflect::get(o, &k.into()).unwrap_or_default();
+    let all = get(el, "getAnimations").dyn_into::<js_sys::Function>().and_then(|f| f.call0(el));
+    all.is_ok_and(|all| {
+        js_sys::Array::from(&all)
+            .iter()
+            .any(|a| get(&a, "animationName") == name && get(&a, "playState") == "running")
+    })
+}
+
 /// Set up once at start: a move that ended takes its class with it. A browser starts the animation of a class anew when
 /// the part is moved in the page or shown again, so every row below a new row faded in again.
 pub(crate) fn play_once() {
@@ -132,7 +143,10 @@ pub(crate) fn play_once() {
         let name = js_sys::Reflect::get(&e, &"animationName".into()).ok().and_then(|n| n.as_string());
         let part = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
         if let (Some(name @ ("mv-a" | "mv-b")), Some(part)) = (name.as_deref(), part) {
-            let _ = part.class_list().remove_1(name);
+            // This can be the end of a first move while the next one runs with the same class: that one needs it.
+            if !runs(&part, name) {
+                let _ = part.class_list().remove_1(name);
+            }
         }
     });
     for on in ["animationend", "animationcancel"] {
