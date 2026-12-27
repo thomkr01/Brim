@@ -552,9 +552,6 @@ async fn run(
                 let done = "reply.ticket.logging_off".into();
                 return save(app, m, gid, done, |tk| tk["log_channel"] = Value::Null).await;
             }
-            if t.category.is_none() {
-                return Ok(());
-            }
             let log = match given {
                 Some(c) => c,
                 None => {

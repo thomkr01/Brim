@@ -379,12 +379,6 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                 false => None,
             };
             let no_permit = say_line(app, gid, "reply.whitelist.no_permit", &[]).await;
-            let no = match no {
-                None if !crate::settings::fresh_2fa(app, actor.get(), gid.get()).await? => {
-                    Some(crate::settings::needs_2fa_line(app, gid).await)
-                }
-                no => no,
-            };
             let saved = match no {
                 Some(no) => Err(no),
                 None => {

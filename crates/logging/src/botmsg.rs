@@ -799,7 +799,6 @@ const TEXT_ONLY: &[&str] = &[
     "reply.case.proof_added",
     "reply.case.proof_too_long",
     "reply.case.proofs_full",
-    "reply.case.reason_too_long",
     "reply.case.reason_updated",
     "reply.closeall.done",
     "reply.closeall.done_anon",
@@ -6284,12 +6283,6 @@ fn report_case_replies(out: &mut Vec<Def>) {
                     "no matching cases",
                     &[],
                     "No matching cases",
-                ),
-                (
-                    "case.reason_too_long",
-                    "reason too long",
-                    &[],
-                    "Keep the reason under 1,000 characters",
                 ),
                 (
                     "case.reason_updated",

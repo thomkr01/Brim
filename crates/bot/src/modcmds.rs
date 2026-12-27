@@ -502,12 +502,6 @@ async fn case_edit(
     reason: Option<String>,
     active: Option<bool>,
 ) -> Result<Applied> {
-    if reason
-        .as_ref()
-        .is_some_and(|r| r.chars().count() > cases::CASE_TEXT_MAX)
-    {
-        return say(app, gid, "reply.case.reason_too_long", &[]).await;
-    }
     let (g, by) = (gid.get() as i64, (actor_id.get() as i64, None));
     let new = reason.as_deref().map(Some);
     let was = cases::edit(&mut *app.pool.acquire().await?, g, case, new, active, by).await?;
