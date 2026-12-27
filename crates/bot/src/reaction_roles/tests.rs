@@ -231,6 +231,9 @@ async fn a_reaction_gives_the_role_and_taking_it_back_takes_the_role() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    // The member's reaction stays: taken off, it would take the role with it.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(t.calls("DELETE /channels/5/messages/700/reactions"), 0);
     let gone: ReactionRemove = serde_json::from_value(reaction(&t, "🎫", &[11])).unwrap();
     on_reaction_remove(&t.app, &gone).await.unwrap();
     assert!(seen(&t, &del(&t, USER, 11)).await);

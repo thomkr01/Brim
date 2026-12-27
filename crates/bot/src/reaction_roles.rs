@@ -441,7 +441,9 @@ async fn run(app: &Arc<App>, j: &Job) -> Result<Done> {
             .copied()
             .chain(no.iter().map(|(r, _)| *r))
             .collect();
-        take_back(app, j, menu, &gone).await;
+        if !gone.is_empty() {
+            take_back(app, j, menu, &gone).await;
+        }
     }
     if !added.is_empty() {
         brim_core::stats::spawn(

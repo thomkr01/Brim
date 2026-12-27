@@ -13,6 +13,10 @@ Seen: Discord calls.
 Events run in parallel tasks and Discord sends a channel update for every edit (a rename too), so a ChannelUpdate handled after the bot's own PATCH can still carry the old slowmode. Auto slowmode read that as "staff changed it" and put it back, undoing its own slowmode.
 *Avoid:* don't decide from an event field when the bot itself writes that field. Read the live value (`GET channel`) and compare with both the old and the bot's value (`slowmode::staff_value`), or skip the event when a later compare-and-set already handles it (the off job reverts only its own value). `enforce_quarantine` and `catch::keep_top` act on event values too, but their writes are idempotent, so a stale event only repeats them.
 
+### Brim took off the reaction of a pick that worked.
+
+After a successful pick the list of reactions to take off was empty, and an empty list meant "the pick's own". The ReactionRemove then took the role that was just given. *Avoid:* take a reaction off only for a role that was replaced or refused. *Check:* `a_reaction_gives_the_role_and_taking_it_back_takes_the_role`.
+
 ### One server edit was logged three times.
 
 A name and description edit in one save gave three identical "Guild Update" logs. Every audit handler in the bot runs once per entry (`audit_catchup::saw_audit`), but the logger is not behind that claim: `Logger::audit` built a log for each audit event it got. Discord can send one entry more than once, or make several entries with the same change for one edit.
