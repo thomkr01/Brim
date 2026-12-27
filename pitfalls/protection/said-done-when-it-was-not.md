@@ -8,6 +8,14 @@ Seen: CI and release, joins and verification, panic mode and lockdown, restore a
 
 ## Cases
 
+### A log named members and messages that nothing happened to
+
+`voice remove` logged everyone that was picked, also those it skipped, and logged nothing when the list was full after the first. A giveaway whose first post failed was logged as deleted when the later post worked.
+
+*Avoid:* the reply, the log and the disconnect use one list of what was done, and a full list ends the loop, not the function. The job says why it posts (`lost`).
+
+*Check:* `a_removal_logs_and_disconnects_exactly_the_removed_members`, `only_a_deleted_message_is_logged_as_deleted`.
+
 ### A nuke case counted failed undo steps as undone.
 
 `revert_actor` returned every planned step as `done`, also those Discord refused, and `report` stored it in `nuke_incidents.data.reverted`, so the MCP `nuke_incidents` view and the case showed more undone than real.

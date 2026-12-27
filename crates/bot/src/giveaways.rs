@@ -590,7 +590,10 @@ pub(crate) async fn refresh(app: &App, g: &Giveaway) -> Result<()> {
             Ok(())
         }
         Err(e) => match posted(&e) {
-            Some(Posted::MessageGone) if g.running() => queue_repost(app, g).await,
+            Some(Posted::MessageGone) if g.running() => {
+                store::queue_post(&app.pool, g.guild_id, g.id, None, true).await?;
+                Ok(())
+            }
             Some(Posted::MessageGone) => Ok(()),
             Some(Posted::Problem(why)) => {
                 store::set_issue(&app.pool, g.guild_id, g.id, Some(why)).await?;
@@ -641,24 +644,6 @@ async fn problem_log(app: &App, g: &Giveaway, why: &str) {
     }
 }
 
-/// Marks the giveaway for a new post and queues the post now.
-async fn queue_repost(app: &App, g: &Giveaway) -> Result<()> {
-    sqlx::query("UPDATE giveaways SET needs_repost = true, message_id = NULL WHERE id = $1 AND guild_id = $2")
-        .bind(g.id)
-        .bind(g.guild_id)
-        .execute(&app.pool)
-        .await?;
-    jobs::enqueue(
-        &app.pool,
-        g.guild_id,
-        store::REPOST_JOB,
-        json!({"id": g.id}),
-        0,
-    )
-    .await
-    .map(drop)
-}
-
 /// The `giveaway_repost` job: posts a running giveaway that waits for a new message.
 pub(crate) async fn repost_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
     let id = p["id"].as_i64().context("job payload has no id")?;
@@ -672,7 +657,8 @@ pub(crate) async fn repost_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Re
     // A giveaway made on the dashboard: its first post.
     if p["first"] == true {
         brim_core::stats::giveaway_started(&app.pool, &g);
-    } else if posted {
+    // A job from before `lost` was written is a deleted message.
+    } else if posted && p["lost"] != false {
         let log = Log::new("Giveaway Message Problem", ORANGE)
             .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
             .line("Channel", &format!("<#{}>", g.channel_id))
@@ -2527,9 +2513,7 @@ pub async fn on_message_delete(app: &App, gid: Id<GuildMarker>, messages: &[i64]
     .fetch_all(&app.pool)
     .await?;
     for id in ids {
-        if let Some(g) = store::get(&app.pool, gid.get() as i64, id).await? {
-            queue_repost(app, &g).await?;
-        }
+        store::queue_post(&app.pool, gid.get() as i64, id, None, true).await?;
     }
     Ok(())
 }
@@ -2573,7 +2557,7 @@ pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &std::collections::Has
         .fetch_all(&app.pool)
         .await;
         for id in ids.unwrap_or_default() {
-            let r = store::queue_post(&app.pool, guild, id, Some(*new as i64), false).await;
+            let r = store::queue_post(&app.pool, guild, id, Some(*new as i64), true).await;
             if let Err(e) = r {
                 tracing::warn!(?e, id, "posting a giveaway in a remade channel failed");
             }
@@ -2922,7 +2906,7 @@ pub(crate) async fn command(
                 Ok(p) => p,
                 Err(e) => {
                     tracing::warn!(?e, id = gw.id, "posting a new giveaway failed");
-                    queue_repost(app, &gw).await?;
+                    store::queue_post(&app.pool, g, gw.id, None, false).await?;
                     None
                 }
             };
@@ -4140,6 +4124,52 @@ mod tests {
             issue,
             Some(role_unsafe(brim_core::give_role::Why::Dangerous))
         );
+        wipe(&t, g).await;
+    }
+
+    /// A giveaway whose first post failed was never deleted: the later post says nothing about it.
+    /// A deleted message does.
+    #[tokio::test]
+    async fn only_a_deleted_message_is_logged_as_deleted() {
+        let Some(t) = crate::test_support::T::new(311).await else {
+            return;
+        };
+        let cfg = json!({"giveaways": {"enabled": true}, "logging": {"fallback": "88"}});
+        t.server_config(0, t.owner(), cfg).await;
+        let (gid, g) = (t.g(0), t.g(0).get() as i64);
+        t.app
+            .log_public
+            .lock()
+            .unwrap()
+            .insert((gid, Id::new(88)), (false, std::time::Instant::now()));
+        t.set(|m| {
+            m.text_channels.insert(2, (gid.get(), true));
+            m.fail_at = Some("POST /channels/2/messages".into());
+        });
+        let start = ["start", "2h", "1", "Nitro"];
+        let owner = Id::new(t.owner());
+        command(&t.app, gid, owner, &Level::Owner, Some(Id::new(2)), &start)
+            .await
+            .unwrap();
+        t.set(|m| m.fail_at = None);
+        let run = async || {
+            let jobs = t.take(store::REPOST_JOB).await;
+            assert_eq!(jobs.len(), 1);
+            repost_job(&t.app, gid, &jobs[0].1).await.unwrap();
+        };
+        run().await;
+        let posted: Option<i64> =
+            sqlx::query_scalar("SELECT message_id FROM giveaways WHERE guild_id = $1")
+                .bind(g)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        assert_eq!(t.calls("Brim posted it again"), 0);
+        on_message_delete(&t.app, gid, &[posted.unwrap()])
+            .await
+            .unwrap();
+        run().await;
+        assert_eq!(t.calls("Brim posted it again"), 1);
         wipe(&t, g).await;
     }
 }

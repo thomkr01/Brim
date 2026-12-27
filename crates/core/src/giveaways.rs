@@ -1560,13 +1560,14 @@ pub async fn edit(
 }
 
 /// Marks a running giveaway to be posted (again), in `channel` when given, and queues the post.
-/// `first`: a new giveaway (the bot logs it as started). False when it is not running.
+/// `lost`: its message was deleted, which the bot tells staff when it is posted again. False when it
+/// is not running.
 pub async fn queue_post(
     pool: &PgPool,
     guild: i64,
     id: i64,
     channel: Option<i64>,
-    first: bool,
+    lost: bool,
 ) -> Result<bool> {
     let mut tx = pool.begin().await?;
     let n = sqlx::query(
@@ -1581,7 +1582,7 @@ pub async fn queue_post(
     .await?
     .rows_affected();
     if n == 1 {
-        let payload = serde_json::json!({ "id": id, "first": first });
+        let payload = serde_json::json!({ "id": id, "lost": lost });
         crate::jobs::enqueue(&mut *tx, guild, REPOST_JOB, payload, Utc::now().timestamp()).await?;
     }
     tx.commit().await?;
