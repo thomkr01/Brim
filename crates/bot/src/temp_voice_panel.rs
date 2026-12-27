@@ -14,6 +14,8 @@ use twilight_model::{
         },
         AllowedMentions, Embed, MessageFlags,
     },
+    channel::permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
+    guild::Permissions,
     http::interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
     id::{
         marker::{ChannelMarker, GuildMarker, MessageMarker, UserMarker},
@@ -221,7 +223,11 @@ pub(crate) async fn give(
 }
 
 /// Brings the channel's rights in line with its record: one list, so any retry ends the same.
+/// Nothing while staff locked this channel: the unlock runs it ([`unlocked`]).
 pub(crate) async fn apply(app: &App, gid: Id<GuildMarker>, row: &Row) -> Result<()> {
+    if brim_core::protect::channel_locked(&app.pool, row.channel_id as u64).await? {
+        return Ok(());
+    }
     let g = gid.get() as i64;
     let access: Vec<(u64, bool)> = store::access(&app.pool, row.channel_id)
         .await?
@@ -237,18 +243,68 @@ pub(crate) async fn apply(app: &App, gid: Id<GuildMarker>, row: &Row) -> Result<
     let staff = brim_core::permits::staff_role(&app.pool, g)
         .await?
         .map(|s| s.0 as u64);
-    let ows = engine::overwrites(
+    let mut ows = engine::overwrites(
         gid.get(),
         &source,
         (row.locked, row.hidden),
         (app.me.get(), row.owner_id as u64, &access),
         staff,
     );
+    keep_quarantined_out(app, g, row.channel_id, &mut ows).await?;
     app.http
         .update_channel(Id::new(row.channel_id as u64))
         .permission_overwrites(&ows)
         .await?;
     Ok(())
+}
+
+/// A quarantined member gets no access of their own here (an allow for one member beats the
+/// quarantine role's deny), and the deny that the quarantine put on this channel stays. The
+/// release gives back what was there before.
+async fn keep_quarantined_out(
+    app: &App,
+    guild: i64,
+    channel: i64,
+    ows: &mut Vec<PermissionOverwrite>,
+) -> Result<()> {
+    let held: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT q.user_id, o.user_id IS NOT NULL FROM quarantines q
+         LEFT JOIN quarantine_overwrites o
+           ON o.guild_id = $1 AND o.user_id = q.user_id AND o.channel_id = $2
+         WHERE q.guild_id = $1 AND (o.user_id IS NOT NULL OR q.user_id = ANY($3))",
+    )
+    .bind(guild)
+    .bind(channel)
+    .bind(ows.iter().map(|o| o.id.get() as i64).collect::<Vec<_>>())
+    .fetch_all(&app.pool)
+    .await?;
+    for (user, denied) in held {
+        let id = Id::new(user as u64);
+        ows.retain(|o| o.id != id || (!denied && o.allow.is_empty()));
+        if denied {
+            ows.push(PermissionOverwrite {
+                allow: Permissions::empty(),
+                deny: Permissions::VIEW_CHANNEL | Permissions::CONNECT,
+                id,
+                kind: PermissionOverwriteType::Member,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Staff unlocked channel `ch`: what changed in a temporary channel during the lock is written now.
+/// Only logs a failure; the next press writes it too.
+pub(crate) async fn unlocked(app: &App, gid: Id<GuildMarker>, ch: u64) {
+    let r = async {
+        match store::get(&app.pool, ch as i64).await? {
+            Some(row) => apply(app, gid, &row).await,
+            None => Ok(()),
+        }
+    };
+    if let Err(e) = r.await {
+        tracing::warn!(?e, %gid, "writing a temporary channel's rights after its unlock failed");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -384,10 +440,18 @@ async fn may(app: &App, gid: Id<GuildMarker>, row: &Row, user: Id<UserMarker>) -
 
 const PROTECTING: &str = "Brim is protecting the server now. This works again when it ends.";
 
-/// Brim protects the server now (`crate::protecting`): the buttons that change who may come in or
-/// see a channel wait, so they neither open a locked channel nor write over a lock's overwrites.
-async fn lockdown_on(app: &App, gid: Id<GuildMarker>) -> bool {
-    crate::protecting::now_or_doubt(app, gid).await.is_some()
+const CHANNEL_LOCKED: &str =
+    "This channel is locked by the staff now. This works again when they unlock it.";
+
+/// Why the buttons that change who may come in or see a channel wait now: Brim protects the server
+/// (`crate::protecting`), or staff locked this channel. So they neither open a locked channel nor
+/// write over a lock's overwrites. A failed read counts as locked.
+async fn waits(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) -> Option<&'static str> {
+    if crate::protecting::now_or_doubt(app, gid).await.is_some() {
+        return Some(PROTECTING);
+    }
+    let locked = brim_core::protect::channel_locked(&app.pool, ch.get()).await;
+    locked.unwrap_or(true).then_some(CHANNEL_LOCKED)
 }
 
 async fn route(
@@ -411,8 +475,8 @@ async fn route(
     let c = ch.get() as i64;
     Ok(match (action, &i.data) {
         ("lock" | "hide" | "unlock" | "show", _) => {
-            if lockdown_on(app, gid).await {
-                return Ok(tell(app, gid, PROTECTING).await);
+            if let Some(why) = waits(app, gid, ch).await {
+                return Ok(tell(app, gid, why).await);
             }
             let (locked, hidden, what) = match action {
                 "lock" => (
@@ -573,7 +637,9 @@ async fn change_access(
     for u in picked {
         let member = http_err::member(&app.http, gid, *u).await?;
         let mut skip = member.as_ref().is_none_or(|m| m.user.bot) || *u == owner || *u == app.me;
-        if what == "remove" {
+        if what == "invite" {
+            skip = skip || crate::antinuke::quarantined(app, gid, *u).await?;
+        } else {
             // A permit holder, Owner, Extra Owner or Trusted Admin is never removed.
             skip = skip
                 || app.level(gid, app.guild_info(gid).await?.owner, *u).await?
@@ -647,7 +713,7 @@ async fn change_access(
     }
     if skipped {
         parts.push(
-            "Brim did not use bots, the owner, or members with a permit."
+            "Brim did not use bots, the owner, quarantined members, or members with a permit."
                 .into(),
         );
     }
@@ -686,8 +752,10 @@ pub(crate) async fn command(
     if !may(app, gid, &row, invoker).await? {
         return say("Only the owner of this channel can do that.").await;
     }
-    if what == "invite" && lockdown_on(app, gid).await {
-        return say(PROTECTING).await;
+    if what == "invite" {
+        if let Some(why) = waits(app, gid, Id::new(row.channel_id as u64)).await {
+            return say(why).await;
+        }
     }
     let mut picked = vec![];
     for w in args[1..].iter().take(5) {
@@ -717,9 +785,7 @@ pub(crate) async fn on_channel_update(
         .permission_overwrites
         .iter()
         .flatten()
-        .filter(|o| {
-            o.kind == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Member
-        })
+        .filter(|o| o.kind == PermissionOverwriteType::Member)
         .map(|o| o.id.get() as i64)
         .collect();
     sqlx::query(
@@ -1116,6 +1182,66 @@ mod tests {
             l.any(|l| l.starts_with("POST /channels/88/messages") && l.contains(who))
         };
         assert!(log(&mb) && !log(&mc), "only the removed member is named");
+        t.cleanup().await;
+    }
+
+    /// A quarantined member gets no access from the owner: not by an invite, and not when a press
+    /// writes the rights of the channel again.
+    #[tokio::test]
+    async fn a_quarantined_member_stays_out_of_a_temporary_channel() {
+        let Some(t) = T::new(315).await else { return };
+        let (a, b, c) = setup(&t).await;
+        say(&t, a, &["invite", &format!("<@{b}>")]).await;
+        assert_ne!(written(&t)[&b].0, 0, "invited");
+        for q in [
+            "INSERT INTO quarantines (guild_id, user_id, saved_roles)
+             VALUES ($1, $1 + 102, '{}'), ($1, $1 + 103, '{}')",
+            "INSERT INTO quarantine_overwrites (guild_id, user_id, channel_id, had, allow, deny)
+             VALUES ($1, $1 + 102, $1 + 1000, true, 1024, 0)",
+        ] {
+            t.exec(q).await;
+        }
+        let said = say(&t, a, &["invite", &format!("<@{c}>")]).await;
+        assert!(said.contains("Invited 0"), "{said}");
+        go(&t, a, press(&t, a, "unlock", &[])).await;
+        let ows = written(&t);
+        let shut = (Permissions::VIEW_CHANNEL | Permissions::CONNECT).bits();
+        assert_eq!(ows[&b], (0, shut), "the quarantine's deny stays");
+        assert!(!ows.contains_key(&c));
+        t.exec("DELETE FROM quarantine_overwrites WHERE guild_id = $1")
+            .await;
+        t.cleanup().await;
+    }
+
+    /// Staff locked this one channel: no press writes over the lock, and the unlock writes what
+    /// the owner changed meanwhile.
+    #[tokio::test]
+    async fn a_staff_lock_on_the_channel_stays_until_the_unlock() {
+        let Some(t) = T::new(316).await else { return };
+        let (a, b, _) = setup(&t).await;
+        let lock = brim_automod::lockdown::LockKind::Channel(first(&t));
+        let snap = json!({"kind": lock, "role_perms": [], "channel_denies": [], "join_lock": false,
+            "invites_paused": false});
+        sqlx::query("INSERT INTO lock_snapshots (guild_id, kind, state, snapshot) VALUES ($1, $3, 'locked', $2)")
+            .bind(t.g(0).get() as i64)
+            .bind(snap)
+            .bind(format!("{:?}", Some(&lock)))
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        let path = format!("PATCH /channels/{} ", first(&t));
+        for id in ["unlock", "show"] {
+            let said = go(&t, a, press(&t, a, id, &[])).await;
+            assert!(said.contains("locked by the staff"), "{said}");
+        }
+        say(&t, a, &["remove", &format!("<@{b}>")]).await;
+        assert_eq!(t.calls(&path), 0, "the lock's overwrites stay");
+        crate::lockdown::unlock(&t.app, t.g(0), Some(&lock))
+            .await
+            .unwrap();
+        assert_eq!(written(&t)[&b], (0, Permissions::CONNECT.bits()));
+        t.exec("DELETE FROM lock_snapshots WHERE guild_id = $1")
+            .await;
         t.cleanup().await;
     }
 }

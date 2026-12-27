@@ -1970,6 +1970,9 @@ async fn lift(
         set_unsaved(gid.get(), &snap.kind, r.is_err().then_some(rest.of));
         forget_locks(gid.get());
         r?;
+        if let Some(LockKind::Channel(c)) = snap.kind.as_ref().filter(|_| !retry) {
+            crate::temp_voice_panel::unlocked(app, gid, *c).await;
+        }
         kinds.extend(snap.kind.clone());
         lifted += 1;
     }

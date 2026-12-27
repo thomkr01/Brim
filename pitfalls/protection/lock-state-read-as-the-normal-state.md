@@ -28,6 +28,14 @@ A role lock strips permissions from roles, so a saved Administrator role looked 
 
 No upper bound on lock duration (`999999d`). *Avoid:* `lock_marked` caps the duration at 30 days (`MAX_LOCK_SECS`).
 
+### A lock on one channel was not seen
+
+`protect::why` and `protecting::now_or_doubt` leave out a lock on one channel. A Channel Setup push and the owner of a temporary channel wrote over it, and the unlock then put the old permissions over theirs.
+
+*Avoid:* code that writes the overwrites of a channel also asks `protect::channel_locked`. The push asks `push::run::locked` before each step, and a temporary channel is written again after the unlock.
+
+*Check:* `a_push_does_not_write_over_the_lock_of_one_channel`, `a_staff_lock_on_the_channel_stays_until_the_unlock`.
+
 ### A lock set-back used the audit entry's old value.
 
 `guard_lock` set a locked role or overwrite back to the entry's `old` value. Two quick edits (L -> L+Send -> L+Send+Embed) set the second back to L+Send, so members could write during a lock. *Avoid:* `lock_target` takes the target from the lock snapshots only, with no live read: a role gets its saved value minus every holding lock's `takes`; an overwrite gets what `lockdown::exec` wrote (`prior` allow minus SILENCE, `prior` deny plus SILENCE). The role remap after a restore already strips `takes`. On purpose: under an All lock a non-main staff role is set back without SILENCE too, as the restore path does. A set-back never adds a `DANGEROUS` bit the entry's old value lacked (`& !(DANGEROUS & !old)`): a channel-only lock takes none, and its saved value can hold Administrator that staff removed since. The same holds for an overwrite's allow, against the entry's old allow (empty when the entry has none).
@@ -96,6 +104,14 @@ When someone changed a locked role or channel, anti-nuke worked out the locked v
 *Avoid:* the snapshot says for each role and overwrite what the lock took (`masks`, `denied`) and gave (`given`, `shown`). The lock, its resume, the set-back and the unlock all read that through `locked_role`, `locked_overwrite` and `unlocked_role`. Nobody works it out from the kind of the lock.
 
 *Check:* `changes_to_locked_targets_are_found`; `held_as_written` in the lock tests compares the set-back value with what stands on Discord after every lock.
+
+### The whole list of overwrites was written without the quarantine
+
+A temporary channel writes all its overwrites from its own record. An invited member who was quarantined got the allow back at the next press, and an allow for one member beats the deny of the quarantine role.
+
+*Avoid:* a write of the whole list first asks who is quarantined (`keep_quarantined_out`).
+
+*Check:* `a_quarantined_member_stays_out_of_a_temporary_channel`.
 
 ### Two locks at once saved a locked server as the snapshot.
 
