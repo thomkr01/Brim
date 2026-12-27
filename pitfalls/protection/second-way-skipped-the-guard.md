@@ -21,6 +21,14 @@ Seen: Channel Setup and Auto Setup, joins and verification, panic mode and lockd
 
 Accepting an appeal unbanned during panic mode while the bot refused `t!unban`, and the dashboard's own Discord client bypassed the `commands::gated` rate limit. *Avoid:* a dashboard path that does what a mod command does checks the lock (`appeals::mod_lock`, from the pending `panic_end` job; only owners, Extra Owners and Trusted Admins pass) and runs as a bot job through the command's own code, not a copy. The accept is the bot job `appeal_accept` -> `appeals::accept_job`, which runs the log button's `decide` (permit, panic lock, rate limit (a breach quarantines), lift, undo, verdict). The dashboard keeps its checks only to answer early, and a refusal is posted in the appeal log. `panic::start` saves the job (without unlock) before its slow category calls, rewrites its payload after each opened category (`end_payload`) so a crash leaves a job that closes what was opened, and deletes it when the start is undone.
 
+### A kick by a Discord AutoMod rule had no case
+
+Warn and timeout by such a rule made a case, but kick and ban borrowed the way of the Join Gate: no case, and a log under the wrong name.
+
+*Avoid:* an action does what the same action of its own module does, also the case and the log.
+
+*Check:* `a_native_kick_and_ban_make_one_case_and_one_log`.
+
 ### A route read data that its page hides.
 
 The Appeal Blacklist page is hidden without the `appeals` permit perm (`access::page`), but its list route needed only Viewer, so any Viewer could read the user ids by the API. The page rule and the route check are written apart. *Avoid:* a route needs at least what its page needs (`api::staff` with the same permit perm), for every route of a hidden page. Test: `the_blacklist_needs_the_appeals_permit_perm`.

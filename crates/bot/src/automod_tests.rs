@@ -1836,6 +1836,58 @@ async fn a_custom_message_with_a_webhook_name_is_not_judged() {
     t.cleanup().await;
 }
 
+/// A kick and a ban by a Discord AutoMod rule make one case and one Auto Mod log each, like a
+/// timeout. Two hits at once, or a member that another part of Brim removed first, add nothing.
+#[tokio::test]
+async fn a_native_kick_and_ban_make_one_case_and_one_log() {
+    let Some(t) = T::new(318).await else { return };
+    let gid = t.g(0);
+    let g = gid.get();
+    for (i, (action, title)) in [("kick", "has been kicked!"), ("ban", "has been banned!")]
+        .into_iter()
+        .enumerate()
+    {
+        t.cleanup().await;
+        let cfg = json!({"discord_automod": {"actions": {"77": [action]}},
+            "logging": {"routes": {"auto_mod": "88", "join_gate": "89"}}});
+        t.server_config(0, t.owner(), cfg).await;
+        t.app.forget_cfg(g);
+        let private = (false, std::time::Instant::now());
+        for ch in [88, 89] {
+            let mut known = t.app.log_public.lock().unwrap();
+            known.insert((gid, Id::new(ch)), private);
+        }
+        let (user, gone) = (t.base + 40 + i as u64, t.base + 50 + i as u64);
+        t.set(|m| {
+            m.log.clear();
+            m.rules.insert(g, vec![native_rule(g, &["x"])]);
+            m.members.insert((g, user), vec![]);
+        });
+        t.ban(0, gone, "join raid");
+        crate::native::on_guild_create(&t.app, gid).await.unwrap();
+        let hit = native_hit(g, 77, user);
+        let (a, b) = tokio::join!(
+            crate::native::on_native_hit(&t.app, &hit),
+            crate::native::on_native_hit(&t.app, &hit)
+        );
+        a.unwrap();
+        b.unwrap();
+        crate::native::on_native_hit(&t.app, &native_hit(g, 77, gone))
+            .await
+            .unwrap();
+        let kinds: Vec<(String, i64)> =
+            sqlx::query_as("SELECT kind, user_id FROM cases WHERE guild_id = $1")
+                .bind(g as i64)
+                .fetch_all(&t.app.pool)
+                .await
+                .unwrap();
+        assert_eq!(kinds, [(action.to_string(), user as i64)]);
+        assert_eq!(t.calls(title), 1, "{action}");
+        assert_eq!(t.calls("POST /channels/89/messages"), 0, "no Join Gate log");
+    }
+    t.cleanup().await;
+}
+
 /// Staff lift a temp ban or a long timeout in the Discord app: the job that ends or renews it goes.
 /// A newer job, a verification retry and Brim's own entry change nothing.
 #[tokio::test]

@@ -6,7 +6,7 @@ use brim_automod::{
     lockdown::kind_from,
 };
 use brim_core::cases::{self, NewCase};
-use brim_core::permits::Level;
+use brim_core::{permits::Level, sections::FilterAction};
 use brim_logging::{embed::ORANGE, Log, LogKind};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -16,15 +16,17 @@ use twilight_model::{
         audit_log::{AuditLogEntry, AuditLogEventType},
         auto_moderation::{AutoModerationActionType, AutoModerationRule},
     },
-    id::{marker::GuildMarker, Id},
+    id::{
+        marker::{GuildMarker, UserMarker},
+        Id,
+    },
 };
 
 use crate::{
     app::{now_secs, App, GuildCfg},
-    automod::warn_actions,
+    automod::{filter_log, warn_actions},
     commands::timeout,
     events::send_log,
-    joingate::punish,
     reports,
 };
 
@@ -514,13 +516,42 @@ fn copy(e: &AutoModerationActionExecution) -> cases::MessageCopy<'_> {
     }
 }
 
+/// Kicks or bans the member for a native rule. False when another part of Brim or staff removed
+/// them already: that has its own case and log.
+async fn remove(
+    app: &App,
+    gid: Id<GuildMarker>,
+    uid: Id<UserMarker>,
+    action: BotAction,
+) -> Result<bool> {
+    let ban = action == BotAction::Ban;
+    let needs = if ban { Action::Ban } else { Action::Kick };
+    if crate::discord_health::refusing(gid.get(), needs) {
+        return Err(crate::discord_health::Refusing.into());
+    }
+    if !ban {
+        return match app.http.remove_guild_member(gid, uid).await {
+            Err(e) if crate::http_err::api_code(&e) == Some(10007) => Ok(false),
+            r => r.map(|_| true).map_err(Into::into),
+        };
+    }
+    if crate::http_err::ban(&app.http, gid, uid).await?.is_some() {
+        return Ok(false);
+    }
+    crate::bans::ban(app, gid, uid, WHY).await?;
+    crate::scheduler::forget_jobs(app, gid, uid.get(), crate::scheduler::BANNED, None).await;
+    Ok(true)
+}
+
+/// The reason of a native rule's cases and bans.
+const WHY: &str = "discord automod rule";
+
 async fn native_action(
     app: &App,
     cfg: &GuildCfg,
     e: &AutoModerationActionExecution,
     action: BotAction,
 ) -> Result<()> {
-    const WHY: &str = "discord automod rule";
     let (gid, uid) = (e.guild_id, e.user_id);
     match action {
         BotAction::Report => {
@@ -554,65 +585,41 @@ async fn native_action(
             crate::proof::verified(app, gid, case_no, &copy(e)).await;
             warn_actions(app, cfg, gid, uid).await?;
         }
-        BotAction::Timeout => {
-            // A timeout from a native hit is a punishment like any other: case, DM and log.
+        BotAction::Timeout | BotAction::Kick | BotAction::Ban => {
+            // A punishment from a native hit is one like any other: case and log. One at a time per
+            // member, so two hits at once give one case.
+            let lock = crate::automod::WARNS.of((gid.get(), uid.get()));
+            let _turn = lock.lock().await;
             let secs = cfg.misc.timeout_secs() as i64;
-            timeout(app, gid, uid, secs, "Automod").await?;
-            let why = if cfg.misc.show_reason_on_auto {
-                format!(": {WHY}")
-            } else {
-                String::new()
+            let (kind, done, timed) = match action {
+                BotAction::Timeout => ("timeout", FilterAction::Timeout, Some(secs)),
+                BotAction::Kick => ("kick", FilterAction::Kick, None),
+                _ => ("ban", FilterAction::Ban, None),
             };
-            let vars = [("why", why.as_str()), ("note", "")];
-            crate::reply::dm_msg(app, Some(gid), uid, "dm.automod_timeout", &vars, &[]).await;
-            let case_no = crate::automod::auto_case(
-                app,
-                gid,
-                uid,
-                "timeout",
-                WHY,
-                Some(secs),
-                "discord_automod",
-            )
-            .await?;
+            if action == BotAction::Timeout {
+                timeout(app, gid, uid, secs, "Automod").await?;
+                let why = if cfg.misc.show_reason_on_auto {
+                    format!(": {WHY}")
+                } else {
+                    String::new()
+                };
+                let vars = [("why", why.as_str()), ("note", "")];
+                crate::reply::dm_msg(app, Some(gid), uid, "dm.automod_timeout", &vars, &[]).await;
+            } else if !remove(app, gid, uid, action).await? {
+                return Ok(());
+            }
+            let case_no =
+                crate::automod::auto_case(app, gid, uid, kind, WHY, timed, "discord_automod")
+                    .await?;
             crate::proof::verified(app, gid, case_no, &copy(e)).await;
             let name = match app.http.user(uid).await {
                 Ok(r) => r.model().await.map_or(uid.to_string(), |u| u.name),
                 Err(_) => uid.to_string(),
             };
             let ch = e.channel_id.map_or(0, |c| c.get());
-            let log = crate::automod::filter_log(
-                &name,
-                brim_core::sections::FilterAction::Timeout,
-                "Discord AutoMod rule",
-                (ch, &e.content),
-                uid.get(),
-            );
+            let hit = (ch, e.content.as_str());
+            let log = filter_log(&name, done, "Discord AutoMod rule", hit, uid.get());
             send_log(app, gid.get(), LogKind::AutoMod, log).await?;
-        }
-        BotAction::Kick => {
-            punish(
-                app,
-                cfg,
-                gid,
-                uid.get(),
-                Action::Kick,
-                WHY,
-                Default::default(),
-            )
-            .await?
-        }
-        BotAction::Ban => {
-            punish(
-                app,
-                cfg,
-                gid,
-                uid.get(),
-                Action::Ban,
-                WHY,
-                Default::default(),
-            )
-            .await?
         }
         BotAction::Lock => {
             let sub = cfg
