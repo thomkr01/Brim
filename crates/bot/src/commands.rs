@@ -621,94 +621,7 @@ pub async fn run(app: &App, msg: &MessageCreate, mut p: Parsed) -> Result<()> {
             let said = crate::verify::setup(app, gid).await?;
             return say_said(app, msg, &said).await;
         }
-        "lock" | "unlock" => {
-            let owner = app.guild_info(gid).await?.owner;
-            let actor = app.level(gid, owner, msg.author.id).await?;
-            if p.kind.as_deref() == Some("update") {
-                let text = p.input.clone().unwrap_or_else(|| p.names.join(", "));
-                let said =
-                    lockdown::update(app, gid, msg.channel_id, (msg.author.id, &actor), &text)
-                        .await?;
-                return say_said(app, msg, &said).await;
-            }
-            // `lock role`, `lock server`, `lock channel`...: one-off type instead of the dashboard default.
-            // Channel mentions lock (or unlock) those channels instead of this one.
-            let channels = match p.channels.as_slice() {
-                [] => vec![msg.channel_id.get()],
-                c => c.to_vec(),
-            };
-            let name = p.kind.as_ref().or(p.names.first()).map(String::as_str);
-            // `-blind` turns a server lock (or the default) into a blind one.
-            let name = match (p.flags.blind, name) {
-                (true, None | Some("server" | "sc")) => Some("blind"),
-                (_, n) => n,
-            };
-            let name = name.or((!p.channels.is_empty()).then_some("c"));
-            let mut kinds = vec![];
-            for c in &channels {
-                match name.map(|n| kind_from(n, Some(*c))) {
-                    Some(Some(k)) if !kinds.contains(&k) => kinds.push(k),
-                    Some(Some(_)) => {}
-                    Some(None) => return wrong_use(app, msg, gid, lockdown::LOCK_TYPES).await,
-                    None => {}
-                }
-            }
-            let unlock = p.command == "unlock";
-            if name.is_none() {
-                if !unlock {
-                    // A bare `lock` lists the active locks instead of locking.
-                    let e = lockdown::overview(app, gid).await?;
-                    return say_embeds(app, msg, "", &[e]).await;
-                }
-                // A bare `unlock` in a locked channel lifts that channel only.
-                let here = LockKind::Channel(msg.channel_id.get());
-                if lockdown::active(app, gid).await?.contains(&here) {
-                    kinds.push(here);
-                }
-            }
-            let kinds: Vec<Option<LockKind>> = match kinds.is_empty() {
-                true => vec![None],
-                false => kinds.into_iter().map(Some).collect(),
-            };
-            let compact = cfg_compact(app, gid, p.flags).await?;
-            // Server-wide locks take a while: show a loading reply, then edit in the result.
-            let pending = match kinds.as_slice() {
-                [k] if !compact && !matches!(k, Some(LockKind::Channel(_))) => Some(
-                    send_reply(
-                        app,
-                        msg,
-                        "",
-                        &[lockdown::loading(app, gid, k.as_ref(), unlock).await],
-                        true,
-                    )
-                    .await?,
-                ),
-                _ => None,
-            };
-            let mut out = vec![];
-            for kind in kinds {
-                let actor = (msg.author.id, &actor);
-                out.push(lockdown::command(app, gid, actor, unlock, kind, p.duration_s).await?);
-            }
-            if compact {
-                let text: Vec<String> = out.into_iter().map(|r| r.text).collect();
-                return say(app, msg, &text.join("\n")).await;
-            }
-            // shortcut: Discord shows at most 10 embeds, so more than 10 channels show the first 10.
-            let embeds: Vec<_> = out.into_iter().take(10).map(|r| r.embed).collect();
-            return match pending {
-                Some(m) => {
-                    let framed = reply::command_reply(app, true, "", &embeds).await;
-                    let embeds = framed.map_or(embeds, |f| f.1);
-                    app.http
-                        .update_message(msg.channel_id, m.id)
-                        .embeds(Some(&embeds))
-                        .await?;
-                    Ok(())
-                }
-                None => say_embeds(app, msg, "", &embeds).await,
-            };
-        }
+        "lock" | "unlock" => return lock_prefix(app, msg, gid, &p).await,
         "unban" | "untimeout" | "unwarn" | "quarantine" | "unquarantine" | "purge" | "slowmode"
         | "cases" | "case" | "verify" | "notalt" | "sanitize" | "note" | "notes" | "editc"
         | "editreason" | "proof" | "closecase" | "caseoff" | "opencase" | "caseon"
@@ -775,6 +688,100 @@ pub async fn run(app: &App, msg: &MessageCreate, mut p: Parsed) -> Result<()> {
     let t = reply::ModTexts::load(app, gid).await;
     let (text, embeds) = job.reply(&t, &done, cfg.misc.compact_replies, cfg.misc.timeout_secs());
     say_embeds(app, msg, &text, &embeds).await
+}
+
+/// `lock` and `unlock`: the lock types, `lock update` and the reply.
+async fn lock_prefix(
+    app: &App,
+    msg: &MessageCreate,
+    gid: Id<GuildMarker>,
+    p: &Parsed,
+) -> Result<()> {
+    let owner = app.guild_info(gid).await?.owner;
+    let actor = app.level(gid, owner, msg.author.id).await?;
+    if p.kind.as_deref() == Some("update") {
+        let text = p.input.clone().unwrap_or_else(|| p.names.join(", "));
+        let said =
+            lockdown::update(app, gid, msg.channel_id, (msg.author.id, &actor), &text).await?;
+        return say_said(app, msg, &said).await;
+    }
+    // `lock role`, `lock server`, `lock channel`...: one-off type instead of the dashboard default.
+    // Channel mentions lock (or unlock) those channels instead of this one.
+    let channels = match p.channels.as_slice() {
+        [] => vec![msg.channel_id.get()],
+        c => c.to_vec(),
+    };
+    let name = p.kind.as_ref().or(p.names.first()).map(String::as_str);
+    // `-blind` turns a server lock (or the default) into a blind one.
+    let name = match (p.flags.blind, name) {
+        (true, None | Some("server" | "sc")) => Some("blind"),
+        (_, n) => n,
+    };
+    let name = name.or((!p.channels.is_empty()).then_some("c"));
+    let mut kinds = vec![];
+    for c in &channels {
+        match name.map(|n| kind_from(n, Some(*c))) {
+            Some(Some(k)) if !kinds.contains(&k) => kinds.push(k),
+            Some(Some(_)) => {}
+            Some(None) => return wrong_use(app, msg, gid, lockdown::LOCK_TYPES).await,
+            None => {}
+        }
+    }
+    let unlock = p.command == "unlock";
+    if name.is_none() {
+        if !unlock {
+            // A bare `lock` lists the active locks instead of locking.
+            let e = lockdown::overview(app, gid).await?;
+            return say_embeds(app, msg, "", &[e]).await;
+        }
+        // A bare `unlock` in a locked channel lifts that channel only.
+        let here = LockKind::Channel(msg.channel_id.get());
+        if lockdown::active(app, gid).await?.contains(&here) {
+            kinds.push(here);
+        }
+    }
+    let kinds: Vec<Option<LockKind>> = match kinds.is_empty() {
+        true => vec![None],
+        false => kinds.into_iter().map(Some).collect(),
+    };
+    let compact = cfg_compact(app, gid, p.flags).await?;
+    // Server-wide locks take a while: show a loading reply, then edit in the result.
+    let pending = match kinds.as_slice() {
+        [k] if !compact && !matches!(k, Some(LockKind::Channel(_))) => Some(
+            send_reply(
+                app,
+                msg,
+                "",
+                &[lockdown::loading(app, gid, k.as_ref(), unlock).await],
+                true,
+            )
+            .await?,
+        ),
+        _ => None,
+    };
+    let mut out = vec![];
+    for kind in kinds {
+        let actor = (msg.author.id, &actor);
+        out.push(lockdown::command(app, gid, actor, unlock, kind, p.duration_s).await?);
+    }
+    if compact {
+        let text: Vec<String> = out.into_iter().map(|r| r.text).collect();
+        return say(app, msg, &text.join("\n")).await;
+    }
+    // shortcut: Discord shows at most 10 embeds, so more than 10 channels show the first 10.
+    let embeds: Vec<_> = out.into_iter().take(10).map(|r| r.embed).collect();
+    match pending {
+        Some(m) => {
+            let framed = reply::command_reply(app, true, "", &embeds).await;
+            let embeds = framed.map_or(embeds, |f| f.1);
+            app.http
+                .update_message(msg.channel_id, m.id)
+                .embeds(Some(&embeds))
+                .await?;
+            Ok(())
+        }
+        None => say_embeds(app, msg, "", &embeds).await,
+    }
 }
 
 async fn cfg_compact(app: &App, gid: Id<GuildMarker>, flags: Flags) -> Result<bool> {
