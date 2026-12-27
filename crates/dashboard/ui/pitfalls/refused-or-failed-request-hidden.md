@@ -95,3 +95,7 @@ While a setup runs, the Overview reads the score again every 20 seconds. The tim
 *Avoid:* what asks again by a timer sets the timer in the failed case too.
 
 *Check:* the `Err` arm of the score in `pages.rs` sets `stale` while `setup_runs`.
+
+### The reload after an action removed its message
+
+Appeals said "Sent to the bot" and then loaded the list, and a good load cleared the message at once. *Avoid:* a load clears a message only where the person asked for another list (a filter or a page), never in its good branch. Test: none, it needs a browser.

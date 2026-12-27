@@ -40,19 +40,21 @@ pub fn AppealList(guild: String) -> impl IntoView {
                 return;
             }
             match r {
-                Ok(v) => {
-                    msg.clear();
-                    set_rows.set(v.as_array().cloned().unwrap_or_default())
-                }
+                Ok(v) => set_rows.set(v.as_array().cloned().unwrap_or_default()),
                 // A failed load is no empty list: only the error shows.
                 Err(e) => return msg.err(e),
             }
             loaded.set(true);
         })
     };
+    // A new filter or page: an error of the list before it goes away. The load after a decision keeps what was said.
+    let turn = move || {
+        msg.clear();
+        load()
+    };
     let first = move || {
         page.set(0);
-        load()
+        turn()
     };
     load();
     let reply = RwSignal::new(String::new());
@@ -71,7 +73,10 @@ pub fn AppealList(guild: String) -> impl IntoView {
                     msg.ok("Sent to the bot. The appeal closes when the punishment is lifted; a refusal is posted in the appeal log.");
                     load()
                 }
-                Ok(_) => load(),
+                Ok(_) => {
+                    msg.clear();
+                    load()
+                }
                 Err(e) => return msg.err(e),
             }
             // The reply was for this member; the next decision starts empty.
@@ -140,7 +145,7 @@ pub fn AppealList(guild: String) -> impl IntoView {
                 </div> }
             }
         </For>
-        {crate::records::pager(page, move || rows.get().len(), load)}
+        {crate::records::pager(page, move || rows.get().len(), turn)}
     }
 }
 
