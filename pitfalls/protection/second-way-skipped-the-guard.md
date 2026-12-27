@@ -8,6 +8,10 @@ Seen: Channel Setup and Auto Setup, joins and verification, panic mode and lockd
 
 ## Cases
 
+### `verify` released a listed member and the list took them again.
+
+`unquarantine` and `unban` call `raiders::lifted`; `verify` also ends a quarantine and did not. The Raider List quarantined the member again at the next join. *Avoid:* every staff release of a quarantine that is not verification's join hold calls `lifted`. *Check:* `verify_of_a_listed_member_keeps_the_list_off_them`.
+
 ### A command that can end a quarantine skipped every target check.
 
 `t!verify` ends a quarantine but `ModCmd::target` did not list it, so the release guard (staff saved in the quarantine go free only through an owner or TA), the hierarchy check and the self check never ran: the verify permit freed any quarantine, a nuking admin's too. The guard also looked only at permit roles, so a saved role with Administrator but no permit counted as a plain member. Per-command checks hang off `target`; a new member command must be added there by hand.

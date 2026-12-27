@@ -332,3 +332,47 @@ async fn a_dashboard_unban_runs_the_command_as_the_staff_member() {
     assert!(lift_job(&t.app, t.g(0), &bad).await.is_err());
     t.cleanup().await;
 }
+
+/// `verify` that releases a member the Raider List quarantined records it, so the list leaves
+/// them alone on their next join.
+#[tokio::test]
+async fn verify_of_a_listed_member_keeps_the_list_off_them() {
+    let Some(t) = crate::test_support::T::new(523).await else {
+        return;
+    };
+    t.server_config(0, t.owner(), serde_json::json!({})).await;
+    let (g, user) = (t.g(0).get() as i64, t.base + 6);
+    t.set(|m| {
+        let bot_and_base = vec![(g as u64, false, 0, 0), (100, false, 8, 10)];
+        m.roles.insert(g as u64, bot_and_base);
+        m.members
+            .insert((g as u64, crate::test_support::ME), vec![100]);
+        m.members.insert((g as u64, user), vec![]);
+    });
+    t.app.invalidate_guild(t.g(0));
+    for sql in [
+        "INSERT INTO quarantines (guild_id, user_id, saved_roles) VALUES ($1, $2, '{}')",
+        "INSERT INTO raider_actions (guild_id, user_id, action) VALUES ($1, $2, 'quarantine')",
+    ] {
+        sqlx::query(sql)
+            .bind(g)
+            .bind(user as i64)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+    }
+    let level = permits::Level::Owner;
+    let r = run(
+        &t.app,
+        t.g(0),
+        Id::new(t.owner()),
+        (Id::new(t.owner()), &level),
+        Id::new(88),
+        ModCmd::Verify { user },
+        (None, None),
+        false,
+    );
+    Box::pin(r).await.unwrap();
+    assert!(crate::raiders::allowed(&t.app, t.g(0), user).await.unwrap());
+    t.cleanup().await;
+}

@@ -1337,15 +1337,19 @@ pub async fn run(
             }
             ModCmd::Verify { user } => {
                 // Verify also ends a quarantine.
-                let held: Option<(i64,)> = sqlx::query_as(
-                    "SELECT 1::bigint FROM quarantines WHERE guild_id=$1 AND user_id=$2",
+                let held: Option<bool> = sqlx::query_scalar(
+                    "SELECT on_join FROM quarantines WHERE guild_id=$1 AND user_id=$2",
                 )
                 .bind(g)
                 .bind(user as i64)
                 .fetch_optional(&app.pool)
                 .await?;
-                if held.is_some() {
+                if let Some(on_join) = held {
                     antinuke::run_inverse(app, gid, &Inverse::Unquarantine { user }).await?;
+                    // Past verification's join hold, this is a release like `unquarantine`.
+                    if !on_join {
+                        crate::raiders::lifted(app, gid, Id::new(user), actor_id).await;
+                    }
                 }
                 if !crate::verify::has_safe_role(app, gid, &cfg.verification).await? {
                     if held.is_some() {
