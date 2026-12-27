@@ -903,6 +903,34 @@ pub fn tshoot(
     // What the lock takes from the main roles: writing always, plus `takes` (`LockdownPrefs::takes`).
     let takes = takes | WRITE;
     let main = locked_roles(guild_id, main_roles);
+    // A main role is always locked, even when it is a staff role too.
+    let staff: Vec<u64> = staff
+        .iter()
+        .filter(|r| !main.contains(r))
+        .copied()
+        .collect();
+    let mut out = main_role_faults(guild_id, &main, roles, overwrites, bot_position, intended);
+    let others = bypass_roles(guild_id, main_roles, &staff, roles, takes, bot_position);
+    out.extend(others);
+    out.extend(staff_above_bot(&main, &staff, roles, bot_position));
+    out.extend(intended_missing(
+        guild_id, &main, overwrites, &place, intended,
+    ));
+    out.extend(allows_past_lock(
+        guild_id, &main, &staff, roles, overwrites, takes, intended, &place,
+    ));
+    out
+}
+
+/// Main roles that a lock cannot change or has nothing to take from.
+fn main_role_faults(
+    guild_id: u64,
+    main: &[u64],
+    roles: &[RoleInfo],
+    overwrites: &[Overwrite],
+    bot_position: i32,
+    intended: &[(u64, u64)],
+) -> Vec<Problem> {
     let everyone = roles
         .iter()
         .find(|r| r.id == guild_id)
@@ -915,8 +943,6 @@ pub fn tshoot(
             && !meant_there(o.channel)
     };
     let by_allow = overwrites.iter().any(by_allow);
-    // A main role is always locked, even when it is a staff role too.
-    let staff = |id: u64| staff.contains(&id) && !main.contains(&id);
     let mut out = vec![];
     for r in roles
         .iter()
@@ -953,9 +979,22 @@ pub fn tshoot(
             });
         }
     }
+    out
+}
+
+/// Other roles that get around a lock. `staff` holds no main role.
+fn bypass_roles(
+    guild_id: u64,
+    main_roles: &[u64],
+    staff: &[u64],
+    roles: &[RoleInfo],
+    takes: u64,
+    bot_position: i32,
+) -> Vec<Problem> {
+    let mut out = vec![];
     for r in roles
         .iter()
-        .filter(|r| !main_roles.contains(&r.id) && !r.managed && !staff(r.id))
+        .filter(|r| !main_roles.contains(&r.id) && !r.managed && !staff.contains(&r.id))
         // @everyone only with Administrator: a lock takes the rest from it.
         .filter(|r| r.id != guild_id || r.perms & (1 << 3) != 0)
     {
@@ -1011,13 +1050,23 @@ pub fn tshoot(
             });
         }
     }
-    // Staff who write through the members' roles: a lock gives their role writing of its own, but
-    // not to a role above Brim's.
+    out
+}
+
+/// Staff who write through the members' roles: a lock gives their role writing of its own, but
+/// not to a role above Brim's.
+fn staff_above_bot(
+    main: &[u64],
+    staff: &[u64],
+    roles: &[RoleInfo],
+    bot_position: i32,
+) -> Vec<Problem> {
+    let mut out = vec![];
     let members = roles.iter().filter(|r| main.contains(&r.id));
     let members = members.fold(0, |a, r| a | r.perms) & SEND_MESSAGES;
     let above: Vec<&RoleInfo> = roles
         .iter()
-        .filter(|r| staff(r.id) && r.position >= bot_position && r.perms & (1 << 3) == 0)
+        .filter(|r| staff.contains(&r.id) && r.position >= bot_position && r.perms & (1 << 3) == 0)
         .filter(|r| members & !r.perms != 0)
         .collect();
     if !above.is_empty() {
@@ -1039,19 +1088,21 @@ pub fn tshoot(
             done: String::new(),
         });
     }
-    // An explicit allow beats the stripped role perm, so the lock would not hold there. Bots keep
-    // their managed roles' allows. One line per channel and kind: the main roles (fixed by Fix
-    // issues), @everyone beside main roles (fixed when ticked), and other roles and members
-    // (only reported: they can be on purpose).
-    // `intended` is (channel, allow): what Brim's layout lets the main roles do there on purpose,
-    // such as writing in the golden channel. The check holds it to exactly that: a missing bit is
-    // an issue that Fix puts back, and only the bits beyond it count as getting around a lock.
-    let meant = |ch: u64, role: u64| {
-        intended
-            .iter()
-            .filter(|(c, _)| *c == ch && main.contains(&role) && role != guild_id)
-            .fold(0, |a, (_, b)| a | b)
-    };
+    out
+}
+
+/// Channels of Brim's layout where a main role cannot do what it is meant to. `intended` is
+/// (channel, allow): what the layout lets the main roles do there on purpose, such as writing in
+/// the golden channel. The check holds it to exactly that: a missing bit is an issue that Fix puts
+/// back, and only the bits beyond it count as getting around a lock.
+fn intended_missing(
+    guild_id: u64,
+    main: &[u64],
+    overwrites: &[Overwrite],
+    place: &impl Fn(u64) -> String,
+    intended: &[(u64, u64)],
+) -> Vec<Problem> {
+    let mut out = vec![];
     for &(ch, bits) in intended {
         for &m in main.iter().filter(|&&m| m != guild_id) {
             let o = overwrites
@@ -1090,6 +1141,30 @@ pub fn tshoot(
             }
         }
     }
+    out
+}
+
+/// An explicit allow beats the stripped role perm, so the lock would not hold there. Bots keep
+/// their managed roles' allows. One line per channel and kind: the main roles (fixed by Fix
+/// issues), @everyone beside main roles (fixed when ticked), and other roles and members (only
+/// reported: they can be on purpose).
+#[allow(clippy::too_many_arguments)]
+fn allows_past_lock(
+    guild_id: u64,
+    main: &[u64],
+    staff: &[u64],
+    roles: &[RoleInfo],
+    overwrites: &[Overwrite],
+    takes: u64,
+    intended: &[(u64, u64)],
+    place: &impl Fn(u64) -> String,
+) -> Vec<Problem> {
+    let meant = |ch: u64, role: u64| {
+        intended
+            .iter()
+            .filter(|(c, _)| *c == ch && main.contains(&role) && role != guild_id)
+            .fold(0, |a, (_, b)| a | b)
+    };
     let managed = |id: u64| roles.iter().any(|r| r.id == id && r.managed);
     let extra = |o: &Overwrite| {
         o.allow
@@ -1107,7 +1182,7 @@ pub fn tshoot(
     let mut lines: Vec<Line> = vec![];
     for o in overwrites
         .iter()
-        .filter(|o| extra(o) != 0 && (o.member || !(managed(o.role) || staff(o.role))))
+        .filter(|o| extra(o) != 0 && (o.member || !(managed(o.role) || staff.contains(&o.role))))
     {
         // The members' roles (the main roles and @everyone) are fixed by Fix issues; other roles
         // and members each by their own press, since one may be set on purpose.
@@ -1191,8 +1266,7 @@ pub fn tshoot(
     }
     // The id holds every role and member of the line, so Apply Fix refuses when one joined a line
     // after the page showed it (`chosen` in the dashboard).
-    out.extend(
-        lines
+    lines
             .into_iter()
             .map(|(channel, kind, who, bits, fixes, mut ids, kept, member)| Problem {
                 id: {
@@ -1241,9 +1315,8 @@ pub fn tshoot(
                 ),
                 fixes,
                 own: kind == 1,
-            }),
-    );
-    out
+            })
+        .collect()
 }
 
 /// What `bits` let a member do: write, talk (voice) or both.
