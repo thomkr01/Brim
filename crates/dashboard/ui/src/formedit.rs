@@ -370,6 +370,9 @@ fn BotMessages(guild: String, d: RwSignal<Value>) -> impl IntoView {
         ]
     });
     let all = Signal::derive(sample);
+    // Memos, so a change of the form draws no preview again.
+    let in_parts = Memo::new(move |_| pages() > 1);
+    let reviewed = Memo::new(move |_| is("application"));
     let g = StoredValue::new(guild);
     view! {
         <div class="card">
@@ -377,10 +380,10 @@ fn BotMessages(guild: String, d: RwSignal<Value>) -> impl IntoView {
             <p class="muted small hint">"Brim adds the buttons itself."</p>
             <h3>"After a member sends"</h3>
             <MessagePreview guild=g.get_value() key="form.sent" vars=sent />
-            {move || (pages() > 1).then(|| view! {
+            {move || in_parts.get().then(|| view! {
                 <h3>"After each pop-up"</h3>
                 <MessagePreview guild=g.get_value() key="form.page_saved" vars=paged /> })}
-            {move || is("application").then(|| view! {
+            {move || reviewed.get().then(|| view! {
                 <h3>"Post in the review channel"</h3>
                 <MessagePreview guild=g.get_value() key="form.review" vars=all />
                 <h3>"Message to an accepted member"</h3>
@@ -957,7 +960,8 @@ fn DmPreview(d: RwSignal<Value>, guild: String) -> impl IntoView {
     // The server's own "Form question (DM)" message for this question, drawn by the server.
     let shown = RwSignal::new(Value::Null);
     let turn = StoredValue::new(0u32);
-    Effect::new(move |_| {
+    // A memo: the server is asked only when the address changes, and a moment after the last key.
+    let url = Memo::new(move |_| {
         let (on, name, q, p, n) = d.with(|v| {
             let all: Vec<Value> = qs(v)
                 .into_iter()
@@ -974,7 +978,7 @@ fn DmPreview(d: RwSignal<Value>, guild: String) -> impl IntoView {
             )
         });
         if !on || n == 0 {
-            return;
+            return None;
         }
         let enc = |t: String| {
             js_sys::encode_uri_component(&t)
@@ -986,18 +990,26 @@ fn DmPreview(d: RwSignal<Value>, guild: String) -> impl IntoView {
         } else {
             s(&q["title"])
         };
-        let url = format!(
+        Some(format!(
             "/api/guilds/{guild}/bot-messages/form.dm_question/shown?form_title={}&question_number={}&question_count={n}&question_title={}&question_help={}",
             enc(name), p + 1, enc(ask), enc(s(&q["description"]))
-        );
+        ))
+    });
+    Effect::new(move |_| {
+        let Some(url) = url.get() else { return };
         let me = turn.get_value() + 1;
         turn.set_value(me);
-        leptos::task::spawn_local(async move {
-            if let Ok(v) = api("GET", &url, None).await {
-                if turn.try_get_value() == Some(me) {
-                    shown.try_set(v["message"].clone());
-                }
+        crate::pageload::after_change(move || {
+            if turn.try_get_value() != Some(me) {
+                return;
             }
+            leptos::task::spawn_local(async move {
+                if let Ok(v) = api("GET", &url, None).await {
+                    if turn.try_get_value() == Some(me) {
+                        shown.try_set(v["message"].clone());
+                    }
+                }
+            });
         });
     });
     view! {

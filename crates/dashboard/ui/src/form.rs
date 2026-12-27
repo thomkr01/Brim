@@ -1249,8 +1249,10 @@ fn raw_editor(val: RwSignal<Value>, name: String, msg: Msg) -> impl IntoView {
 fn CaptchaPreview(guild: String, val: RwSignal<Value>) -> impl IntoView {
     let png = RwSignal::new(None::<String>);
     let seq = StoredValue::new(0u32);
+    // A memo: a change of another setting draws no new picture.
+    let captcha = Memo::new(move |_| val.with(|v| v["verification"]["captcha"].clone()));
     Effect::new(move |_| {
-        let cfg = val.with(|v| v["verification"]["captcha"].clone());
+        let cfg = captcha.get();
         seq.update_value(|n| *n += 1);
         let (mine, guild) = (seq.get_value(), guild.clone());
         crate::pageload::after_change(move || {
@@ -1303,8 +1305,10 @@ pub fn TicketPreview(guild: String, val: RwSignal<Value>, greeting: bool) -> imp
     let shown = RwSignal::new(Value::Null);
     let seq = StoredValue::new(0u32);
     let g = guild.clone();
+    // A memo: only a change of the ticket settings asks again.
+    let tickets = Memo::new(move |_| val.with(|v| v["tickets"].clone()));
     Effect::new(move |_| {
-        let t = val.with(|v| v["tickets"].clone());
+        let t = tickets.get();
         seq.update_value(|n| *n += 1);
         let (mine, guild) = (seq.get_value(), g.clone());
         crate::pageload::after_change(move || {

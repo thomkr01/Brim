@@ -307,10 +307,14 @@ pub fn MessagePreview(
     if message.is_none() {
         let g = guild.clone();
         let turn = StoredValue::new(0u32);
-        Effect::new(move |_| {
+        // A memo: the server is asked again only when a value in the address changes.
+        let url = Memo::new(move |_| {
             let enc = |t: &str| js_sys::encode_uri_component(t).as_string().unwrap_or_default();
             let q: Vec<String> = vars.map(|v| v.get()).unwrap_or_default().iter().map(|(k, v)| format!("{k}={}", enc(v))).collect();
-            let url = format!("/api/guilds/{g}/bot-messages/{key}/shown?{}", q.join("&"));
+            format!("/api/guilds/{g}/bot-messages/{key}/shown?{}", q.join("&"))
+        });
+        Effect::new(move |_| {
+            let url = url.get();
             let me = turn.get_value() + 1;
             turn.set_value(me);
             leptos::task::spawn_local(async move {
