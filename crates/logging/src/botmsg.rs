@@ -3351,11 +3351,7 @@ fn d4_entries(out: &mut Vec<Def>) {
         let template = json!({"content": "", "embeds": [e]});
         let mut required: Vec<&'static str> = Vec::new();
         for v in shown(&template) {
-            let n = FACT_VARS
-                .iter()
-                .find(|(n, _, _)| *n == v)
-                .unwrap_or_else(|| panic!("{key}: {{{v}}} is not in FACT_VARS"))
-                .0;
+            let n = fact_var(&v);
             if !matches!(n, "when" | "title") && !required.contains(&n) {
                 required.push(n);
             }
@@ -3595,17 +3591,10 @@ fn event_entries(out: &mut Vec<Def>) {
         collect(&Value::String(lines.join("\n")), &mut vars);
         let mut required = Vec::new();
         collect(&Value::String(visible(&lines.join("\n"))), &mut required);
-        let known = |n: &String| -> &'static str {
-            FACT_VARS
-                .iter()
-                .find(|v| v.0 == n)
-                .map(|v| v.0)
-                .unwrap_or_else(|| panic!("{{{n}}} is not in FACT_VARS"))
-        };
-        let mut vars: Vec<&'static str> = vars.iter().map(known).collect();
+        let mut vars: Vec<&'static str> = vars.iter().map(|n| fact_var(n)).collect();
         let mut required: Vec<&'static str> = required
             .iter()
-            .map(known)
+            .map(|n| fact_var(n))
             .filter(|v| *v != "when")
             .collect();
         vars.extend(["title", "text"]);
