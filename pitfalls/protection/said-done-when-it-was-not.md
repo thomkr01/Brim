@@ -1,6 +1,6 @@
 # A log, case or reply said "done" when a step was refused or never ran
 
-When: You write a log, a case, a reply or a count about what an action did.
+When: You write a log, a case, a reply, a count or a row about what an action did.
 Do: Take the text from the result of the call. Count only the steps that succeeded, keep the first reason of a failure, and treat a skip as left over. An unread result says "not known".
 Why: The text was built from the plan and not from the result.
 Check: none for the whole kind, because each test covers one case. The cases name their tests.
@@ -32,6 +32,10 @@ Another bot deleted the Verify button again and again. Each new post ended the n
 ### A restore said "Restored" when Discord refused steps.
 
 `backup::execute` only traced each refused step (and the role order call). *Avoid:* every step goes through `Summary::count`, which counts the failure and keeps the first reason; the load reply and the panic report show "N steps failed, first: <reason>". Webhook deletes and both position calls use it too.
+
+### A revoked invite link was marked gone when its delete failed.
+
+The delete of a banned member's link only logged its failure, and the row was then marked deleted. The link still worked and no later run tried it again. *Avoid:* mark a thing gone only after Discord deleted it or answered 404. Test: `a_link_whose_delete_failed_stays_listed`.
 
 ### A rollback reported success without checking the old version.
 

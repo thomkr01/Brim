@@ -580,7 +580,10 @@ pub(crate) async fn revoke_links(app: &App, gid: Id<GuildMarker>, user: Id<UserM
         Err(e) => return tracing::warn!(?e, "reading a member's invite links failed"),
     };
     for (code, _) in live {
-        revoke(app, &code).await;
+        // A link that still works stays listed, so the next ban or quarantine tries it again.
+        if !revoke(app, &code).await {
+            continue;
+        }
         if let Err(e) = store::links_gone(&app.pool, g, Some(&code), &[], 0).await {
             tracing::warn!(?e, "marking a revoked invite link failed");
         }
@@ -594,8 +597,12 @@ pub(crate) fn revoke_links_later(app: &App, gid: Id<GuildMarker>, user: Id<UserM
     }
 }
 
-async fn revoke(app: &App, code: &str) {
-    crate::http_err::best_effort(app.http.delete_invite(code).await, "delete invite");
+/// Deletes an invite; true when it is gone, deleted now or before.
+async fn revoke(app: &App, code: &str) -> bool {
+    let res = app.http.delete_invite(code).await;
+    let gone = !matches!(&res, Err(e) if !crate::http_err::gone(e));
+    crate::http_err::best_effort(res, "delete invite");
+    gone
 }
 
 #[cfg(test)]
@@ -809,6 +816,27 @@ mod tests {
                 .len(),
             1
         );
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn a_link_whose_delete_failed_stays_listed() {
+        let Some(t) = T::new(296).await else { return };
+        let gid = t.g(0);
+        let g = gid.get() as i64;
+        let banned = t.base * 10 + 1;
+        for code in ["f1", "f2"] {
+            store::save_link(&t.app.pool, g, code, banned as i64, 5, 0, None)
+                .await
+                .unwrap();
+        }
+        t.set(|m| m.fail_at = Some("DELETE /invites/f1".into()));
+        revoke_links(&t.app, gid, Id::new(banned)).await;
+        let live = store::live_links(&t.app.pool, g, banned as i64)
+            .await
+            .unwrap();
+        assert_eq!(live.len(), 1, "the link that still works stays");
+        assert_eq!(live[0].0, "f1");
         t.cleanup().await;
     }
 
