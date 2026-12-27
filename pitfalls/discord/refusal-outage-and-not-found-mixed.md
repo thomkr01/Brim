@@ -12,6 +12,10 @@ Seen: Discord calls, Message Builder.
 
 `http_err::refused` took every 4xx as "Discord says no", also 429, so a rate-limited call was dropped and not tried again. *Avoid:* `refused` leaves out 429; a 429 is Discord's pace and is tried again.
 
+### A banned user showed as not banned.
+
+`info` took every error of the ban read for "not banned", also a missing Ban Members or an outage. *Avoid:* `http_err::ban`, and show "Unknown" for an error. Test: `a_ban_that_cannot_be_read_is_unknown`.
+
 ### A Discord outage is not a refusal.
 
 `commands::apply_dm` turned every failed Discord call, a 502 too, into a refusal reply. A job that bans through it (Ban Sync copy) marked the row skipped and never retried. The error arm did not tell "Discord said no" (4xx) from "Discord did not answer" (5xx, timeout).

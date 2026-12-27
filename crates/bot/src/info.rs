@@ -72,7 +72,14 @@ pub(crate) async fn user_info(
         if !full {
             return Ok(user_answer(app, gid, &user, &v).await);
         }
-        let banned = app.http.ban(gid, uid).await.is_ok();
+        // Without Ban Members or during an outage the answer is not known.
+        let banned = match crate::http_err::ban(&app.http, gid, uid).await {
+            Ok(ban) => yes(ban.is_some()),
+            Err(e) => {
+                tracing::warn!(?e, "reading a ban failed");
+                "Unknown".to_string()
+            }
+        };
         let held: Option<(i64,)> =
             sqlx::query_as("SELECT 1::bigint FROM quarantines WHERE guild_id=$1 AND user_id=$2")
                 .bind(gid.get() as i64)
@@ -92,7 +99,7 @@ pub(crate) async fn user_info(
         v.extend([
             ("left_timed_out", yes(timed_out.is_some())),
             ("left_quarantined", yes(held.is_some())),
-            ("banned", yes(banned)),
+            ("banned", banned),
             ("is_bot", yes(user.bot)),
         ]);
         return Ok(user_answer(app, gid, &user, &v).await);
@@ -435,6 +442,24 @@ pub async fn security_page(app: &App, gid: Id<GuildMarker>) -> Result<Embed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::T;
+    use serde_json::json;
+
+    fn text(e: &Embed) -> String {
+        serde_json::to_string(e).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_ban_that_cannot_be_read_is_unknown() {
+        let Some(t) = T::new(297).await else { return };
+        let gid = t.g(0);
+        t.server_config(0, t.owner(), json!({})).await;
+        let user = t.base * 10 + 1;
+        t.set(|m| m.fail_at = Some(format!("GET /guilds/{gid}/bans/{user}")));
+        let e = user_info(&t.app, gid, Id::new(user), true).await.unwrap();
+        assert!(text(&e).contains("Unknown"), "{}", text(&e));
+        t.cleanup().await;
+    }
 
     #[test]
     fn badge_names_read_as_words() {
