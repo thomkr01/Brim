@@ -19,6 +19,9 @@
 //     what an earlier test left in the database, so the test passes alone and fails after the others.
 //  8. A forced click (`force: true`). It skips the check of what lies under the pointer, so a click that a
 //     sticky bar catches is lost with no error. Use `press` in tests/e2e/deep.js, or give the reason on the line.
+//  9. A file that collects fails (`failed.push`) and runs its steps without `part` (tests/e2e/settle.js). A step
+//     that throws there ends the file before it prints what it collected, so the first cause is lost. OWN_PARTS
+//     lists the files that catch each step themselves.
 // A line can carry `e2e-lint: <reason>` when a read must see the page as it moves.
 // Usage: node tools/e2e-lint.mjs [files...]   (default: every .js file in tests/e2e)
 import fs from 'node:fs';
@@ -90,12 +93,17 @@ const CHANGES = /\.(setAttribute|removeAttribute|click|focus|blur|dispatchEvent|
 // Only these files may use frames: the shared recorder, the shared wait, the jump detector, and
 // putback.js, which waits in the page for a drawn change and measures nothing.
 const FRAMES_OK = new Set(['motion.js', 'settle.js', 'jumps.js', 'putback.js']);
+// Rule 9: files that catch each step in a part of their own.
+const OWN_PARTS = new Set(['setup.js', 'unsaved.js', 'replay.js']);
 
 const faults = [];
 for (const file of files) {
   const name = path.basename(file);
   if (name === 'settle.js' || name === 'jumps.js') continue; // these run inside the page
   const lines = fs.readFileSync(file, 'utf8').split('\n');
+  if (!OWN_PARTS.has(name) && lines.some((l) => /\bfailed\.push\(/.test(l)) && !lines.some((l) => /\bpart\(/.test(l))) {
+    faults.push(`${name}: collects fails but runs no step in part() from settle.js, so a step that throws loses them`);
+  }
   // Top-level functions that run in the page and read it (`const name = (el) => ...`) count as a read
   // where they are passed or called. A test part (`async function`) has its own steps and waits.
   const readers = [];

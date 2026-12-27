@@ -114,4 +114,16 @@ const until = async (read, ok, ms = 5000) => {
   }
 };
 
-module.exports = { context, settle, settleInPage, shows, gone, until };
+// part: runs one part of a test. A step that throws is a fail of that part, and the fails that the
+// part and the parts before it collected stay in `failed`, so one run lists every fail. `after` puts
+// the page back for the next part.
+const part = async (failed, name, fn, after) => {
+  try {
+    await fn();
+  } catch (e) {
+    failed.push(`${name}: stopped at a step: ${String((e && e.message) || e).split('\n')[0]}`);
+    if (after) await after().catch(() => {});
+  }
+};
+
+module.exports = { context, settle, settleInPage, shows, gone, until, part };

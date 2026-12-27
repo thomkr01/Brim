@@ -1,12 +1,18 @@
 # One failed step ended the run and named nothing
 
 When: You write a test loop or a long browser test.
-Do: Run parts with `part(name, fn)`. Catch each call and fail with its name. Count your own requests against the request limit.
+Do: Run parts with `part(failed, name, fn)` from `tests/e2e/settle.js`. Catch each call and fail with its name. Count your own requests against the request limit.
 Why: The run stops at the first throw.
-Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Check: `tools/e2e-lint.mjs` rule 9 fails a test file that collects fails and runs no step in `part`. The cases name their own tests.
 Seen: tests.
 
 ## Cases
+
+### A timeout in the permit put-back hid the fails before it
+
+The CI sweep failed once with a timeout: the Edit permit dialog showed no role chip. `putback.js` had no part, so the timeout ended the file before it printed the fails it had collected. The cause was not found: 35 local runs passed, also with slow answers and a slow CPU. A lead that is not proven: one of the two arrow keys before it was lost. Then the first row was the permit with no roles, and the dialog opened on it by place.
+*Avoid:* `putback.js`, `pageload.js` and `update_bar.js` run their steps in `part` from `settle.js`, as `dashboard.js` does. The put-back test opens a permit by its name, and a check says the order after the two keys, so a lost key press is named.
+*Check:* `tools/e2e-lint.mjs` rule 9. A dropped key press on purpose gives "two arrow keys gave the order Second, First, not First, Second".
 
 ### One dropped request ended the whole access matrix and named nothing
 

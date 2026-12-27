@@ -3,7 +3,7 @@
 // saved, and on one where every list has saved entries in an order that is not the page's own.
 // `node tests/e2e/putback.js` runs it alone; PUTBACK_PAGES=raider_list,misc runs only those pages. `editors` is the permits and custom messages, `drafts` the other editors.
 const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
-const { context, settle, shows, gone } = require('./settle');
+const { context, settle, shows, gone, part } = require('./settle');
 const G = '100000000000000002';
 const psql = (q) => require('child_process').execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-qAt'], { input: q }).toString().trim();
 
@@ -159,8 +159,11 @@ const editors = async (page, failed, dc) => {
   check(await shows(bar, 2000), 'permits: a new order shows no save bar');
   await row(1).press('ArrowUp');
   check(await gone(bar, 2000), 'permits: the order set back, but the save bar stays');
+  // A lost key press leaves another order: it is said here, and the steps below still open each permit by its name.
+  const order = await page.$$eval('.slist .srow:not(.fixed) .sname b', (b) => b.map((x) => x.textContent));
+  check(order.join() === 'First,Second', `permits: two arrow keys gave the order ${order.join(', ')}, not First, Second`);
   const win = page.getByRole('dialog', { name: 'Edit permit' });
-  const start = async (i = 0) => { await row(i).getByRole('button', { name: 'Edit' }).click(); await win.waitFor(); };
+  const start = async (name = 'First') => { await page.locator('.slist .srow:not(.fixed)', { has: page.locator('.sname b', { hasText: new RegExp(`^${name}$`) }) }).getByRole('button', { name: 'Edit' }).click(); await win.waitFor(); };
   const perms = async () => {
     await win.getByRole('button', { name: 'Permissions', exact: true }).click();
     const on = win.locator('input.sw:checked:not(:disabled)');
@@ -189,7 +192,7 @@ const editors = async (page, failed, dc) => {
   check(await gone(ask, 1000) && await gone(win, 1000), 'permits: the window asks after a role and a permission were set back');
   if (await win.count()) return;
   // A permit stored with no list of roles: one role on and off again.
-  await start(1);
+  await start('Second');
   await win.getByRole('combobox', { name: 'add a role' }).click();
   await win.getByRole('option', { name: label, exact: true }).dispatchEvent('mousedown');
   await win.locator('.pick .chip').first().getByRole('button').click();
@@ -366,12 +369,12 @@ const run = async (browser) => {
       const list = (only || PAGES).filter((p) => !['editors', 'drafts'].includes(p));
       await Promise.all([0, 1, 2, 3, 4].map(async () => {
         const p = await login();
-        for (let name = list.shift(); name; name = list.shift()) {
+        for (let name = list.shift(); name; name = list.shift()) await part(failed, `putback: ${name} (${kind})`, async () => {
           await p.goto(`${base}/#/${G}/${name}`);
           await settle(p);
           // These pages open on their list; the settings are a tab.
           if (['greetings', 'giveaways', 'reaction_roles'].includes(name)) { await p.locator('main').getByRole('button', { name: 'Settings', exact: true }).click(); await settle(p); }
-          if (!(await shows(p.locator('main .card'), 5000))) { failed.push(`putback: ${name}: no page`); continue; }
+          if (!(await shows(p.locator('main .card'), 5000))) { failed.push(`putback: ${name}: no page`); return; }
           const got = await p.evaluate(sweep);
           total += got.done;
           if (!got.done) failed.push(`putback: ${name} (${kind}): no field was tried`);
@@ -381,13 +384,13 @@ const run = async (browser) => {
           await settle(p);
           const ask = p.locator('.modal .card.ask');
           if (!(await gone(ask, 500))) { failed.push(`putback: ${name} (${kind}): leaving asks with nothing changed`); await ask.getByRole('button', { name: /^Discard/ }).click(); await settle(p); }
-        }
+        });
         await p.context().close();
       }));
     }
     set({ ...full, giveaways: { ...full.giveaways, enabled: true } });
-    if (!only || only.includes('editors')) { await editors(await login(), failed, dc); }
-    if (!only || only.includes('drafts')) total += await drafts(await login(), failed, dc);
+    if (!only || only.includes('editors')) await part(failed, 'putback: editors', async () => editors(await login(), failed, dc));
+    if (!only || only.includes('drafts')) await part(failed, 'putback: drafts', async () => { total += await drafts(await login(), failed, dc); });
   } finally {
     set(was);
     psql(`delete from embeds where guild_id = ${G} and name = 'e2e putback'`);

@@ -9,7 +9,7 @@ const path = require('path');
 // The jump detector, run through the browser's debugger so the page's script policy does not block it.
 const jumps = fs.readFileSync(path.join(__dirname, 'jumps.js'), 'utf8');
 // The one wait before a read of a place, a size or a style (tools/e2e-lint.mjs checks it).
-const { context, settle, shows, gone, until } = require('./settle');
+const { context, settle, shows, gone, until, part: runPart } = require('./settle');
 const { record, mark, frames, steps } = require('./motion');
 fs.mkdirSync(out, { recursive: true });
 // A load that failed because the runner's own network changed (net::ERR_NETWORK_CHANGED) is not a fault of
@@ -84,15 +84,10 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
   // Each part below runs on its own. A step that throws (a wait that times out on an old name, a read of a
   // part that is gone) is listed as a fail of its part, and the sweep goes on with the next part, so one
   // run lists every fail. The page is put back to its normal size and with no dialog open.
-  const part = async (name, fn) => {
-    try {
-      await fn();
-    } catch (e) {
-      failed.push(`${name}: stopped at a step: ${String((e && e.message) || e).split('\n')[0]}`);
-      await page.keyboard.press('Escape').catch(() => {});
-      await page.setViewportSize({ width: 1400, height: 900 }).catch(() => {});
-    }
-  };
+  const part = (name, fn) => runPart(failed, name, fn, async () => {
+    await page.keyboard.press('Escape').catch(() => {});
+    await page.setViewportSize({ width: 1400, height: 900 }).catch(() => {});
+  });
   // The setup wizard from its first screen (it resumes where it was left). `step` 1-4 goes on into
   // "Choose myself"; nothing is saved until the setup runs.
   // A choice made in the setup asks before the setup is left.
