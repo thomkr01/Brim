@@ -253,6 +253,39 @@ pub async fn post<R: Rest>(
     Err(Fail::Refused("that channel no longer exists".into()))
 }
 
+/// Whether Brim itself sent message `id` through webhook `hook` (a custom message with a webhook
+/// name). The gateway can bring the message before the send saved its id: while a send in that
+/// channel is under way, this waits up to 5 s for it. A failed read counts as not sent by Brim.
+pub async fn sent_by_us(db: &sqlx::PgPool, guild: u64, channel: u64, hook: u64, id: u64) -> bool {
+    for _ in 0..50 {
+        let r: sqlx::Result<(bool, bool)> = sqlx::query_as(
+            "select exists(select 1 from message_sends where posted_id = $4 and guild_id = $1),
+                    exists(select 1 from message_sends s join message_webhooks w using (channel_id, guild_id)
+                           where s.guild_id = $1 and s.channel_id = $2 and w.webhook_id = $3
+                             and s.webhook_id is null and s.posted_id is null
+                             and s.dm_user is null
+                             and s.sent_at > now() - interval '1 minute')",
+        )
+        .bind(guild as i64)
+        .bind(channel as i64)
+        .bind(hook as i64)
+        .bind(id as i64)
+        .fetch_one(db)
+        .await;
+        match r {
+            Ok((true, _)) => return true,
+            Ok((_, true)) => {}
+            Ok(_) => return false,
+            Err(e) => {
+                tracing::warn!(?e, "reading who sent a webhook message failed");
+                return false;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    false
+}
+
 /// A webhook found gone (deleted in Discord): its copies still up are marked, so the Sent log and
 /// Overview say they can no longer be edited, and its row goes so the next send makes a new one.
 /// The bot marks them too, with who deleted it, when the audit log entry comes first.

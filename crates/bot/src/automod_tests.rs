@@ -1779,6 +1779,63 @@ async fn the_end_of_test_mode_starts_fresh() {
     done(t).await;
 }
 
+/// A custom message that Brim sends with a webhook name is not judged, also when the gateway brings
+/// it before the send is done and when its link preview comes. Another post of the same webhook is.
+#[tokio::test]
+async fn a_custom_message_with_a_webhook_name_is_not_judged() {
+    let Some(t) = T::new(317).await else { return };
+    let gid = t.g(0);
+    let (hook, ch) = (t.base + 20, t.base + 21);
+    let cfg = json!({"whitelist": {"webhooks": [hook.to_string()]},
+        "automod": {"enabled": true, "filters": {"invites": {"enabled": true}}}});
+    t.server_config(0, t.owner(), cfg).await;
+    sqlx::query("INSERT INTO message_webhooks (channel_id, guild_id, webhook_id, token) VALUES ($1, $2, $3, 't')")
+        .bind(ch as i64)
+        .bind(gid.get() as i64)
+        .bind(hook as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    let send: i64 = sqlx::query_scalar(
+        "WITH e AS (INSERT INTO embeds (guild_id, name, message, updated_by) VALUES ($1, 'G', '{}', 1) RETURNING id)
+         INSERT INTO message_sends (embed_id, guild_id, channel_id, body, sent_by, detail)
+         SELECT id, $1, $2, '{}', 1, '' FROM e RETURNING id",
+    )
+    .bind(gid.get() as i64)
+    .bind(ch as i64)
+    .fetch_one(&t.app.pool)
+    .await
+    .unwrap();
+    let post = |id: u64| {
+        msg(
+            json!({"guild_id": gid.to_string(), "id": id.to_string(), "channel_id": ch.to_string(),
+            "content": "join discord.gg/abc", "webhook_id": hook.to_string(),
+            "author": {"id": hook.to_string(), "username": "n", "discriminator": "0000", "avatar": null, "bot": true}}),
+        )
+    };
+    let (ours, other) = (t.base + 30, t.base + 31);
+    let first = create(post(ours));
+    let saved = async {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        sqlx::query("UPDATE message_sends SET posted_id = $2, webhook_id = $3 WHERE id = $1")
+            .bind(send)
+            .bind(ours as i64)
+            .bind(hook as i64)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+    };
+    let (judged, ()) = tokio::join!(on_message(&t.app, &first, false), saved);
+    judged.unwrap();
+    on_edit(&t.app, &post(ours)).await.unwrap();
+    on_message(&t.app, &create(post(other)), false)
+        .await
+        .unwrap();
+    let deletes = |id: u64| t.calls(&format!("DELETE /channels/{ch}/messages/{id}"));
+    assert_eq!((deletes(ours), deletes(other)), (0, 1));
+    t.cleanup().await;
+}
+
 /// Staff lift a temp ban or a long timeout in the Discord app: the job that ends or renews it goes.
 /// A newer job, a verification retry and Brim's own entry change nothing.
 #[tokio::test]

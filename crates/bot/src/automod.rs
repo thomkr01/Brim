@@ -338,14 +338,26 @@ async fn check_message(
     // delete (owner decision Q28).
     let quiet_hook = m.webhook_id.is_some() && !am.monitor_webhooks;
     let edit = !matches!(pass, Pass::New { .. }) || quiet_hook;
-    // A feed post Brim itself sent (by message id, never by webhook: its token can be copied)
-    // is skipped like the bot's own posts; it passed the link check before posting. Its edits are
-    // checked like any webhook edit.
-    if m.webhook_id.is_some()
-        && matches!(pass, Pass::New { .. })
-        && crate::feeds::sent_by_us(m.channel_id.get(), m.id.get()).await
-    {
-        return Ok(());
+    // A feed post or custom message Brim itself sent (by message id, never by webhook: its token can
+    // be copied) is skipped like the bot's own posts, also when Discord adds a link preview to it.
+    // Its edits are checked like any webhook edit.
+    if let Some(hook) = m.webhook_id {
+        let sent = matches!(pass, Pass::New { .. })
+            || (pass == Pass::Edit && m.edited_timestamp.is_none());
+        let (ch, id) = (m.channel_id.get(), m.id.get());
+        if sent
+            && (crate::feeds::sent_by_us(ch, id).await
+                || brim_core::msgsend::msghook::sent_by_us(
+                    &app.pool,
+                    gid.get(),
+                    ch,
+                    hook.get(),
+                    id,
+                )
+                .await)
+        {
+            return Ok(());
+        }
     }
     // A user-installed app's reply runs as an edit (instant filters only), but its files are new.
     let new_files = !nsfw_image && files_can_be_new(m);

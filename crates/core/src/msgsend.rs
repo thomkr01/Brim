@@ -1129,9 +1129,11 @@ pub async fn send_copy<R: Rest>(
         }
         if let Some(w) = &webhook {
             let (m, hook, v) = msghook::post(st, guild, channel, w, body).await?;
-            sqlx::query("update message_sends set webhook_id = $1 where id = $2")
+            // The id at once: Auto Mod waits for it (`msghook::sent_by_us`).
+            sqlx::query("update message_sends set webhook_id = $1, posted_id = $3 where id = $2")
                 .bind(hook)
                 .bind(send)
+                .bind(m)
                 .execute(st.db())
                 .await?;
             return Ok((m, v));
