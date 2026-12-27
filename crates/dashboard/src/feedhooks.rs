@@ -573,6 +573,23 @@ fn gh_user(u: &Value) -> (String, String, String) {
     )
 }
 
+/// The first 5 commits of a push, one line each. GitHub and GitLab posts look the same.
+fn commit_lines(commits: &[Value]) -> String {
+    let line = |c: &Value| {
+        let id = st(&c["id"]);
+        let first = st(&c["message"]).lines().next().unwrap_or("");
+        format!(
+            "[`{}`]({}) {} - {}",
+            id.get(..7).unwrap_or(id),
+            web(&c["url"]),
+            cut(first, 50),
+            st(&c["author"]["name"])
+        )
+    };
+    let lines: Vec<String> = commits.iter().take(5).map(line).collect();
+    lines.join("\n")
+}
+
 /// A GitHub event as Discord's GitHub webhook posts it; `None` for what that webhook does not post.
 pub fn github_post(event: &str, p: &Value) -> Option<Out> {
     let repo = st(&p["repository"]["full_name"]);
@@ -585,27 +602,12 @@ pub fn github_post(event: &str, p: &Value) -> Option<Out> {
             let n = commits.len();
             // Exactly as recorded: a tag push shows an empty branch.
             let branch = st(&p["ref"]).strip_prefix("refs/heads/").unwrap_or("");
-            let lines: Vec<String> = commits
-                .iter()
-                .take(5)
-                .map(|c| {
-                    let id = st(&c["id"]);
-                    let first = st(&c["message"]).lines().next().unwrap_or("");
-                    format!(
-                        "[`{}`]({}) {} - {}",
-                        id.get(..7).unwrap_or(id),
-                        web(&c["url"]),
-                        cut(first, 50),
-                        st(&c["author"]["name"])
-                    )
-                })
-                .collect();
             let s = if n == 1 { "" } else { "s" };
             let mut post = Post::new(
                 format!("[{name}:{branch}] {n} new commit{s}"),
                 web(&p["head_commit"]["url"]),
             );
-            post.summary = lines.join("\n");
+            post.summary = commit_lines(commits);
             post.color = PUSH;
             post.branch = branch.into();
             ("push", "push", post)
@@ -890,21 +892,6 @@ pub fn gitlab_post(event: &str, p: &Value) -> Option<Out> {
                 .as_u64()
                 .unwrap_or(commits.len() as u64);
             let branch = st(&p["ref"]).strip_prefix("refs/heads/").unwrap_or("");
-            let lines: Vec<String> = commits
-                .iter()
-                .take(5)
-                .map(|c| {
-                    let id = st(&c["id"]);
-                    let first = st(&c["message"]).lines().next().unwrap_or("");
-                    format!(
-                        "[`{}`]({}) {} - {}",
-                        id.get(..7).unwrap_or(id),
-                        web(&c["url"]),
-                        cut(first, 50),
-                        st(&c["author"]["name"])
-                    )
-                })
-                .collect();
             let head = commits
                 .iter()
                 .find(|c| c["id"] == p["checkout_sha"])
@@ -912,7 +899,7 @@ pub fn gitlab_post(event: &str, p: &Value) -> Option<Out> {
                 .unwrap_or_default();
             let s = if n == 1 { "" } else { "s" };
             let mut post = Post::new(format!("[{name}:{branch}] {n} new commit{s}"), head);
-            post.summary = lines.join("\n");
+            post.summary = commit_lines(commits);
             post.color = PUSH;
             post.branch = branch.into();
             post.author = user(st(&p["user_username"]), &p["user_avatar"]);
