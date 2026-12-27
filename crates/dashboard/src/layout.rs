@@ -117,13 +117,7 @@ fn moved(saved: &[u64], live: &[u64]) -> HashSet<u64> {
 /// one only when it has dangerous Discord permissions.
 pub fn differences(saved: &Image, live: &Image) -> Vec<Difference> {
     // `plan` matches saved objects to live ones (by id, then name) exactly as a restore would.
-    let mut map = plan(saved, live, &HashSet::new(), false).id_map;
-    // `plan` leaves managed roles out; without them every overwrite for a bot role reads as gone.
-    for r in saved.roles.iter().filter(|r| r.managed) {
-        if live.roles.iter().any(|l| l.id == r.id) {
-            map.insert(r.id, r.id);
-        }
-    }
+    let map = plan(saved, live, &HashSet::new(), false).id_map;
     let used: HashSet<u64> = map.values().copied().collect();
     let mut out = vec![];
 

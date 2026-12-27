@@ -319,6 +319,24 @@ pub fn map_overwrites(ows: &[OverwriteImg], id_map: &HashMap<u64, u64>) -> Vec<O
         .collect()
 }
 
+/// `channel`'s live overwrites for the managed roles that the image does not list. A layout file
+/// lists none, and a backup cannot list a bot that came after it: a load keeps what they have.
+pub fn unlisted_managed<'a>(
+    image: &'a Image,
+    live: &'a Image,
+    channel: &'a ChannelImg,
+) -> impl Iterator<Item = OverwriteImg> + 'a {
+    channel
+        .overwrites
+        .iter()
+        .filter(move |o| {
+            o.is_role
+                && live.roles.iter().any(|r| r.id == o.target && r.managed)
+                && !image.roles.iter().any(|r| r.id == o.target)
+        })
+        .cloned()
+}
+
 /// Role fields that matter for "needs an update"; position is restored separately in one call.
 fn role_same(a: &RoleImg, b: &RoleImg) -> bool {
     (&a.name, a.color, a.permissions, a.hoist, a.mentionable)
@@ -378,6 +396,13 @@ pub fn plan(image: &Image, live: &Image, keep: &HashSet<u64>, respect_lock: bool
         }
     }
 
+    // A managed role is never made or changed, but its channel overwrites are written.
+    for r in image.roles.iter().filter(|r| r.managed) {
+        if live.roles.iter().any(|l| l.id == r.id) {
+            p.id_map.insert(r.id, r.id);
+        }
+    }
+
     let mut chans: Vec<&ChannelImg> = image.channels.iter().collect();
     chans.sort_by_key(|c| c.kind != CATEGORY);
     for c in chans {
@@ -399,9 +424,10 @@ pub fn plan(image: &Image, live: &Image, keep: &HashSet<u64>, respect_lock: bool
                     None => l.parent.is_none(),
                     Some(_) => parent.is_some() && parent == l.parent,
                 };
-                let ows = map_overwrites(&c.overwrites, &p.id_map);
-                let ows_ok = respect_lock
-                    || (ows.len() == c.overwrites.len() && same_overwrites(&ows, &l.overwrites));
+                let mut ows = map_overwrites(&c.overwrites, &p.id_map);
+                let all_mapped = ows.len() == c.overwrites.len();
+                ows.extend(unlisted_managed(image, live, l));
+                let ows_ok = respect_lock || (all_mapped && same_overwrites(&ows, &l.overwrites));
                 if (&c.name, &c.topic, c.nsfw) != (&l.name, &l.topic, l.nsfw)
                     || !parent_ok
                     || !ows_ok
@@ -684,6 +710,30 @@ mod tests {
         );
         let keep = HashSet::from([31, 40]);
         assert!(is_empty(&plan(&img(vec![], vec![]), &live, &keep, false)));
+    }
+
+    #[test]
+    fn a_load_keeps_the_access_of_managed_roles() {
+        let ow = |target| OverwriteImg {
+            target,
+            is_role: true,
+            allow: 1024,
+            deny: 0,
+        };
+        let mut bot = role(30, "Bot");
+        bot.managed = true;
+        let mut ch = chan(20, "general", 0, None);
+        ch.overwrites = vec![ow(30)];
+        let live = img(vec![bot.clone()], vec![ch.clone()]);
+        // A backup lists the managed role and its overwrite.
+        let p = plan(&live, &live, &HashSet::new(), false);
+        assert!(is_empty(&p), "{p:?}");
+        assert_eq!(map_overwrites(&ch.overwrites, &p.id_map), [ow(30)]);
+        // A layout file lists neither.
+        let mut file = img(vec![], vec![chan(20, "general", 0, None)]);
+        assert!(is_empty(&plan(&file, &live, &HashSet::new(), false)));
+        file.channels[0].topic = Some("new".into());
+        assert_eq!(plan(&file, &live, &HashSet::new(), false).channels.len(), 1);
     }
 
     #[test]

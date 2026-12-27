@@ -21,6 +21,10 @@ Brim's backup read drops null parts, and Discord and a layout file send them (`"
 
 The check after the load compared the file's topic, with the file's ids, to the topic on the server, with the new ids. *Avoid:* the check compares against the file with its topics moved to the new ids (`layout_file::topic_mapped`). The test `a_file_from_one_server_loads_whole_onto_another` runs a whole load, Add and then Match, against a mock server that makes, changes and deletes roles and channels as Discord does (`test_support::Live`), and reads the check.
 
+### A load removed the channel access of bot and booster roles.
+
+The plan mapped only @everyone and the roles it makes, so a full load sent each channel without the overwrites of managed roles, Brim's too. A layout file lists none of them. *Avoid:* `plan` maps each managed role that the image lists to itself, and `unlisted_managed` keeps what a managed role that the image does not list has now. The tests `a_load_keeps_the_access_of_managed_roles` and `a_layout_load_keeps_the_channel_access_of_bot_roles`.
+
 ### A restore lost voice, slowmode, forum and role details.
 
 The image saved only name, topic, NSFW and overwrites of a channel, and only the plain colour of a role. *Avoid:* `ChannelImg.more` and `RoleImg.more` keep the parts as Discord sends them. A part that an older backup did not save is left alone, so an old backup never changes it. A forum tag keeps its id only while the live channel still has it, so posts keep their tags.

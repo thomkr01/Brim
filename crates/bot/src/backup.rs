@@ -1223,6 +1223,9 @@ async fn execute(
                 }
                 Change::Update { live: lid, to } => {
                     let mut ows = guard_members(map_overwrites(&to.overwrites, &id_map), &fates);
+                    if let Some(l) = live.channels.iter().find(|c| c.id == *lid) {
+                        ows.extend(brim_antinuke::unlisted_managed(image, live, l));
+                    }
                     // A quarantined member's live overwrite (the quarantine deny) stays.
                     ows.extend(
                         live.channels
@@ -1446,7 +1449,8 @@ fn role_order(
     made_only: bool,
 ) -> Vec<(u64, bool)> {
     let rank = brim_core::roles::ranks(image.roles.iter().map(|r| (r.id, r.position)), image.guild);
-    let mut all: Vec<&RoleImg> = image.roles.iter().filter(|r| r.id != image.guild).collect();
+    let movable = |r: &&RoleImg| r.id != image.guild && !r.managed;
+    let mut all: Vec<&RoleImg> = image.roles.iter().filter(movable).collect();
     all.sort_by_key(|r| -rank[&r.id]);
     let list: Vec<(u64, bool)> = all
         .iter()
@@ -1906,6 +1910,41 @@ mod tests {
             let why = s.failures().unwrap();
             assert!(why.contains(say), "{why}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_layout_load_keeps_the_channel_access_of_bot_roles() {
+        use crate::test_support::{Live, ME, T};
+        let Some(t) = T::new(751).await else { return };
+        let g = t.g(0).get();
+        t.server_config(0, t.owner(), json!({})).await;
+        t.set(|m| {
+            let mut l = Live::new(g, t.owner(), 0);
+            l.role(
+                30,
+                json!({"managed": true, "tags": {"bot_id": ME.to_string()}}),
+            );
+            let ow = json!({"id": "30", "type": 0, "allow": "1024", "deny": "0"});
+            l.channel(
+                40,
+                json!({"name": "general", "permission_overwrites": [ow]}),
+            );
+            m.live.insert(g, l);
+        });
+        // The file lists no bot role and nothing for one.
+        let image: Image = serde_json::from_value(json!({"guild": g, "name": "x", "roles": [],
+            "channels": [{"id": 40, "name": "general", "kind": 0, "parent": null, "position": 0,
+                "topic": "new", "nsfw": false, "overwrites": []}]}))
+        .unwrap();
+        load_layout(&t.app, t.g(0), &image, &HashSet::new(), false)
+            .await
+            .unwrap();
+        t.set(|m| {
+            let c = m.live[&g].named("general").unwrap();
+            assert_eq!(c["topic"], "new");
+            assert_eq!(c["permission_overwrites"][0]["id"], "30", "{c}");
+        });
+        t.cleanup().await;
     }
 
     #[tokio::test]
