@@ -693,7 +693,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
     let p = StoredValue::new(path.clone());
     let default = StoredValue::new(f["default"].clone());
     let get = move || {
-        let v = get_path(&val.get(), &p.get_value());
+        let v = val.with(|v| get_path(v, &p.get_value()));
         if v.is_null() {
             default.get_value()
         } else {
@@ -756,7 +756,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
     let hi = move || {
         max_path
             .get_value()
-            .and_then(|m| get_path(&val.get(), &m).as_f64())
+            .and_then(|m| val.with(|v| get_path(v, &m)).as_f64())
             .unwrap_or(fixed_hi)
     };
     let num = move || get().as_f64().unwrap_or(0.0);
@@ -967,7 +967,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                 None => "types".into(),
             });
             let start = move |_| {
-                let types = get_path(&val.get_untracked(), &types_path.get_value());
+                let types = val.with_untracked(|v| get_path(v, &types_path.get_value()));
                 let mut ps = fallback.get_value();
                 if let Some(list) = types.as_array() {
                     for p in ps.as_array_mut().into_iter().flatten() {
@@ -1173,8 +1173,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             format!("{p}.strike.strike_timeout_ms")
         });
         live.push(Signal::derive(move || {
-            let v = val.get();
-            let num = |p: &str, d: &Value| get_path(&v, p).as_f64().or(d.as_f64()).unwrap_or(0.0);
+            let num = |p: &str, d: &Value| val.with(|v| get_path(v, p)).as_f64().or(d.as_f64()).unwrap_or(0.0);
             let (max, decay) = (num(&format!("{heat}.max"), &h["max"]), num(&format!("{heat}.decay_per_sec"), &h["decay"]));
             let w = get().as_f64().unwrap_or(0.0);
             heat_words(w, max, decay, num(&strike, &h["strike_ms"]), h["noun"].as_str().unwrap_or("messages"), h["instant"] == true)
@@ -1212,7 +1211,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         }));
     }
     if path == "joinraid.active_ms" {
-        live.push(Signal::derive(move || raid_summary(&val.get())));
+        live.push(Signal::derive(move || val.with(raid_summary)));
     }
     // Help text of any kind sits behind the info icon next to the name (owner decision 2026-11-22).
     let tip = (!fixed.is_empty() || !live.is_empty()).then(|| {
@@ -1239,7 +1238,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
 /// Raw JSON of one section of the config in `val`.
 fn raw_editor(val: RwSignal<Value>, name: String, msg: Msg) -> impl IntoView {
     let n = StoredValue::new(name);
-    view! { <textarea prop:value=move || serde_json::to_string_pretty(&val.get()[n.get_value()]).unwrap_or_default()
+    view! { <textarea prop:value=move || val.with(|v| serde_json::to_string_pretty(&v[n.get_value()])).unwrap_or_default()
     on:change=move |e| { match serde_json::from_str::<Value>(&event_target_value(&e)) { Ok(v) => val.update(|c| c[n.get_value()] = v), Err(e) => msg.err(format!("Not valid JSON, so nothing changed: {e}")) } }></textarea> }
 }
 
