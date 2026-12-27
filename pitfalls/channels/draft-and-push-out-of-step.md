@@ -24,6 +24,10 @@ An edit sends the whole draft (`PUT channel-setup`) from the page's own copy. Th
 
 The Roles tab renumbers every role after the draft, new ones included, but the safety check used Brim's live position, so with one new role the quarantine role right below the bot read as above it and every such push was refused. *Avoid:* check a renumbered role list with the bot position read from that same list (`roles::bot_top`), never `Live::bot_pos`.
 
+### A push that shut staff out of one more channel saved the layout as correct.
+
+The check after a push compared problems by id, and the staff check has one id for all its channels. *Avoid:* `after_push` also compares the shut channels. The test `a_push_that_shuts_staff_out_of_one_more_channel_is_not_saved`.
+
 ### A Tickets save refused "<id> is not a channel or role of this server" for an id the page had loaded.
 
 The bot clears `tickets.category` when its category is deleted. A page loaded before that still held the old id, and `put_section` ran `check_ids` (id not in the stored config, not in the server) before the version check, so the stale page got a refusal instead of "reload". *Avoid:* `put_section` answers `Conflict` before any other check when `expected_version` is not the newest. Every section page goes through it, so no page can write an id the stored config dropped. A check that compares new with stored values runs only after the version is current.

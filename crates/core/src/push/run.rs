@@ -393,7 +393,7 @@ pub async fn check(
             .collect();
         let c = &w.config;
         // New roles renumber the list, Brim's role too.
-        let top = super::roles::bot_top(&roles, &w.ctx, l.bot_pos);
+        let top = super::roles::bot_top(&roles, &w.ctx.setup.bot_roles, l.bot_pos);
         let after = blocking(db, guild, c, l, &safety, top, &roles, &w.channels).await?;
         let before = blocking(
             db,

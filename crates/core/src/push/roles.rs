@@ -362,10 +362,10 @@ pub fn desired(live: &[RoleImg], draft: &Draft, rc: &RoleCtx) -> Vec<RoleNode> {
 }
 
 /// Brim's top position in `roles` (ranks as `desired` numbers them), or `fallback`.
-pub fn bot_top(roles: &[RoleImg], ctx: &Ctx, fallback: i64) -> i64 {
+pub fn bot_top(roles: &[RoleImg], bot_roles: &[u64], fallback: i64) -> i64 {
     roles
         .iter()
-        .filter(|r| ctx.setup.bot_roles.contains(&r.id))
+        .filter(|r| bot_roles.contains(&r.id))
         .map(|r| r.position)
         .max()
         .unwrap_or(fallback)
@@ -773,7 +773,7 @@ mod tests {
         // New roles renumber the list: the checks read Brim's top from it, so the quarantine
         // role right below it is not read as above it (it was with the live position).
         let imgs: Vec<RoleImg> = nodes.iter().map(|n| n.img.clone()).collect();
-        let top = bot_top(&imgs, &c, c.bot_pos);
+        let top = bot_top(&imgs, &c.setup.bot_roles, c.bot_pos);
         let q = imgs.iter().find(|r| r.id == 60).unwrap().position;
         assert_eq!((top, q), (6, 5));
     }

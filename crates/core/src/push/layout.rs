@@ -1,7 +1,7 @@
 //! Layout Guard's part of a push: the saved layout with a pushed draft on top, the check that it
 //! brings no serious problem, and the save as a new version.
 use super::{
-    access::{live_staff, staff_access_check},
+    access::{live_staff, staff_access_check, staff_plan},
     channels::{desired, normalized, Ctx, Draft, World},
     live::{log_channel_ids, Live},
 };
@@ -504,10 +504,10 @@ pub async fn after_push(
         safety_with(p.l, saved.settings.as_ref()),
     );
     // Made roles renumber the list: Brim's top is read from the image it is checked with.
-    let ctx = &p.w.ctx;
+    let mine = &p.w.ctx.setup.bot_roles;
     let (ba, bb) = (
-        super::roles::bot_top(&image.roles, ctx, p.l.bot_pos),
-        super::roles::bot_top(&saved.roles, ctx, p.l.bot_pos),
+        super::roles::bot_top(&image.roles, mine, p.l.bot_pos),
+        super::roles::bot_top(&saved.roles, mine, p.l.bot_pos),
     );
     let after = blocking(db, guild, c, p.l, &sa, ba, &image.roles, &image.channels).await;
     let before = blocking(db, guild, c, p.l, &sb, bb, &saved.roles, &saved.channels).await;
@@ -518,9 +518,23 @@ pub async fn after_push(
             return Recorded::Failed;
         }
     };
+    let staff = match crate::permits::all_staff_roles(db, guild).await {
+        Ok(s) => s.into_iter().map(|r| r as u64).collect::<Vec<_>>(),
+        Err(e) => {
+            tracing::warn!("layout: staff role read after a push in {guild} failed: {e}");
+            return Recorded::Failed;
+        }
+    };
+    let logs = log_channel_ids(c);
+    let shut = |i: &Image| -> HashSet<u64> {
+        let plan = staff_plan(&i.channels, &live_staff(&staff, &i.roles), &logs);
+        plan.into_iter().map(|(ch, _)| ch).collect()
+    };
+    // The staff check has one id for all its channels: one more shut channel is a new problem.
+    let more_shut = !shut(&image).is_subset(&shut(&saved));
     let new: Vec<String> = after
         .into_iter()
-        .filter(|c| !before.iter().any(|b| b.id == c.id))
+        .filter(|c| (more_shut && c.id == "staff_access") || !before.iter().any(|b| b.id == c.id))
         .map(|c| c.title.to_string())
         .collect();
     if !new.is_empty() {
@@ -540,5 +554,145 @@ pub async fn after_push(
             tracing::warn!("layout: save after a push in {guild} failed: {e}");
             Recorded::Failed
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::push::channels::Item;
+    use brim_antinuke::security::{GuildSafety, Setup};
+
+    /// The saved layout already has a channel that staff cannot use. A push that adds one more
+    /// brings a problem, though the check has the same id.
+    #[tokio::test]
+    async fn a_push_that_shuts_staff_out_of_one_more_channel_is_not_saved() {
+        let Ok(url) = crate::db::test_url() else {
+            return;
+        };
+        let db = crate::db::connect(&url).await.unwrap();
+        let guild = 7_200_000_000 + std::process::id() as i64;
+        let (g, staff) = (guild as u64, 50);
+        let clean = |q: &'static str| sqlx::query(q).bind(guild).execute(&db);
+        let tables = [
+            "DELETE FROM server_layouts WHERE guild_id = $1",
+            "DELETE FROM level_roles WHERE guild_id = $1",
+        ];
+        for q in tables {
+            clean(q).await.unwrap();
+        }
+        clean("INSERT INTO level_roles (guild_id, level, role_id) VALUES ($1, 'staff', 50)")
+            .await
+            .unwrap();
+        let role = |id| RoleImg {
+            more: Default::default(),
+            id,
+            name: format!("r{id}"),
+            color: 0,
+            permissions: 0,
+            position: 1,
+            hoist: false,
+            mentionable: false,
+            managed: false,
+            bot: false,
+        };
+        let logs = ChannelImg {
+            more: Default::default(),
+            id: 100,
+            name: "Logs".into(),
+            kind: 4,
+            parent: None,
+            position: 0,
+            topic: None,
+            nsfw: false,
+            overwrites: vec![],
+        };
+        let saved = Image {
+            guild: g,
+            roles: vec![role(g), role(staff)],
+            channels: vec![logs],
+            ..Default::default()
+        };
+        sqlx::query("INSERT INTO server_layouts (guild_id, version, image, source, created_by) VALUES ($1, 1, $2, 'test', 1)")
+            .bind(guild)
+            .bind(sqlx::types::Json(&saved))
+            .execute(&db)
+            .await
+            .unwrap();
+        let setup = Setup {
+            quarantine_role: None,
+            log_fallback: true,
+            unwhitelisted_staff: vec![],
+            bot_roles: vec![],
+            mod_log: true,
+            modules: vec![],
+            main_roles: vec![],
+            mod_roles: vec![],
+            trusted: vec![],
+            log_channels: vec![],
+            bot: 7,
+            verification_channel: None,
+            quarantine_channel: None,
+            enforce_quarantine: true,
+            verification_roles: vec![],
+            staff_roles: vec![],
+        };
+        let ctx = Ctx {
+            guild: g,
+            bot: 7,
+            staff: vec![staff],
+            levels: vec![],
+            staff_role: None,
+            admins: vec![],
+            owners: vec![],
+            locked: false,
+            roles: saved.roles.clone(),
+            setup: setup.clone(),
+            bot_pos: 10,
+        };
+        let w = World {
+            config: json!({}),
+            ctx,
+            channels: saved.channels.clone(),
+            permit: vec![],
+            settings: Default::default(),
+            raw: (json!([]), json!([])),
+            temp: Default::default(),
+        };
+        let l = Live {
+            safety: GuildSafety {
+                id: g,
+                mfa: 1,
+                notifications: 1,
+                verification: 2,
+                content_filter: 2,
+            },
+            setup,
+            bot_pos: 10,
+            image: saved.clone(),
+            roles: json!([]),
+            channels: json!([]),
+            guild: json!({}),
+        };
+        let mut draft = Draft::default();
+        let new = Item {
+            kind: Some(0),
+            name: Some("more-logs".into()),
+            parent: Some(Some("100".into())),
+            ..Default::default()
+        };
+        draft.items.insert("new-0".into(), new);
+        let made = HashMap::from([("new-0".to_string(), "101".to_string())]);
+        let p = Push {
+            w: &w,
+            l: &l,
+            base: Some((1, saved)),
+            made: &made,
+        };
+        let got = after_push(&db, p, &draft, 1, "test").await;
+        for q in tables {
+            clean(q).await.unwrap();
+        }
+        assert!(matches!(got, Recorded::Unsafe(_)));
     }
 }

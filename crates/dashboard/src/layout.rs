@@ -19,6 +19,7 @@ use brim_antinuke::{
     map_more_ids, map_overwrites, more_differs, plan, same_overwrites, ChannelImg, Image, RoleImg,
     CATEGORY, DANGEROUS_PERMS, SETTINGS_MORE,
 };
+use brim_core::push::roles::bot_top;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -543,13 +544,7 @@ async fn try_record_own(
         safety_with(&l, image.settings.as_ref()),
         safety_with(&l, saved.settings.as_ref()),
     );
-    let top = |img: &Image| {
-        let mine = img
-            .roles
-            .iter()
-            .filter(|r| l.setup.bot_roles.contains(&r.id));
-        mine.map(|r| r.position).max().unwrap_or(l.bot_pos)
-    };
+    let top = |img: &Image| bot_top(&img.roles, &l.setup.bot_roles, l.bot_pos);
     let new = blocking(
         &st.db,
         guild,
