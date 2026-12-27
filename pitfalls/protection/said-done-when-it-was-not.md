@@ -66,3 +66,7 @@ The vanity guard only warned on a failed PATCH (and undid nothing when there was
 The grant of the verification role to the members already here counted as done only when Discord took every single call. One member it refused made the whole pass wait an hour, and nothing told how far it was, so a setup could not know when channels may be hidden. The time limits of everyone else waited with it, and each look read the whole member list again, every 10 minutes. A role that Brim's own rule refuses was worse: it was noted as given to everyone, so no later look gave it.
 *Avoid:* the pass notes members looked at, members refused, members a raid caught and the roles a whole pass went through everyone with (`brim_core::verify_pass`, migrations 4338 and 4343). Who waits for the grant asks `verify_pass::read` and never the job or `granted`. A refused member is tried again alone (job `verify_give`). Only a role that every page gave is noted as given.
 *Check:* `the_grant_tells_how_far_it_is` (a refused member, a member who left, a role above Brim's), `one_refused_member_holds_nobody_back`.
+
+### The updater swap said that the old updater runs when it did not.
+
+`up` ended in `| tail`, so its status was that of `tail`. *Avoid:* keep the status of `docker compose` and cut its output after. `tests/e2e/updater.sh` reads the line of a swap that worked; a failed start has no test.

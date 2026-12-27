@@ -16,7 +16,13 @@ q() { psql "$DATABASE_URL" -Atq -v ON_ERROR_STOP=1 "$@"; }
 # The old updater ends its loop after the run; give it the moment to write its last row.
 sleep 2
 since=$(q -c "select now()") || since=
-up() { $DC up -d --no-deps --no-build --force-recreate updater 2>&1 | tail -n 3; }
+# The status is compose's, not tail's.
+up() {
+  out=$($DC up -d --no-deps --no-build --force-recreate updater 2>&1)
+  rc=$?
+  echo "$out" | tail -n 3
+  return $rc
+}
 echo "starting the new updater ($(echo "$new" | cut -c1-7))"
 up
 i=0
