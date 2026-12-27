@@ -977,15 +977,15 @@ async fn raid_found(
         .filter(|(id, _)| !skip.contains(id))
         .map(|(id, known)| async move {
             // An earlier joiner may have been made staff since: their level is read again, from
-            // the roles of their join (a DB read, no member fetch per join), or with a fetch after
-            // a member update forgot those roles. A failed lookup is no reason to punish possible
+            // what their join gave (a DB read, no member fetch per join), or with a fetch after a
+            // member update: they may have left. A failed lookup is no reason to punish possible
             // staff: the retry job checks immunity again.
             let immune = match known {
                 _ if joined == Some(id) => {
                     let immune = joiner.and_then(|j| j.1);
                     immune.ok_or_else(|| anyhow::anyhow!("the joiner's level is unread"))
                 }
-                Some((roles, bot)) => immune_by_roles(app, gid, id, &roles, bot).await,
+                Some((_, bot)) => immune_by_id(app, gid, id, bot).await,
                 None => app.is_immune(gid, Id::new(id)).await,
             };
             match immune {
@@ -1533,24 +1533,17 @@ pub(crate) async fn punish_or_retry(
     false
 }
 
-/// Owner, EO or TA, from the join's own roles: no member fetch per join in a raid.
+/// Owner, EO or TA, from the join's own data: no member fetch per join in a raid.
 async fn joiner_immune(app: &App, m: &MemberAdd) -> Result<bool> {
     // A bot is never Owner, EO or TA: no read that could hold back its kick.
     if m.user.bot {
         return Ok(false);
     }
-    let roles: Vec<u64> = m.member.roles.iter().map(|r| r.get()).collect();
-    immune_by_roles(app, m.guild_id, m.user.id.get(), &roles, m.user.bot).await
+    immune_by_id(app, m.guild_id, m.user.id.get(), m.user.bot).await
 }
 
-/// Owner, EO or TA, from roles an event gave: a DB read, no member fetch.
-async fn immune_by_roles(
-    app: &App,
-    gid: Id<GuildMarker>,
-    user: u64,
-    _roles: &[u64],
-    bot: bool,
-) -> Result<bool> {
+/// Owner, EO or TA, from what an event gave: a DB read, no member fetch.
+async fn immune_by_id(app: &App, gid: Id<GuildMarker>, user: u64, bot: bool) -> Result<bool> {
     let owner = app.guild_info(gid).await?.owner;
     let (g, o, u) = (gid.get() as i64, owner.get() as i64, user as i64);
     let level = brim_core::permits::resolve(&app.pool, g, o, u, bot).await?;
