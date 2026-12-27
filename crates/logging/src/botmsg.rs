@@ -8102,25 +8102,15 @@ pub fn render(key: &str, stored: Option<&Value>, vars: &[(&str, &str)]) -> Value
     let vars = vars.as_slice();
     // A copy made before the facts had placeholders: `{text}` holds them all.
     let framed = used.is_some_and(|u| is_frame(d, u));
-    fill_value(&mut m, vars);
-    if key.starts_with("feed.") || key.starts_with("giveaway.") {
-        fill_links(&mut m, vars);
-    }
-    let whole = m.clone();
-    limit(&mut m);
+    let too_long = fill_message(key, &mut m, vars);
     // A security text's facts must arrive whole: an edited version whose own words pushed one past
     // Discord's limits sends the default. A log or answer of facts also sends it when anything was
     // cut, so its own words never push out a value (a short fact like a case number is found
     // elsewhere by `keeps_facts`).
-    let cut = d.details() && !framed && m != whole;
-    drop_blank_fields(&mut m);
+    let cut = d.details() && !framed && too_long;
     if cut || (d.strict() && !keeps_facts(d, &m, vars, framed)) {
         let mut def = d.template.clone();
-        fill_value(&mut def, vars);
-        let whole = def.clone();
-        limit(&mut def);
-        let cut = def != whole;
-        drop_blank_fields(&mut def);
+        let cut = fill_message(key, &mut def, vars);
         // A value too long for Discord is cut in the default too: then the edit stays.
         let whole = match d.strict() {
             true => keeps_facts(d, &def, vars, false),
@@ -8130,6 +8120,33 @@ pub fn render(key: &str, stored: Option<&Value>, vars: &[(&str, &str)]) -> Value
             m = def;
         }
     }
+    tidy_embeds(&mut m);
+    // A saved copy that sends nothing falls back to the default.
+    if m["embeds"].as_array().is_none_or(Vec::is_empty)
+        && m["content"].as_str().is_none_or(|c| c.trim().is_empty())
+    {
+        m = d.template.clone();
+        fill_message(key, &mut m, vars);
+        tidy_embeds(&mut m);
+    }
+    m
+}
+
+/// Fills `m` and makes it fit Discord. True when a text was past a limit and was cut.
+fn fill_message(key: &str, m: &mut Value, vars: &[(&str, &str)]) -> bool {
+    fill_value(m, vars);
+    if key.starts_with("feed.") || key.starts_with("giveaway.") {
+        fill_links(m, vars);
+    }
+    let whole = m.clone();
+    limit(m);
+    let cut = *m != whole;
+    drop_blank_fields(m);
+    cut
+}
+
+/// Takes out the empty embeds and empty parts, which Discord refuses.
+fn tidy_embeds(m: &mut Value) {
     // An embed whose lines were all empty variables has only a colour: Discord refuses it.
     if let Some(e) = m["embeds"].as_array_mut() {
         e.retain(has_text);
@@ -8181,15 +8198,6 @@ pub fn render(key: &str, stored: Option<&Value>, vars: &[(&str, &str)]) -> Value
             }
         }
     }
-    // A saved copy that sends nothing falls back to the default.
-    if m["embeds"].as_array().is_none_or(Vec::is_empty)
-        && m["content"].as_str().is_none_or(|c| c.trim().is_empty())
-    {
-        m = d.template.clone();
-        fill_value(&mut m, vars);
-        limit(&mut m);
-    }
-    m
 }
 
 /// A field whose name or value is empty (a case without a duration): Discord refuses the whole
@@ -9830,6 +9838,19 @@ mod tests {
             &[("guild.name", "S"), ("moderator_code", "")],
         );
         assert_eq!(m["embeds"][0]["title"], "You have been banned in S!");
+    }
+
+    /// The fallback is cleaned as any message: Discord refuses an empty field.
+    #[test]
+    fn the_fallback_for_an_empty_copy_has_no_blank_field() {
+        let stored = json!({"content": "", "embeds": [{"description": "{duration}"}]});
+        let m = render(
+            "log.mod_command.case",
+            Some(&stored),
+            &[("case", "1"), ("kind", "kick"), ("duration", "")],
+        );
+        let fields = m["embeds"][0]["fields"].as_array().unwrap();
+        assert!(fields.iter().all(|f| f["value"] != ""), "{m}");
     }
 
     /// Every log type has its own entry, and each title is one the code really sends: an audit
