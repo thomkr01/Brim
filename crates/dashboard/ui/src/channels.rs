@@ -1312,12 +1312,16 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     });
     // Back to the page after some time away: it may have missed a push.
     // replay: Channel Setup when the window comes back
-    window_event_listener(leptos::ev::focus, move |_| refresh());
+    let on_focus = window_event_listener(leptos::ev::focus, move |_| refresh());
     // replay: Channel Setup when the window comes back
-    window_event_listener(leptos::ev::visibilitychange, move |_| {
+    let on_shown = window_event_listener(leptos::ev::visibilitychange, move |_| {
         if !document().hidden() {
             refresh()
         }
+    });
+    on_cleanup(move || {
+        on_focus.remove();
+        on_shown.remove();
     });
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let me = expect_context::<ReadSignal<Option<Value>>>();

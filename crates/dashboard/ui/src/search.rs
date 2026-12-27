@@ -107,7 +107,8 @@ pub fn SearchBox(
     let s = expect_context::<Search>();
     let open = RwSignal::new(false);
     let input = NodeRef::<html::Input>::new();
-    window_event_listener(leptos::ev::keydown, move |e| {
+    // The box leaves the header on some pages: its key listener goes with it.
+    let keys = window_event_listener(leptos::ev::keydown, move |e| {
         let typing = e
             .target()
             .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(t).ok())
@@ -119,6 +120,7 @@ pub fn SearchBox(
             }
         }
     });
+    on_cleanup(move || keys.remove());
     // Why the settings are missing from the index; the next focus asks again.
     let failed = RwSignal::new(None::<String>);
     let load = move || {
