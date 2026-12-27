@@ -109,10 +109,7 @@ pub async fn on_message(app: &App, m: &MessageCreate) -> Result<bool> {
         Err(_) if c.action == CatchAction::Log => return Ok(false),
         // Unread (for example Discord busy in a raid): the message goes, nobody is punished.
         Err(e) => {
-            crate::http_err::best_effort(
-                app.http.delete_message(m.channel_id, m.id).await,
-                "delete caught message",
-            );
+            crate::deletes::delete(app, gid, m.channel_id, m.id).await;
             let why = format!("Deleted only: the member's level could not be read ({e})");
             if let Err(e) = send_log(
                 app,
@@ -141,10 +138,7 @@ pub async fn on_message(app: &App, m: &MessageCreate) -> Result<bool> {
             return Ok(false);
         }
     };
-    crate::http_err::best_effort(
-        app.http.delete_message(m.channel_id, m.id).await,
-        "delete caught message",
-    );
+    crate::deletes::delete(app, gid, m.channel_id, m.id).await;
     if !first_catch((gid.get(), uid.get()), Instant::now()) {
         return Ok(true);
     }

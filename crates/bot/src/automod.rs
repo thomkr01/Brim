@@ -320,10 +320,7 @@ async fn check_message(
         .filter(|_| !clicked(m))
         .map_or(m.author.id, |i| i.user.id);
     if !other_bot && crate::panic::is_raider(app, gid, poster) {
-        crate::http_err::best_effort(
-            app.http.delete_message(m.channel_id, m.id).await,
-            "automod delete",
-        );
+        crate::deletes::delete(app, gid, m.channel_id, m.id).await;
         return timeout(
             app,
             gid,
@@ -873,11 +870,8 @@ fn would_once(key: (u64, u64)) -> bool {
 
 /// Deletes the message; test mode leaves it.
 async fn remove(app: &App, am: &AutomodCfg, m: &Message) {
-    if !am.test_mode {
-        crate::http_err::best_effort(
-            app.http.delete_message(m.channel_id, m.id).await,
-            "automod delete",
-        );
+    if let Some(gid) = m.guild_id.filter(|_| !am.test_mode) {
+        crate::deletes::delete(app, gid, m.channel_id, m.id).await;
     }
 }
 

@@ -109,7 +109,7 @@ pub const WORDS: &[Words] = &[
     ),
     one(
         "delete_message",
-        "deleting a message of Brim",
+        "deleting a message",
         Do("Delete the message in Discord."),
     ),
     one(

@@ -298,6 +298,8 @@ pub struct App {
     pub log_posts: crate::events::LogPosts,
     /// Logs that wait until Discord answers again (`late_logs.rs`).
     pub(crate) late_logs: crate::late_logs::LateLogs,
+    /// Messages that Brim deletes now (`deletes.rs`).
+    pub(crate) deletes: crate::deletes::Deletes,
     /// Brim's own bans on their way (`bans.rs`).
     pub(crate) bans: crate::bans::Bans,
     /// Whether @everyone can read a log channel of a server, and when that was checked.
@@ -468,6 +470,7 @@ impl App {
             logger: Mutex::new(Logger::new(me)),
             log_posts: Default::default(),
             late_logs: Default::default(),
+            deletes: Default::default(),
             bans: Default::default(),
             log_public: Default::default(),
             log_roles: Default::default(),

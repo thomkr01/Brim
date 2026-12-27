@@ -1133,9 +1133,19 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                     }
                     None => Cow::Borrowed(&cfg.logging),
                 };
+                // Messages that Brim deleted together show as deletes, not as a purge.
+                let own = match ev {
+                    Event::MessageDeleteBulk(m) if app.deletes.ours(&m.ids) => Some(m),
+                    _ => None,
+                };
                 let mut msgs = {
                     let mut logger = app.logger.lock().unwrap();
                     match voice {
+                        _ if own.is_some() => own.map_or(vec![], |m| {
+                            let now = Instant::now();
+                            let (guild, ids) = (Id::new(guild), &m.ids);
+                            logger.own_deletes(guild, &log_cfg, m.channel_id, ids, now)
+                        }),
                         Some((user, moved)) => logger.handle_voice(
                             Id::new(guild),
                             &cfg.logging,
@@ -1155,7 +1165,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 if own_channel.is_some_and(|c| crate::temp_voice::is_own(c.get())) {
                     msgs.clear();
                 }
-                if let Event::MessageDeleteBulk(m) = ev {
+                if let (Event::MessageDeleteBulk(m), None) = (ev, own) {
                     let mod_log = cfg.logging.target(LogKind::ModCommand, None);
                     let ids: Vec<u64> = m.ids.iter().map(|i| i.get()).collect();
                     crate::purge::on_bulk(&ids, &mut msgs, mod_log);

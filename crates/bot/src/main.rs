@@ -27,6 +27,7 @@ mod data_purge;
 mod datareq;
 mod deadroles;
 mod dehoist;
+mod deletes;
 mod discord_edit;
 mod discord_health;
 mod events;

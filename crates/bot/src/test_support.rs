@@ -90,6 +90,8 @@ pub(crate) struct Mock {
     pub(crate) dms_closed: bool,
     /// Log and DM messages fail with 502.
     pub(crate) fail_message_5xx: bool,
+    /// Messages are not deleted together (400).
+    pub(crate) no_bulk: bool,
     /// Channel deletes fail with 500.
     pub(crate) fail_delete_channel: bool,
     /// Audit log entries any audit log lookup returns.
@@ -1083,7 +1085,12 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
         ("PATCH", ["channels", c, "messages", id]) => {
             (200, json!({"id": id, "channel_id": c}).to_string())
         }
+        ("DELETE", ["channels", _, "messages", id]) if m.gone_messages.contains(&n(id)) => {
+            err(404, 10008)
+        }
         ("DELETE", ["channels", _, "messages", _]) => (204, String::new()),
+        ("POST", ["channels", _, "messages", "bulk-delete"]) if m.no_bulk => err(400, 50034),
+        ("POST", ["channels", _, "messages", "bulk-delete"]) => (204, String::new()),
         _ => err(404, 10004),
     }
 }

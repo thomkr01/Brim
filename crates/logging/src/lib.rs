@@ -100,6 +100,8 @@ struct HeldDelete {
     cached: Option<CachedMessage>,
     /// Set when the message was a poll the logger saw.
     poll: Option<render::PollInfo>,
+    /// Who deleted it, when that is known without an audit entry.
+    by: Option<Id<UserMarker>>,
 }
 
 /// A member leave waiting to see whether a staff kick or ban audit entry explains it.
@@ -317,6 +319,70 @@ impl Logger {
         out
     }
 
+    /// The logs for messages that Brim deleted in one call: the same as when it deletes them one by
+    /// one.
+    pub fn own_deletes(
+        &mut self,
+        guild: Id<GuildMarker>,
+        cfg: &LogConfig,
+        channel: Id<ChannelMarker>,
+        ids: &[Id<MessageMarker>],
+        now: Instant,
+    ) -> Vec<LogMessage> {
+        let mut out = self.flush(now);
+        let mut ids = ids.to_vec();
+        ids.sort();
+        let by = Some(self.me);
+        for id in ids {
+            out.extend(self.deleted(cfg, (guild, channel, id), by, now));
+        }
+        #[cfg(test)]
+        reads_as_default(&out);
+        out
+    }
+
+    /// One deleted message: holds its log for the audit entry that names who did it. Returns the log
+    /// that is due now, if there is one.
+    fn deleted(
+        &mut self,
+        cfg: &LogConfig,
+        (guild, channel, id): (Id<GuildMarker>, Id<ChannelMarker>, Id<MessageMarker>),
+        by: Option<Id<UserMarker>>,
+        now: Instant,
+    ) -> Option<LogMessage> {
+        let cached = self.cache.remove(guild, id, now);
+        let poll = self.polls.remove(&(guild, id));
+        let log = cfg.target(LogKind::Message, Some(LogEvent::MessageDelete))?;
+        let skip = cached.as_ref().is_some_and(|c| {
+            cfg.ignores_user(LogKind::Message, Some(c.author))
+                || (cfg.ignore_embeds && c.embeds > 0)
+        }) || poll
+            .as_ref()
+            .is_some_and(|p| cfg.ignores_user(LogKind::Message, Some(p.author)));
+        if skip || ignored(cfg, Some(channel)) {
+            return None;
+        }
+        let held = HeldDelete {
+            at: now,
+            guild,
+            log,
+            id,
+            channel,
+            cached,
+            poll,
+            by,
+        };
+        // Without the cached author no audit entry can name a deleter, so waiting is pointless.
+        if held.cached.is_none() && held.poll.is_none() {
+            return Some(self.release(held, now));
+        }
+        // A delete flood sends the oldest early instead of growing the queue.
+        let full = self.held.len() >= MAX_RECENT;
+        let oldest = full.then(|| self.held.pop_front()).flatten();
+        self.held.push_back(held);
+        oldest.map(|o| self.release(o, now))
+    }
+
     fn handle_event(
         &mut self,
         guild: Id<GuildMarker>,
@@ -329,38 +395,7 @@ impl Logger {
             let Some(guild) = m.guild_id else {
                 return out;
             };
-            let cached = self.cache.remove(guild, m.id, now);
-            let poll = self.polls.remove(&(guild, m.id));
-            if let Some(log) = cfg.target(LogKind::Message, Some(LogEvent::MessageDelete)) {
-                let skip = cached.as_ref().is_some_and(|c| {
-                    cfg.ignores_user(LogKind::Message, Some(c.author))
-                        || (cfg.ignore_embeds && c.embeds > 0)
-                }) || poll
-                    .as_ref()
-                    .is_some_and(|p| cfg.ignores_user(LogKind::Message, Some(p.author)));
-                if !skip && !ignored(cfg, Some(m.channel_id)) {
-                    let held = HeldDelete {
-                        at: now,
-                        guild,
-                        log,
-                        id: m.id,
-                        channel: m.channel_id,
-                        cached,
-                        poll,
-                    };
-                    // Without the cached author no audit entry can name a deleter, so waiting is pointless.
-                    // A delete flood sends the oldest early instead of growing the queue.
-                    if held.cached.is_none() && held.poll.is_none() {
-                        out.push(self.release(held, now));
-                    } else {
-                        if self.held.len() >= MAX_RECENT {
-                            let oldest = self.held.pop_front().expect("queue is full");
-                            out.push(self.release(oldest, now));
-                        }
-                        self.held.push_back(held);
-                    }
-                }
-            }
+            out.extend(self.deleted(cfg, (guild, m.channel_id, m.id), None, now));
             return out;
         }
         if let Event::MessageDeleteBulk(m) = event {
@@ -520,7 +555,7 @@ impl Logger {
             .as_ref()
             .map(|c| c.author)
             .or(h.poll.as_ref().map(|p| p.author));
-        let deleter = author.and_then(|a| self.deleter(a, h.channel, h.at, now));
+        let deleter = author.and_then(|a| h.by.or_else(|| self.deleter(a, h.channel, h.at, now)));
         let poll = h.poll.as_ref().map(|p| (p.question.as_str(), p.author));
         let (embed, vars) =
             render::message_delete(h.id, h.channel, h.cached.as_ref(), deleter, poll).parts();
@@ -1522,6 +1557,31 @@ mod tests {
             "{d}"
         );
         assert!(logger.flush(t0 + HOLD).is_empty());
+    }
+
+    #[test]
+    fn messages_deleted_in_one_call_are_logged_one_by_one() {
+        let cfg = LogConfig {
+            fallback: Some(Id::new(5)),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        let mut logger = Logger::new(Id::new(1));
+        for id in ["5", "6"] {
+            let m = message(serde_json::json!({"id": id, "content": "spam"}));
+            logger.handle(G, &cfg, &created(m), now);
+        }
+        // `message` says server 9.
+        let ids = [Id::new(6), Id::new(5), Id::new(7)];
+        let out = logger.own_deletes(Id::new(9), &cfg, Id::new(3), &ids, now);
+        assert_eq!(out.len(), 1, "the one that was never seen");
+        let out = logger.flush(now + HOLD);
+        assert_eq!(out.len(), 2);
+        for m in &out {
+            assert_eq!(m.embed.title.as_deref(), Some("Message Deleted"));
+            // The author, and Brim as the one who deleted it.
+            assert_eq!(m.actors, [Id::new(7), Id::new(1)]);
+        }
     }
 
     #[test]

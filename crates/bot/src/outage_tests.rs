@@ -8,7 +8,7 @@ use crate::{
 use brim_core::jobs::{self, Job};
 use brim_logging::{Log, LogKind};
 use serde_json::{json, Value};
-use twilight_model::id::Id;
+use twilight_model::{gateway::event::Event, id::Id};
 
 const Q: u64 = 500;
 const ROLE: u64 = 501;
@@ -248,6 +248,112 @@ async fn a_member_with_a_part_of_the_verified_roles_gets_the_rest() {
         .unwrap();
     for u in users {
         assert_eq!(roles(&t, 0, u), Some(vec![VERIFIED, OTHER]));
+    }
+    t.cleanup().await;
+}
+
+/// Messages sent now, as Discord deletes only those together.
+fn sent_now(n: u64) -> Vec<Id<twilight_model::id::marker::MessageMarker>> {
+    let ms = now_secs() as u64 * 1000 - 1_420_070_400_000;
+    (0..n).map(|i| Id::new((ms << 22) + i)).collect()
+}
+
+#[tokio::test]
+async fn a_spam_wave_is_deleted_in_few_calls_with_the_same_logs() {
+    let Some(t) = T::new(25).await else { return };
+    server(&t, 0, json!({})).await;
+    crate::invites::set_app(&t.app);
+    let (g, channel) = (t.g(0), Id::new(t.base + 70));
+    let wave = |ids: &[Id<_>]| {
+        let all = ids
+            .iter()
+            .map(|&m| crate::deletes::delete(&t.app, g, channel, m));
+        futures_util::future::join_all(all)
+    };
+    let ids = sent_now(50);
+    // One of them twice: two rules can hit the same message.
+    wave(&[&ids[..], &ids[49..]].concat()).await;
+    let bulk = format!("POST /channels/{channel}/messages/bulk-delete");
+    assert_eq!((t.calls("DELETE /channels/"), t.calls(&bulk)), (1, 1));
+    assert!(t.app.deletes.ours(&ids[1..]));
+    assert!(!t.app.deletes.ours(&ids), "the first one went alone");
+    // One that is gone already and one that is too old for the call for several do not stop the rest.
+    t.set(|m| m.log.clear());
+    let mut mixed = sent_now(400)[300..305].to_vec();
+    mixed.insert(2, Id::new(5));
+    wave(&mixed).await;
+    assert_eq!((t.calls("DELETE /channels/"), t.calls(&bulk)), (2, 1));
+    // Discord does not take them together: one by one, and one of them is gone.
+    t.set(|m| {
+        m.log.clear();
+        m.no_bulk = true;
+        m.gone_messages = vec![mixed[4].get()];
+    });
+    wave(&mixed).await;
+    assert_eq!((t.calls("DELETE /channels/"), t.calls(&bulk)), (6, 1));
+    assert!(t.take("delete_message").await.is_empty());
+    t.set(|m| m.no_bulk = false);
+    // An outage: each one becomes a job.
+    let ids = &sent_now(200)[100..];
+    t.set(|m| m.fail_at = Some(bulk.clone()));
+    wave(ids).await;
+    assert_eq!(t.take("delete_message").await.len(), 99);
+    // Only old ones: no call for several.
+    t.set(|m| {
+        m.fail_at = None;
+        m.log.clear();
+    });
+    let old: Vec<_> = (1..4).map(Id::new).collect();
+    wave(&old).await;
+    assert_eq!((t.calls("DELETE /channels/"), t.calls(&bulk)), (3, 0));
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_bulk_delete_of_brim_is_logged_as_single_deletes() {
+    let Some(t) = T::new(26).await else { return };
+    let logging = json!({"logging": {"routes": {"message": "88"}}});
+    t.server_config(0, t.owner(), logging).await;
+    let private = (false, std::time::Instant::now());
+    let place = (t.g(0), Id::new(88));
+    t.app.log_public.lock().unwrap().insert(place, private);
+    crate::invites::set_app(&t.app);
+    let (g, channel) = (t.g(0), Id::new(t.base + 70));
+    let ids = sent_now(4);
+    let all = ids
+        .iter()
+        .map(|&m| crate::deletes::delete(&t.app, g, channel, m));
+    futures_util::future::join_all(all).await;
+    let shown = || {
+        let m = t.mock.lock().unwrap();
+        let posts = m.log.iter().filter(|l| l.starts_with(LOGS));
+        let text = posts.cloned().collect::<String>();
+        // Each delete says when its message was sent, a bulk delete how many there were.
+        (
+            text.matches("**Sent:**").count(),
+            text.matches("**Count:**").count(),
+        )
+    };
+    let event = |ids: &[Id<_>]| {
+        Event::MessageDeleteBulk(
+            twilight_model::gateway::payload::incoming::MessageDeleteBulk {
+                channel_id: channel,
+                guild_id: Some(g),
+                ids: ids.to_vec(),
+            },
+        )
+    };
+    for (deleted, want) in [(&ids[1..], (3, 0)), (&ids[..], (3, 1))] {
+        // In a task of its own, as in the bot: its frames are large.
+        let handle = crate::events::handle(t.app.clone(), event(deleted), Default::default());
+        tokio::spawn(handle).await.unwrap();
+        for _ in 0..100 {
+            if shown() == want {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(shown(), want);
     }
     t.cleanup().await;
 }

@@ -17,6 +17,12 @@ Seen: Discord calls.
 More than 100 gave a 400, nothing was deleted, and the error was swallowed.
 *Avoid:* split with `reply::batches` (100 per call, 14-day cutoff, plain delete for one message).
 
+### Each spam message was deleted in a call of its own
+
+A wave of 50 messages in one channel took 50 calls of the limit for single deletes, and the last ones stayed for many seconds.
+*Avoid:* a rule that deletes a message calls `deletes::delete`. The first one goes at once, and the ones that come meanwhile go together. Discord sends another event for messages deleted together (`MessageDeleteBulk`), so `Deletes::ours` tells the log that it must look like single deletes.
+*Check:* `a_spam_wave_is_deleted_in_few_calls_with_the_same_logs`, `a_bulk_delete_of_brim_is_logged_as_single_deletes`.
+
 ### Member edits share one rate-limit bucket.
 
 Nick changes, role adds, timeouts and kicks all use Discord's member bucket, so a burst of automatic renames or role restores slows the punishments of a raid.
