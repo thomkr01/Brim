@@ -1275,18 +1275,22 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     };
     // A page turn shows what the command shows: the permit is read again at the press, and an old
     // panel stops working (closing it always works).
+    let mut level = None;
     if kind != "x" {
         let no = if button_expired(i) {
             Some("reply.settings.panel_expired")
         } else {
             let owner = app.guild_info(gid).await?.owner;
-            let level = app.level(gid, owner, Id::new(invoker.unwrap_or(1))).await?;
+            let read = app.level(gid, owner, Id::new(invoker.unwrap_or(1))).await?;
             let need = match module(kind) {
                 Some(_) => Some("dashboard_view"),
                 None => crate::general::lookup(page_word(kind)).map(|c| c.2),
             };
-            need.filter(|p| !crate::general::may_use(&level, p))
-                .map(|_| "reply.error.no_permit_command")
+            let refused = need
+                .filter(|p| !crate::general::may_use(&read, p))
+                .map(|_| "reply.error.no_permit_command");
+            level = Some(read);
+            refused
         };
         if let Some(key) = no {
             let said = crate::reply::say(app, gid, key, &[]).await;
@@ -1325,9 +1329,9 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     let (embed, pages) = match module(kind) {
         Some(m) => shown_panel(app, m, &cfg, gid, page).await,
         None if kind == "cmds" => {
-            let owner = app.guild_info(gid).await?.owner;
-            let level = app.level(gid, owner, Id::new(invoker.unwrap_or(1))).await?;
-            crate::general::commands_page(&level, &cfg.misc.prefix, page)
+            // Read by the permit check above: every kind but "x" passes it.
+            let Some(level) = &level else { return Ok(true) };
+            crate::general::commands_page(level, &cfg.misc.prefix, page)
         }
         None if kind == "about" => crate::general::about_page(app, gid, page).await,
         None if kind.starts_with("cases.") => {

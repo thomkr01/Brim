@@ -10,6 +10,7 @@ use brim_logging::{
     Log, LogKind,
 };
 use serde_json::Value;
+use std::collections::HashMap;
 use twilight_model::id::{
     marker::{GuildMarker, UserMarker},
     Id,
@@ -85,20 +86,27 @@ async fn undo(
     .fetch_all(&app.pool)
     .await?;
     let mut r = Report::default();
+    // Read once per actor: each read asks Discord, and a nuker has hundreds of rows.
+    let mut immune_of = HashMap::new();
     for (id, actor_id, raw, case_no) in rows {
         if protecting::now(app, gid).await?.is_some() {
             r.paused = true;
             return Ok(r);
         }
         // An owner's, TA's or Brim's own row is undone only when an owner asked for it.
-        let actor = Id::<UserMarker>::new_checked(actor_id as u64);
-        let immune = match actor {
-            Some(a) => a == app.me || app.level(gid, owner, a).await?.immune(),
-            None => false,
-        };
-        if immune && !owners {
-            r.protected += 1;
-            continue;
+        if let Some(a) = Id::<UserMarker>::new_checked(actor_id as u64).filter(|_| !owners) {
+            let immune = match immune_of.get(&a) {
+                Some(&known) => known,
+                None => {
+                    let read = a == app.me || app.level(gid, owner, a).await?.immune();
+                    immune_of.insert(a, read);
+                    read
+                }
+            };
+            if immune {
+                r.protected += 1;
+                continue;
+            }
         }
         let inv: Inverse = match serde_json::from_value(raw) {
             Ok(i) => i,
