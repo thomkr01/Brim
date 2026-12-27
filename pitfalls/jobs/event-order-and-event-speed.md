@@ -13,6 +13,10 @@ Seen: jobs.
 The ticket-category exemption read the category that the `ChannelCreate` task stores. When the audit task ran first, the lookup missed and a ticket bot's channels counted towards its limit.
 *Avoid:* do not rely on the order of two events. `note_parent` stores every channel (also "no category"), so a miss means "not seen yet", and `parent_of` waits up to 0.5 s for it.
 
+### A reaction was taken back before its role was given.
+
+The remove event looked for the pick that the queued add job had not written yet, and dropped the removal. The member kept the role with no reaction. *Avoid:* queue the removal and read the pick in the worker, which runs one server's jobs in order. *Check:* `a_reaction_taken_back_at_once_leaves_no_role`.
+
 ### Join-time steps race each other.
 
 A `MemberUpdate` (verification, another bot, the bot's own role adds) can run before or alongside the `MemberAdd` task, and a late update can come from the membership before. Saving roles "per user id" would let it overwrite the saved roles before the rejoin reads them.

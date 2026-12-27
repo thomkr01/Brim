@@ -345,6 +345,15 @@ async fn run(app: &Arc<App>, j: &Job) -> Result<Done> {
     let Some(menu) = post.menus.0.get(j.menu) else {
         return Ok(Done::Said("rr.out_of_date"));
     };
+    // Only a role Brim gave through a reaction goes with it: a refused reaction (taken back by Brim
+    // itself) never gave one, and a role from another source stays. Read here, not at the event: a
+    // pick still in the queue has given its role by now.
+    if let Want::Remove(r) = j.want {
+        let (u, r) = (j.user.get() as i64, r.get() as i64);
+        if !store::has_pick(&app.pool, j.post, u, r).await? {
+            return Ok(Done::Said("rr.nothing"));
+        }
+    }
     // The roles the press carried, or the member as Discord has them now. A reaction waits in the
     // queue (up to minutes in a flood): its member is read now, not as at the reaction.
     let (have, bot, joined, timeout): (
@@ -848,14 +857,6 @@ pub async fn on_reaction_remove(app: &Arc<App>, r: &ReactionRemove) -> Result<()
     // Paused during an attack: the catch-up takes the role when it is over.
     if crate::protecting::now(app, gid).await?.is_some() {
         queue_catchup(app, gid.get() as i64, now_secs() + 600).await?;
-        return Ok(());
-    }
-    // Only a role Brim gave through this reaction goes with it. A refused reaction (taken back by Brim
-    // itself) never gave one, and a role from another source stays.
-    if !store::picked(&app.pool, post.id, item.role.get() as i64)
-        .await?
-        .contains(&(r.user_id.get() as i64))
-    {
         return Ok(());
     }
     let at = post

@@ -367,6 +367,18 @@ pub async fn forget_picks(pool: &PgPool, post: i64, role: Option<i64>) -> Result
     Ok(())
 }
 
+/// Whether Brim gave `user` the role through a reaction on this post.
+pub async fn has_pick(pool: &PgPool, post: i64, user: i64, role: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM rr_picks WHERE post_id = $1 AND user_id = $2 AND role_id = $3)",
+    )
+    .bind(post)
+    .bind(user)
+    .bind(role)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// The members Brim gave `role` to through reactions on this post.
 pub async fn picked(pool: &PgPool, post: i64, role: i64) -> Result<HashSet<i64>> {
     Ok(

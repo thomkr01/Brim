@@ -575,3 +575,17 @@ async fn a_pick_goes_with_its_reaction() {
     assert!(kept().await.unwrap().is_empty());
     t.cleanup().await;
 }
+
+/// The removal of a reaction can come before the queue gave the role for it.
+#[tokio::test]
+async fn a_reaction_taken_back_at_once_leaves_no_role() {
+    let Some(t) = T::new(524).await else { return };
+    setup(&t, on(), Style::Reaction, &[11, 12], &[]).await;
+    let add: ReactionAdd = serde_json::from_value(reaction(&t, "🎫", &[])).unwrap();
+    let gone: ReactionRemove = serde_json::from_value(reaction(&t, "🎫", &[])).unwrap();
+    on_reaction_add(&t.app, &add).await.unwrap();
+    on_reaction_remove(&t.app, &gone).await.unwrap();
+    assert!(seen(&t, &put(&t, USER, 11)).await);
+    assert!(seen(&t, &del(&t, USER, 11)).await);
+    t.cleanup().await;
+}
