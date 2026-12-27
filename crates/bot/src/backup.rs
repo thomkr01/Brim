@@ -227,7 +227,11 @@ pub(crate) async fn save_with(
     if !cfg.enabled && !unset {
         anyhow::bail!("Backups are turned off for this server. Turn on Backups status on the dashboard first.");
     }
+    // Read before and after: one can start or go off during the snapshot.
+    let mut slowed = brim_core::push::live::slowed(&app.pool, gid.get() as i64).await?;
     let mut image = snapshot(&app.http, gid).await?;
+    slowed.extend(brim_core::push::live::slowed(&app.pool, gid.get() as i64).await?);
+    brim_core::push::live::own_slowmode(&mut image, &slowed);
     // An open temporary voice channel goes by itself; a restore must not bring it back.
     let temp: Vec<i64> = brim_core::temp_voice::of_guild(&app.pool, gid.get() as i64)
         .await?
@@ -1999,6 +2003,49 @@ mod tests {
         assert!(e.to_string().contains("panic"), "{e}");
         assert!(save(&t.app, t.g(0), None).await.is_err(), "automatic too");
         t.app.panic_runs.lock().unwrap().remove(&g);
+        t.cleanup().await;
+    }
+
+    /// A backup during an auto slowmode saves the channel's own slowmode: a load must not make the
+    /// one that Auto Mod set permanent. A value that staff set meanwhile is kept.
+    #[tokio::test]
+    async fn a_backup_saves_the_slowmode_from_before_the_flood() {
+        let Some(t) = crate::test_support::T::new(323).await else {
+            return;
+        };
+        let cfg = serde_json::json!({"backups": {"enabled": true}});
+        t.server_config(0, t.owner(), cfg).await;
+        let (gid, a, b) = (t.g(0), t.base + 21, t.base + 22);
+        t.exec("DELETE FROM auto_slowmode WHERE guild_id = $1")
+            .await;
+        t.exec(
+            "INSERT INTO auto_slowmode (channel_id, guild_id, prior_secs, set_secs)
+             VALUES ($1 + 21, $1, 5, 30), ($1 + 22, $1, 5, 30)",
+        )
+        .await;
+        t.set(|m| {
+            let ch = |id: u64, secs: u64| {
+                serde_json::json!({"id": id.to_string(), "name": "c", "type": 0, "position": 0,
+                    "permission_overwrites": [], "rate_limit_per_user": secs})
+            };
+            m.channels
+                .insert(gid.get(), serde_json::json!([ch(a, 30), ch(b, 60)]));
+        });
+        save(&t.app, gid, Some(7)).await.unwrap();
+        let Json(image): Json<Image> =
+            sqlx::query_scalar("SELECT image FROM backups WHERE guild_id = $1")
+                .bind(gid.get() as i64)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        let slow = |id: u64| {
+            let c = image.channels.iter().find(|c| c.id == id).unwrap();
+            c.more["rate_limit_per_user"].as_i64()
+        };
+        assert_eq!((slow(a), slow(b)), (Some(5), Some(60)));
+        t.exec("DELETE FROM auto_slowmode WHERE guild_id = $1")
+            .await;
+        t.exec("DELETE FROM backups WHERE guild_id = $1").await;
         t.cleanup().await;
     }
 

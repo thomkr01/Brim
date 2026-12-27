@@ -12,6 +12,14 @@ Seen: Channel Setup and Auto Setup, dashboard server, joins and verification, pa
 
 `purge_guild` empties `lock_snapshots`, `quarantines.saved_roles`, the `panic_end` and revert jobs, and `guild_owners`, while the bot stays in the server. *Avoid:* `api::purge` refuses while any `lock_snapshots` row exists (also one that is unlocking), while `recovery::no_backup_now` is true, or while a staff or automatic quarantine (not `on_join`) exists. It writes the checked owner back into `guild_owners`, so the next transfer still runs the D47 reset.
 
+### A backup kept the slowmode of a flood
+
+A backup during an automatic slowmode saved that value. A restore set it with no job to end it.
+
+*Avoid:* every backup passes `push::live::own_slowmode`, which puts back the value from before the flood.
+
+*Check:* `a_backup_saves_the_slowmode_from_before_the_flood`.
+
 ### A channel locked during the setup was written over
 
 Setup looked for locked channels only before its first change. Its wait for the members can take hours. A channel that staff locked in that time was written over, and the unlock then put the old, open access back.

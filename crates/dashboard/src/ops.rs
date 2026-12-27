@@ -1754,14 +1754,13 @@ pub(crate) async fn backup(st: &AppState, guild: i64, l: &Live) -> Result<Option
             }
         }
     }
+    let mut image = crate::recovery::live_image(guild, &l.roles, &l.channels);
+    let slowed = brim_core::push::live::slowed(&st.db, guild).await?;
+    brim_core::push::live::own_slowmode(&mut image, &slowed);
     let id: i64 =
         sqlx::query_scalar("INSERT INTO backups (guild_id, image) VALUES ($1, $2) RETURNING id")
             .bind(guild)
-            .bind(sqlx::types::Json(crate::recovery::live_image(
-                guild,
-                &l.roles,
-                &l.channels,
-            )))
+            .bind(sqlx::types::Json(image))
             .fetch_one(&st.db)
             .await?;
     if let Some(key) = run {

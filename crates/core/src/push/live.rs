@@ -216,6 +216,33 @@ pub async fn no_backup_now(db: &PgPool, guild: i64) -> sqlx::Result<bool> {
     ))
 }
 
+/// The channels that Auto Mod slowed for a flood: (channel, the slowmode it goes back to, the one
+/// Auto Mod set).
+pub async fn slowed(db: &PgPool, guild: i64) -> sqlx::Result<Vec<(i64, i32, i32)>> {
+    sqlx::query_as(
+        "SELECT channel_id, coalesce(staff_secs, prior_secs), set_secs FROM auto_slowmode
+         WHERE guild_id = $1",
+    )
+    .bind(guild)
+    .fetch_all(db)
+    .await
+}
+
+/// Puts the channels' own slowmode into an image that is saved as a backup: Auto Mod's goes off by
+/// itself, and a load would make it permanent.
+pub fn own_slowmode(image: &mut Image, slowed: &[(i64, i32, i32)]) {
+    for c in &mut image.channels {
+        let Some((_, own, set)) = slowed.iter().find(|s| s.0 as u64 == c.id) else {
+            continue;
+        };
+        if let Some(v) = c.more.get_mut("rate_limit_per_user") {
+            if v.as_i64() == Some(i64::from(*set)) {
+                *v = json!(own);
+            }
+        }
+    }
+}
+
 /// A lock, panic mode, a nuke revert or another backup load is on: loading or deleting a backup
 /// waits until it ends. A raid or an open anti-nuke case does not stop the owner's repair.
 pub async fn busy(db: &PgPool, guild: i64) -> sqlx::Result<bool> {

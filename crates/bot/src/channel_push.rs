@@ -11,7 +11,7 @@ use brim_core::{
     push::{
         channels::{outline, what, world_of, Step},
         layout,
-        live::{live_from, live_image, no_backup_now, Reads},
+        live::{live_from, live_image, no_backup_now, own_slowmode, slowed, Reads},
         run,
     },
 };
@@ -501,6 +501,8 @@ async fn push(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
             // Not while locked or in panic mode: that state must not become the newest backup.
             // Taken once: a resume takes no second one.
             // The backup and "started" are one write, so a crash between them takes no second one.
+            let mut image = live_image(guild, &w.raw.0, &w.raw.1);
+            own_slowmode(&mut image, &slowed(&app.pool, guild).await?);
             let mut tx = app.pool.begin().await?;
             let backup: Option<i64> = match no_backup_now(&app.pool, guild).await? {
                 true => None,
@@ -509,7 +511,7 @@ async fn push(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
                         "INSERT INTO backups (guild_id, image) VALUES ($1, $2) RETURNING id",
                     )
                     .bind(guild)
-                    .bind(sqlx::types::Json(live_image(guild, &w.raw.0, &w.raw.1)))
+                    .bind(sqlx::types::Json(&image))
                     .fetch_one(&mut *tx)
                     .await?,
                 ),
