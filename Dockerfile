@@ -40,7 +40,7 @@ COPY crates/dashboard/ui ./
 RUN cargo fetch --locked \
  && trunk build --release
 
-FROM debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS base
+FROM debian:bookworm-20261218-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS base
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
@@ -82,7 +82,7 @@ EXPOSE 8090
 CMD ["brim-mcp"]
 
 # Its own stage so Dependabot (which reads FROM lines only) proposes new digests.
-FROM docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 AS dockercli
+FROM docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS dockercli
 
 # psql and the libraries it loads, copied out of the official Postgres image (the same pinned image the
 # updater used to be built on), so the updater is plain Alpine plus these files and no package is installed.
@@ -90,7 +90,7 @@ FROM postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac
 
 # The GitHub CLI, which checks the Sigstore signature of a build record (scripts/attest.sh). Pinned by
 # the checksum in scripts/verifier.pin: the download fails the build when it differs.
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS ghcli
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS ghcli
 COPY scripts/verifier.pin /verifier.pin
 RUN . /verifier.pin \
  && case "$(uname -m)" in aarch64) a=arm64; s=$GH_SHA256_ARM64 ;; x86_64) a=amd64; s=$GH_SHA256_AMD64 ;; *) exit 1 ;; esac \
@@ -101,7 +101,7 @@ RUN . /verifier.pin \
 
 # age, which encrypts the database dump the updater makes before an update. Built from its source: the Go
 # module checksum database pins exactly this version's code.
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS agebuild
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS agebuild
 RUN CGO_ENABLED=0 GOFLAGS=-trimpath GOBIN=/out go install filippo.io/age/cmd/age@v1.3.2
 
 # Carries out updates started from the dashboard; see scripts/updater.sh.
