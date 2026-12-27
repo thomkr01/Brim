@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::StreamExt;
 
 /// `t!word args` or `@bot word args` in a DM.
 fn dm_command(content: &str, me: Id<UserMarker>) -> Option<(String, &str)> {
@@ -136,9 +137,13 @@ async fn shared(app: &App, uid: Id<UserMarker>) -> Result<(Vec<Server>, bool)> {
     let guilds = ticket_guilds(&app.pool).await?;
     let mut out = vec![];
     let mut unsure = false;
-    for g in guilds.into_iter().filter_map(|g| Id::new_checked(g as u64)) {
+    // A few servers at a time, answered in order: each server has its own rate limit.
+    let lookups = guilds.into_iter().filter_map(|g| Id::new_checked(g as u64));
+    let lookups = lookups.map(|g| async move { (g, http_err::member(&app.http, g, uid).await) });
+    let mut lookups = futures_util::stream::iter(lookups).buffered(10);
+    while let Some((g, found)) = lookups.next().await {
         // A server the bot left answers with an error; it is simply not shared.
-        match http_err::member(&app.http, g, uid).await {
+        match found {
             Ok(Some(_)) => {}
             Ok(None) => continue,
             Err(_) => {
@@ -264,19 +269,23 @@ async fn send_mail(app: &App, m: &Message, gid: Id<GuildMarker>, kind: Option<&s
             return send(app, dm, &text, &embeds, true).await;
         }
     }
-    let category = match ensure_category(app, gid).await {
-        Ok(Some(c)) => c,
-        Ok(None) => {
+    let ch = match open {
+        Some(_) if !t.enabled => {
             return say_key(app, gid, dm, "reply.ticket.dm_not_taking", &[]).await;
         }
-        Err(e) => {
-            tracing::warn!(?e, %gid, "making the ticket category failed");
-            return say_key(app, gid, dm, "reply.ticket.dm_category_failed", &[]).await;
-        }
-    };
-    let ch = match open {
         Some(ch) => ch,
         None => {
+            // Only a new ticket needs the category: a relay to an open one takes no lock.
+            let category = match ensure_category(app, gid).await {
+                Ok(Some(c)) => c,
+                Ok(None) => {
+                    return say_key(app, gid, dm, "reply.ticket.dm_not_taking", &[]).await;
+                }
+                Err(e) => {
+                    tracing::warn!(?e, %gid, "making the ticket category failed");
+                    return say_key(app, gid, dm, "reply.ticket.dm_category_failed", &[]).await;
+                }
+            };
             if super::full(app, gid, category).await? {
                 super::categories_full(app, gid).await;
                 return say_key(app, gid, dm, "reply.ticket.categories_full", &[]).await;
@@ -856,6 +865,13 @@ mod tests {
             "ticket opened"
         );
         assert_eq!(said("Quarantined"), 1);
+        // An open ticket takes a message without its category: none is made for it.
+        t.set(|m| m.gone_channels = vec![CAT]);
+        let info = t.app.guilds.lock().unwrap().remove(&gid);
+        send_mail(&t.app, &dm("more"), gid, None).await.unwrap();
+        assert_eq!(said(&format!("POST /guilds/{gid}/channels")), 1);
+        t.set(|m| m.gone_channels = vec![]);
+        t.app.guilds.lock().unwrap().insert(gid, info.unwrap());
         // The staff buttons on the first message, and no type menu: the ticket has its type.
         assert_eq!(said("tk2:claim"), 1);
         assert_eq!(said("tk2:kindset"), 0);
