@@ -75,3 +75,7 @@ Heat panic's raider hold sat after "automod off", so with automod off raiders po
 ### The first-start rule approval ran at the first hit and stopped on a log failure.
 
 `first_start` ran from the first native hit, so a rule changed between deploy and that hit was approved in its changed state, and a failed approval log (`?`) skipped the guild's done marker, so the next fetch approved again. *Avoid:* `native::on_guild_create` runs the fetch and the one-time approval while the marker row is missing; a hit only fills the cache. Log failures are warnings, never `?` before a marker or a state write (as in `drop_bots`). A guild that adds the bot later, or returns after the purge deleted its marker, gets its rules approved once at that GuildCreate (test `a_guild_back_after_the_purge_gets_its_rules_approved_once`).
+
+### The voice raid's log and owner DM came before its disconnects.
+
+The join that started a voice raid waited for the log post and the owner DM before it disconnected anybody, and the members were then handled one at a time. *Avoid:* as for a join raid: the log and the alert run in their own task, and the punishments run at once (`join_all`). *Check:* `a_voice_raid_disconnects_before_its_log_is_posted` (lifecycle_tests.rs).

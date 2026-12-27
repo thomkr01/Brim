@@ -7,6 +7,7 @@ use brim_automod::join::RaidCfg;
 use brim_core::{jobs, permits};
 use brim_logging::{embed::duration, LogKind};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use twilight_http::request::AuditLogReason;
 use twilight_model::{
     id::{
@@ -27,7 +28,11 @@ const JOB: &str = "voice_raid_end";
 
 /// A voice update; `old` is the member's channel before it (from the logger). Only a join from no
 /// channel counts: moves and mute changes keep a channel.
-pub async fn on_voice(app: &App, v: &VoiceState, old: Option<Id<ChannelMarker>>) -> Result<()> {
+pub async fn on_voice(
+    app: &Arc<App>,
+    v: &VoiceState,
+    old: Option<Id<ChannelMarker>>,
+) -> Result<()> {
     let Some(gid) = v
         .guild_id
         .filter(|_| old.is_none() && v.channel_id.is_some())
@@ -97,8 +102,10 @@ pub async fn on_voice(app: &App, v: &VoiceState, old: Option<Id<ChannelMarker>>)
         Ok(r) => joingate::raid_count(app, gid, "raid_caught", "voice_raid", r.rows_affected()),
         Err(e) => tracing::warn!(?e, "saving the voice raid log failed"),
     }
-    // One member who already left or a refused step must not let the rest go.
-    for (id, _) in out.flagged {
+    // One member who already left or a refused step must not let the rest go. All at once: with
+    // "DM punished" on, each punishment first waits up to 3 s for its DM.
+    let cfg = &cfg;
+    let each = out.flagged.into_iter().map(|(id, _)| async move {
         let uid = Id::new(id);
         // An earlier flagged member may have been made staff since: the same staff rule as at
         // their join. A failed lookup still disconnects (harmless to staff); the punishment waits
@@ -106,10 +113,10 @@ pub async fn on_voice(app: &App, v: &VoiceState, old: Option<Id<ChannelMarker>>)
         let immune = match uid == v.user_id {
             true => Ok(false),
             // Bots were left out at their join already.
-            false => staff(app, &cfg, gid, uid, false).await,
+            false => staff(app, cfg, gid, uid, false).await,
         };
         if matches!(immune, Ok(true)) {
-            continue;
+            return;
         }
         let left = app
             .http
@@ -123,7 +130,7 @@ pub async fn on_voice(app: &App, v: &VoiceState, old: Option<Id<ChannelMarker>>)
         // Owner decision 2026-12-09 (Q7): an account older than the Join Gate's minimum age is
         // only disconnected. Checked before the retry, which does not look at the age.
         if now - brim_automod::join::account_created_ms(id) >= cfg.joingate.min_age_ms() {
-            continue;
+            return;
         }
         if let Err(e) = immune {
             tracing::warn!(
@@ -132,11 +139,12 @@ pub async fn on_voice(app: &App, v: &VoiceState, old: Option<Id<ChannelMarker>>)
                 "voice raid: immunity check failed, retrying later"
             );
             joingate::queue_retry(app, gid, id, raid.action(), "voice raid").await;
-            continue;
+            return;
         }
         let d = joingate::Detail::default();
-        joingate::punish_or_retry(app, &cfg, gid, id, raid.action(), "voice raid", d).await;
-    }
+        joingate::punish_or_retry(app, cfg, gid, id, raid.action(), "voice raid", d).await;
+    });
+    futures_util::future::join_all(each).await;
     Ok(())
 }
 
@@ -183,8 +191,9 @@ async fn who(
 }
 
 /// Report job first, then the log and the owner alert; a failure of one never stops the rest.
+/// The last two run in their own task: they must not hold back the disconnects and punishments.
 async fn triggered(
-    app: &App,
+    app: &Arc<App>,
     gid: Id<GuildMarker>,
     join: &RaidCfg,
     flagged: &[(u64, String)],
@@ -217,10 +226,13 @@ async fn triggered(
         url,
     );
     let warned = joingate::warned_roles(join);
-    if let Err(e) = send_log_pinging(app, gid.get(), LogKind::JoinRaid, log, &warned).await {
-        tracing::warn!(?e, "voice raid log failed");
-    }
-    crate::reply::alert_owner(app, gid, "A voice raid started", LogKind::JoinRaid).await;
+    let app = app.clone();
+    tokio::spawn(async move {
+        if let Err(e) = send_log_pinging(&app, gid.get(), LogKind::JoinRaid, log, &warned).await {
+            tracing::warn!(?e, "voice raid log failed");
+        }
+        crate::reply::alert_owner(&app, gid, "A voice raid started", LogKind::JoinRaid).await;
+    });
 }
 
 /// Writes an extended raid's end into its report job, so `restore` after a restart keeps it.

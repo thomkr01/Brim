@@ -3276,3 +3276,45 @@ async fn a_failed_log_does_not_load_a_backup_again() {
     }
     t.cleanup().await;
 }
+
+/// The disconnects of a voice raid do not wait for its log post.
+#[tokio::test]
+async fn a_voice_raid_disconnects_before_its_log_is_posted() {
+    let Some(t) = T::new(526).await else { return };
+    let log = t.g(0).get() + 4;
+    let cfg = json!({
+        "joinraid": {"voice": {
+            "enabled": true, "count": 2, "span_ms": 60_000, "active_ms": 60_000, "action": "Ban"}},
+        "logging": {"routes": {"join_raid": log.to_string()}},
+    });
+    t.server_config(0, t.owner(), cfg).await;
+    t.set(|m| {
+        m.text_channels.insert(log, (t.g(0).get(), false));
+        m.slow = vec![(format!("/channels/{log}/messages"), 30_000)];
+        for u in [491, 492] {
+            m.members.insert((t.g(0).get(), u), vec![]);
+        }
+    });
+    let voice = |u: u64| -> twilight_model::voice::VoiceState {
+        serde_json::from_value(json!({"guild_id": t.g(0).to_string(), "channel_id": "620",
+            "user_id": u.to_string(), "session_id": "s", "deaf": false, "mute": false,
+            "self_deaf": false, "self_mute": false, "self_stream": false, "self_video": false,
+            "suppress": false, "request_to_speak_timestamp": null, "member": null}))
+        .unwrap()
+    };
+    for u in [491, 492] {
+        let join = async { Box::pin(crate::voice_raid::on_voice(&t.app, &voice(u), None)).await };
+        tokio::time::timeout(std::time::Duration::from_secs(8), join)
+            .await
+            .expect("the join waited for the log post")
+            .unwrap();
+    }
+    assert_eq!(
+        t.calls(&format!(
+            "PATCH /guilds/{}/members/491 {{\"channel_id\":null}}",
+            t.g(0)
+        )),
+        1
+    );
+    t.cleanup().await;
+}
