@@ -58,11 +58,11 @@ pub(super) async fn tick(app: &App) -> Result<bool, Fail> {
     };
     let parsed = msgsched::parse(&spec, now);
     // A clock run is due at `at`; it counts only when on time (or a "once" run waiting out a pause)
-    // and at least 15 minutes after the last clock run.
+    // and at least 15 minutes after the last clock run. A waiting run was counted by its first claim.
     let clock_late = at.map_or(0, |a| (now - a).num_seconds());
     let clock_due = at.is_some_and(|a| a <= now);
-    let too_soon =
-        last_clock.is_some_and(|l| (now - l).num_seconds() < msgsched::MIN_MINUTES * 60 - 30);
+    let too_soon = !waiting
+        && last_clock.is_some_and(|l| (now - l).num_seconds() < msgsched::MIN_MINUTES * 60 - 30);
     let mut late = clock_late;
     let (next, line) = match &parsed {
         Ok(p) => {
@@ -417,6 +417,36 @@ mod tests {
         assert!(super::super::saver_may_run(&t.app, g, rid, "trigger")
             .await
             .unwrap());
+        t.cleanup().await;
+    }
+
+    /// A "once" run that waited out a pause goes out, though the claim that made it wait was less
+    /// than 15 minutes ago.
+    #[tokio::test]
+    async fn a_waiting_once_run_is_sent_after_a_short_pause() {
+        let _one = TICKING.lock().await;
+        let Some(t) = T::new(521).await else { return };
+        let at = Utc::now() - chrono::Duration::minutes(2);
+        let (date, time) = (
+            at.format("%Y-%m-%d").to_string(),
+            at.format("%H:%M").to_string(),
+        );
+        let line = json!({"kind": "once", "date": date, "time": time});
+        let spec = json!({"tz": "UTC", "start": 0, "lines": [line]});
+        let (_, _, rid) = rule(&t, spec, "now()", t.owner() as i64).await;
+        sqlx::query(
+            "update message_rules set waiting_once = true, last_clock = now() - interval '1 minute' where id = $1",
+        )
+        .bind(rid)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        for _ in 0..50 {
+            if !tick(&t.app).await.unwrap() {
+                break;
+            }
+        }
+        assert_eq!(sends(&t, rid).await, 1);
         t.cleanup().await;
     }
 }

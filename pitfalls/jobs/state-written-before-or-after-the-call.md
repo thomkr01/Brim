@@ -22,6 +22,10 @@ The NSFW scan row was saved as a hit before automod acted. A failed action left 
 The verification deadline counted a time out before the kick or ban ran. When the removal failed, the job ran again and counted again, so one real time out could reach the 3 that bans, and each failed ban left an unban job behind. A wave of joiners that never verify could also fill the invite cap with retry invites.
 *Avoid:* count an attempt only after the action it counts has worked; remove a job queued for an action that then fails; cap anything a joiner can make the bot create (retry invites: 20 per server per hour, none during a raid or lock, none with verification off). Keep such counts in the database (`verify_timeouts`), not in memory: the bot restarts several times a day. A delayed job about a member must check the member is still in the same stay: the verification deadline skips a member who joined less than the time limit ago (a quick rejoin). A timed unban must lift only its own ban: the verification time-out unban checks the ban reason first, so a ban staff put on top stays.
 
+### A retry of a claimed run was refused by its own claim.
+
+A "once" schedule that waited out a pause was claimed with `last_clock = now()`. The retry a minute later read that as "less than 15 minutes after the last run" and dropped the run. *Avoid:* a limit between two runs does not apply to the retry of one run (`waiting_once`). *Check:* `a_waiting_once_run_is_sent_after_a_short_pause`.
+
 ### A saved draw was never announced after a crash.
 
 The end job saved the winners, then posted them and queued the DMs. A restart between the two left winners nobody was told about, and the retry saw the draw as done. *Avoid:* the save of a result queues its follow-up jobs (announcement, one DM per winner) in the same transaction (`giveaways::save_draw`). A DM job checks that the member is still a winner, and DM jobs run spawned (`scheduler::SPAWNED`), so 100 DMs do not hold back unbans. A cancel drops the end job only when it changed the row, so it never takes the retry from a running draw.
