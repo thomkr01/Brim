@@ -33,9 +33,11 @@ python3 -B -m unittest discover -q -s tests/e2e/strict -t tests/e2e
 export BRIM_GITHUB_API=$DISCORD_API_BASE/github/
 # The web app builds while the dashboard server builds below, so the two builds overlap.
 ui=
-# A built web app older than its sources is built again: a stale one hides the page changes under test.
-if [ ! -f $DASHBOARD_DIST/index.html ] || [ -n "$(find crates/dashboard/ui/src crates/dashboard/ui/index.html crates/dashboard/ui/Cargo.toml crates/dashboard/ui/style.css crates/dashboard/ui/design -name '*.md' -prune -o -newer $DASHBOARD_DIST/index.html -print -quit)" ]; then
-  (cd crates/dashboard/ui && trunk build --release) & ui=$!
+# A web app built from other sources is built again: a stale one hides the page changes under test.
+# The mark is the hash of every file the build reads (tools/ui-inputs.mjs), taken before the build.
+inputs=$(node tools/ui-inputs.mjs)
+if [ ! -f $DASHBOARD_DIST/index.html ] || [ "$(cat $DASHBOARD_DIST/.inputs 2> /dev/null)" != "$inputs" ]; then
+  (cd crates/dashboard/ui && trunk build --release && echo "$inputs" > dist/.inputs) & ui=$!
 fi
 
 # The permission matrix runs at the same time as dashboard.js, on its own database, dashboard and

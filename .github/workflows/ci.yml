@@ -327,15 +327,12 @@ jobs:
       # toolchain and the profile. When none changed, run.sh finds dist and does not build it again.
       - name: Web app inputs
         id: ui
-        run: echo "key=ui-dist-${{ github.ref_type == 'tag' && 'release' || 'light' }}-$(rustc -V | cut -d' ' -f2)-trunk-0.21.14-$(node tools/ui-inputs.mjs)" >> "$GITHUB_OUTPUT"
+        run: echo "key=ui-dist2-${{ github.ref_type == 'tag' && 'release' || 'light' }}-$(rustc -V | cut -d' ' -f2)-trunk-0.21.14-$(node tools/ui-inputs.mjs)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: dist
         with:
           path: crates/dashboard/ui/dist
           key: ${{ steps.ui.outputs.key }}
-      # The restored files keep their old times; run.sh builds again a web app older than its sources.
-      - if: steps.dist.outputs.cache-hit == 'true'
-        run: touch crates/dashboard/ui/dist/index.html
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
@@ -416,7 +413,7 @@ jobs:
           tool: trunk@0.21.14
       - name: Web app inputs
         id: ui
-        run: echo "key=ui-dist-light-$(rustc -V | cut -d' ' -f2)-trunk-0.21.14-$(node tools/ui-inputs.mjs)" >> "$GITHUB_OUTPUT"
+        run: echo "key=ui-dist2-light-$(rustc -V | cut -d' ' -f2)-trunk-0.21.14-$(node tools/ui-inputs.mjs)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: dist
         with:
@@ -424,5 +421,6 @@ jobs:
           key: ${{ steps.ui.outputs.key }}
       - name: Build the web app and the dashboard server
         run: |
-          [ "${{ steps.dist.outputs.cache-hit }}" = true ] || (cd crates/dashboard/ui && trunk build --release)
+          # .inputs is what tests/e2e/run.sh reads: the two jobs share the cache.
+          [ "${{ steps.dist.outputs.cache-hit }}" = true ] || (cd crates/dashboard/ui && trunk build --release && node ../../../tools/ui-inputs.mjs > dist/.inputs)
           cargo build --release -p brim-dashboard
