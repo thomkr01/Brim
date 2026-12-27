@@ -224,15 +224,10 @@ def clean_nuke_channels():
 def nuke():
     """A second bot mass-creates and deletes channels: the bot clears its role, quarantines it,
     sanitizes the new channels and reverts; the attacker is not kicked (AVVIK-82, 83)."""
-    attacker = os.environ.get("ATTACKER_TOKEN")
-    if not attacker:
+    if not os.environ.get("ATTACKER_TOKEN"):
         print("SKIP nuke: ATTACKER_TOKEN not set")
         return True
-    user = attacker_id()
-    role = bot_role_of(user)
-    if role is None:
-        raise SystemExit("the attacker bot is not on the test server: invite it again")
-    perms = int(role["permissions"]) or 8  # 0: a run before left it cleared
+    attacker, user, role, perms = attacker_setup()
     antinuke_on()
     before = sql(f"select count(*) from nuke_incidents where guild_id = {GUILD}")
     since = snowflake_now()
@@ -243,11 +238,7 @@ def nuke():
                      lambda n: n > int(before), tries=30)
     member, cleared, quarantined = contained(user)
     # The report is sent just after the incident row is written.
-    for _ in range(20):
-        report = [e for _, e in titled("anti_nuke", since, "Anti Nuke Report:")]
-        if report:
-            break
-        time.sleep(3)
+    report = wait_report(since)
     text = json.dumps(report)
     clean_nuke_channels()
     free_attacker(user, perms)
@@ -264,15 +255,10 @@ def titled(kind, since, title):
 def panic():
     """Panic (and heat panic) on: a nuke trips panic mode: anti-nuke log, Panic Mode Report with the
     quarantined attacker, a role lock for about 60 s, then the unlock (AVVIK-85, 86, 87)."""
-    attacker = os.environ.get("ATTACKER_TOKEN")
-    if not attacker:
+    if not os.environ.get("ATTACKER_TOKEN"):
         print("SKIP panic: ATTACKER_TOKEN not set")
         return True
-    user = attacker_id()
-    role = bot_role_of(user)
-    if role is None:
-        raise SystemExit("the attacker bot is not on the test server: invite it again")
-    perms = int(role["permissions"]) or 8  # 0: a run before left it cleared
+    attacker, user, role, perms = attacker_setup()
     antinuke_on()
     # Backups off, so the panic never loads a backup over the test server.
     set_config("backups", {"enabled": False})
@@ -460,9 +446,7 @@ def restart():
     os.kill(int(open(pid_file).read()), 9)  # a crash, not a clean shutdown
     time.sleep(15)  # the unlock comes due while the bot is down
     held = int(sql(locks))
-    log = open("target/live-bot.log", "a")
-    bot = subprocess.Popen([os.environ.get("BRIM_BIN", "./target/release/brim")], stdout=log, stderr=log)
-    open(pid_file, "w").write(str(bot.pid))
+    start_bot(pid_file)
     unlocked = wait_for(locks, lambda n: n == 0, 30)
     back = can_send(chan)
     return check(locked > 0 and held > 0 and unlocked == 0 and back,
@@ -782,6 +766,12 @@ def incidents():
     return int(sql(f"select count(*) from nuke_incidents where guild_id = {GUILD}"))
 
 
+def start_bot(pid_file):
+    log = open("target/live-bot.log", "a")
+    bot = subprocess.Popen([os.environ.get("BRIM_BIN", "./target/release/brim")], stdout=log, stderr=log)
+    open(pid_file, "w").write(str(bot.pid))
+
+
 def wait_report(since, tries=20):
     for _ in range(tries):
         report = [e for _, e in titled("anti_nuke", since, "Anti Nuke Report:")]
@@ -797,7 +787,7 @@ def attacker_setup():
     role = bot_role_of(user)
     if role is None:
         raise SystemExit("the attacker bot is not on the test server: invite it again")
-    return attacker, user, role, int(role["permissions"]) or 8
+    return attacker, user, role, int(role["permissions"]) or 8  # 0: a run before left it cleared
 
 
 def g1_stale():
@@ -1200,9 +1190,7 @@ def h_d20():
     deleted = sum(call("DELETE", f"/channels/{c}", attacker, soft=True) is not None for c in made)
     took = round(time.time() - t0, 1)
     time.sleep(5)
-    log = open("target/live-bot.log", "a")
-    bot = subprocess.Popen([os.environ.get("BRIM_BIN", "./target/release/brim")], stdout=log, stderr=log)
-    open(pid_file, "w").write(str(bot.pid))
+    start_bot(pid_file)
     try:
         q = wait_for(f"select count(*) from quarantines where guild_id = {GUILD} and user_id = {user}",
                      lambda n: n == 1, tries=45)
