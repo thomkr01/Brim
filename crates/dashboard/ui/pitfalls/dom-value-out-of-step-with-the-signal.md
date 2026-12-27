@@ -11,3 +11,7 @@ Seen: web app.
 ### A dropdown option's `selected=` stops working once the user has picked
 
 (#158). The attribute only sets the default, so after Cancel the dropdown still showed the old pick. *Avoid:* use `prop:selected=` on every `<option>`, and `prop:value`/`prop:checked` on inputs (done in `form.rs`, `embeds.rs`, `lockdown.rs`; no plain `selected=`/`checked=`/`value=` bindings are left). The e2e sweep picks a channel on Logging, presses Cancel and checks the dropdown. It waits for the page to load first, because a pick made before the config arrives is overwritten by it.
+
+### Fields that were empty still sent the earlier answers
+
+The website form kept its answers signal after Send. After Withdraw the fields were drawn new and empty, but Send posted the old values. *Avoid:* inputs without `prop:value` need their signal emptied when the form is drawn again. Test: none, it needs a browser.

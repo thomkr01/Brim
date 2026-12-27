@@ -50,6 +50,8 @@ pub fn FormPage(guild: String, form: String) -> impl IntoView {
             sending.try_set(false);
             match r {
                 Ok(v) => {
+                    // The next form starts empty: its fields are drawn empty.
+                    answers.try_set(Map::new());
                     sent.try_set(Some(v));
                     load()
                 }
