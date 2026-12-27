@@ -53,14 +53,6 @@ pub(super) async fn report(
         .await?
         .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
         .map_or(0, |t| (chrono::Utc::now() - t.to_utc()).num_days());
-    let roles: Vec<i64> = st
-        .discord
-        .member(guild, &user.to_string())
-        .await?
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|r| r.parse().ok())
-        .collect();
     let r = raiders::Report {
         guild,
         owner,
@@ -71,7 +63,6 @@ pub(super) async fn report(
         reason: b.reason.as_deref(),
         members,
         days_with_bot: days,
-        roles: &roles,
         bot: st.discord.member_is_bot(guild, &user.to_string()).await?,
         protected: [
             id(st.discord.bot_id().await?)?,

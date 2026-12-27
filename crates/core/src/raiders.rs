@@ -142,8 +142,8 @@ pub fn report_refusal(case: bool, members: u64, days: i64, today: i64) -> Option
 }
 
 /// A report as both the `t!raider report` command and the dashboard's case button send it. The
-/// caller looked up what only Discord knows: the owner, the member count, when the bot joined,
-/// and the member's roles (empty when they are not in the server).
+/// caller looked up what only Discord knows: the owner, the member count, when the bot joined
+/// and whether the user is a bot.
 pub struct Report<'a> {
     pub guild: i64,
     pub owner: i64,
@@ -155,7 +155,6 @@ pub struct Report<'a> {
     pub reason: Option<&'a str>,
     pub members: u64,
     pub days_with_bot: i64,
-    pub roles: &'a [i64],
     /// The reported user is a bot account.
     pub bot: bool,
     /// The bot and the bot owner, never reported.
@@ -292,7 +291,6 @@ mod tests {
             reason: Some("raided <@1> **twice**"),
             members: 500,
             days_with_bot: 30,
-            roles: &[],
             bot: false,
             protected: [1, 2],
         };
