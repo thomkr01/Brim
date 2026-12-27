@@ -20,6 +20,7 @@ use twilight_model::http::attachment::Attachment;
 use twilight_model::{
     channel::{message::AllowedMentions, ChannelType},
     gateway::payload::incoming::MessageCreate,
+    guild::Member,
     id::{
         marker::{GuildMarker, UserMarker},
         Id,
@@ -32,7 +33,7 @@ use crate::{
     app::{now_secs, App},
     appeals, backup,
     confirm::{ask_confirm, Action, Pending},
-    hierarchy::top_position,
+    hierarchy::{top_position, GuildInfo},
     lockdown, modcmds,
     prefix::{Flags, Parsed},
     reply::{self, Applied},
@@ -74,10 +75,14 @@ pub(crate) async fn target_above_bot(
     if target == info.owner {
         return Ok(true);
     }
-    let top = crate::http_err::member(&app.http, gid, target)
-        .await?
-        .map(|m| top_position(&info.roles, &m.roles));
-    Ok(above_bot(top, info.bot_top, false))
+    let member = crate::http_err::member(&app.http, gid, target).await?;
+    Ok(outranks(&info, target, member.as_ref()))
+}
+
+/// [`target_above_bot`] for a member already read; None: not in the server.
+fn outranks(info: &GuildInfo, target: Id<UserMarker>, member: Option<&Member>) -> bool {
+    let top = member.map(|m| top_position(&info.roles, &m.roles));
+    above_bot(top, info.bot_top, target == info.owner)
 }
 
 /// Refuses while panic mode locks mod commands; on a rate-limit breach the actor is quarantined.
@@ -237,7 +242,13 @@ pub async fn apply_dm(
         ..text.into()
     };
     let target_level = app.level(gid, owner, target).await?;
-    let above = kind != ModKind::Warn && target_above_bot(app, gid, target).await?;
+    // One read for the rank check and for what a softban, a timeout and `?na` ask about them.
+    let member = match kind {
+        ModKind::Warn => None,
+        _ => crate::http_err::member(&app.http, gid, target).await?,
+    };
+    let above =
+        kind != ModKind::Warn && outranks(&*app.guild_info(gid).await?, target, member.as_ref());
     if let Err(d) = permits::check(
         actor,
         perm,
@@ -252,7 +263,7 @@ pub async fn apply_dm(
         return Ok(refused(msg));
     }
     if kind == ModKind::Kick {
-        if let Some(why) = kick_filtered(app, gid, target, flags).await? {
+        if let Some(why) = kick_filtered(app, gid, target, member.as_ref(), flags).await? {
             return Ok(refused(format!("Skipped <@{t}>: {why}")));
         }
     }
@@ -278,11 +289,7 @@ pub async fn apply_dm(
         duration_s
     };
     // A softban of someone not in the server would lift their ban.
-    if soft
-        && crate::http_err::member(&app.http, gid, target)
-            .await?
-            .is_none()
-    {
+    if soft && member.is_none() {
         return Ok(refused(format!(
             "Skipped <@{t}>: they are not in the server, so a softban would unban them. Use ban."
         )));
@@ -303,10 +310,8 @@ pub async fn apply_dm(
     // Staff may shorten a longer running timeout (an Auto Mod cap): a staff choice, logged (owner
     // decision 2026-12-09, question 37). The end of the longer one, when this timeout cuts it.
     let cut = match kind == ModKind::Timeout && actor_id != app.me {
-        true => crate::http_err::member(&app.http, gid, target)
-            .await
-            .ok()
-            .flatten()
+        true => member
+            .as_ref()
             .and_then(|m| m.communication_disabled_until)
             .map(|t| t.as_secs())
             .filter(|&end| end > now_secs() + timeout_s),
@@ -467,10 +472,11 @@ async fn kick_filtered(
     app: &App,
     gid: Id<GuildMarker>,
     target: Id<UserMarker>,
+    member: Option<&Member>,
     flags: Flags,
 ) -> Result<Option<&'static str>> {
     if flags.no_avatar {
-        match crate::http_err::member(&app.http, gid, target).await? {
+        match member {
             None => return Ok(Some("they are not in the server")),
             Some(m) if m.avatar.is_some() || m.user.avatar.is_some() => {
                 return Ok(Some(
