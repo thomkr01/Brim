@@ -1997,7 +1997,7 @@ pub fn blocked(a: &Value) -> Option<&'static str> {
 
 impl Access {
     /// Unknown pages and a not yet loaded answer count as `full`; the server still refuses. A user with
-    /// no level on this server sees no page (Home offered the wizard to them). A failed answer
+    /// no level on this server sees no page. A failed answer
     /// (`failed`) hides every page and button until a retry loads it.
     pub fn of(&self, page: &str) -> String {
         self.pages.with(|p| {

@@ -30,7 +30,6 @@ mod reaction_roles;
 mod guard;
 mod help;
 mod histdiff;
-mod home;
 mod icons;
 mod landing;
 mod legal;
@@ -99,8 +98,8 @@ use update::Update;
 
 /// Sidebar with only with the pages Brim has.
 const TOP: &[(&str, &str)] = &[
-    ("wizard", "Setup wizard"),
     ("overview", "Overview"),
+    ("wizard", "Setup wizard"),
     ("permits", "Permits"),
     ("channel_setup", "Channel Setup"),
 ];
@@ -944,11 +943,10 @@ fn App() -> impl IntoView {
             )
         });
     });
-    // The first page of a server is built before the access answer is in. A placeholder keeps it hidden until then:
-    // Home and Commands showed cards and buttons that the answer then took away.
-    let access_in = Memo::new(move |_| match guild.get() {
-        Some(g) => access.pages.with(|a| a["guild"].as_str() == Some(g.as_str())) && !cfg.0.with(Value::is_null),
-        None => route.with(|r| r.first().is_none_or(|p| p != "commands")) || !access.pages.with(Value::is_null) || stored_last().is_none(),
+    // Commands is built before the access answer is in. A placeholder keeps it hidden until then: it showed buttons
+    // that the answer then took away. A page of a server waits by itself (`page_gate`).
+    let access_in = Memo::new(move |_| {
+        route.with(|r| r.first().is_none_or(|p| p != "commands")) || !access.pages.with(Value::is_null) || stored_last().is_none()
     });
     let body_key = Memo::new(move |_| route.with(|r| body_of(r)));
     let top_key = Memo::new(move |_| {
@@ -989,17 +987,6 @@ fn App() -> impl IntoView {
         Some(page_access.get())
             .filter(|a| !matches!(a.as_str(), "full" | "read"))
             .unwrap_or_default()
-    });
-    // Home of a server with no level, or whose access is blocked. A memo, so an unchanged answer does not
-    // rebuild the page. It holds the kind, so a retry that changes the kind rebuilds the card.
-    let home_blocked = Memo::new(move |_| {
-        let r = route.get();
-        access.pages.with(|a| {
-            (r.len() == 1
-                && a["guild"].as_str() == r.first().map(String::as_str)
-                && (a["level"] == "none" || blocked(a).is_some()))
-            .then(|| blocked(a).unwrap_or("hidden"))
-        })
     });
     // 2FA on request, for protected changes made in Discord (the bot checks this step-up).
     let two_fa = step_up();
@@ -1218,13 +1205,10 @@ fn App() -> impl IntoView {
                             let tools: Vec<(&str, &str)> = NAV.iter().filter(|(grp, _)| modules::GENERAL_GROUPS.contains(grp)).flat_map(|(_, items)| items.iter().copied()).collect();
                             // The section that holds the open page opens (`NavSection`).
                             let at = |e: &str| open == Some(e) || nav_key(&page) == e;
-                            let general_here = page.is_empty() || TOP.iter().any(|(p, _)| at(p));
+                            let general_here = TOP.iter().any(|(p, _)| at(p));
                             let modules_here = modules::MODULE_ORDER.iter().any(|e| at(e));
                             let tools_here = modules::TOOL_GROUPS.iter().any(|e| at(e)) || tools.iter().any(|(p, _)| at(p));
-                            let general = { let (g, link) = (g.clone(), link.clone()); move || view! {
-                                <a class:on=page.is_empty() href=format!("#/{g}")>{icons::icon("dashboard")}<span>"Home"</span></a>
-                                {TOP.iter().filter(|(p, _)| !modules::MODULE_ORDER.contains(p)).map(|(p, t)| link(p, t)).collect_view()}
-                            } };
+                            let general = { let link = link.clone(); move || TOP.iter().filter(|(p, _)| !modules::MODULE_ORDER.contains(p)).map(|(p, t)| link(p, t)).collect_view() };
                             let mods = { let group = group.clone(); move || modules::MODULE_ORDER.iter().map(|entry| group(entry)).collect_view() };
                             let tool_rows = move || view! {
                                 {modules::TOOL_GROUPS.iter().map(|entry| group(entry)).collect_view()}
@@ -1308,15 +1292,13 @@ fn App() -> impl IntoView {
                         [a, g] if a == "appeal" =>view! { <AppealForm guild=g.clone() /> }.into_any(),
                         [a, g, f] if a == "form" => view! { <formweb::FormPage guild=g.clone() form=f.clone() /> }.into_any(),
                         [a] if a == "my-forms" => view! { <formweb::MyForms /> }.into_any(),
-                        // No level on this server, or its access did not load: no Home (it offered the wizard).
-                        [g] if home_blocked.get().is_some() => view! { <Head guild=g.clone() page="Home".to_string() />{no_access(access, g, home_blocked.get_untracked().unwrap_or_default(), "You have no access to this server in Brim. Ask a server owner if you need it.")} }.into_any(),
-                        [g] => view! { <Head guild=g.clone() page="Home".to_string() /><home::Home guild=g.clone() /> }.into_any(),
+                        [_] => view! { <Head guild=String::new() page="Brim".into() /><div class="card empty"><Pose pose=Brim::Shrug class="pose-top" /><h2>"No such page"</h2><a class="btn" href="#/">"Servers"</a></div> }.into_any(),
                         [g, _, ..] => {
                             let p = &route.with_untracked(|r| r[1].clone());
                             // Nothing of the page is built before its access is known, so a hidden page loads nothing.
                             let acc = page_gate.get();
                             if !acc.is_empty() {
-                                let body = if acc != "loading" { no_access(access, g, &acc, if p == "wizard" { "Only the server owner and the people they add in Permits can set up Brim. Ask the owner to open the dashboard." } else { "Your permit does not give access to this page. Ask a server owner if you need it." }) } else { view! { <div class="skel" data-gate=""></div> }.into_any() };
+                                let body = if acc != "loading" { no_access(access, g, &acc, if p == "wizard" { "Only the server owner and the people they add in Permits can set up Brim. Ask the owner to open the dashboard." } else if untrack(|| access.rank()) == 0 { "You have no access to this server in Brim. Ask a server owner if you need it." } else { "Your permit does not give access to this page. Ask a server owner if you need it." }) } else { view! { <div class="skel" data-gate=""></div> }.into_any() };
                                 let head = (p != "wizard").then(|| view! { <Head guild=g.clone() page=title(p) /> });
                                 return view! { {head}{body} }.into_any();
                             }

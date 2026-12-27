@@ -113,6 +113,16 @@ const MODULE_CARDS: [(&str, &str); 6] = [
     ),
 ];
 
+/// (page, title, button) of the shortcuts under the modules; one the viewer may not open is left out.
+const SHORTCUTS: [(&str, &str, &str); 6] = [
+    ("wizard", "Setup wizard", "Open Setup wizard"),
+    ("cases", "Cases", "View cases"),
+    ("embeds", "Custom messages", "Build a message"),
+    ("backups", "Backups", "Open backups"),
+    ("report_list", "Reports", "Open reports"),
+    ("permits", "Permits", "Open permits"),
+];
+
 /// Master switch of a system: reads and writes its `enabled` key.
 /// `all` is the guild's config with its version, loaded once and shared by every switch: with a
 /// version each, the second switch flipped was refused with "config changed, reload".
@@ -705,7 +715,9 @@ pub fn Score(guild: String) -> impl IntoView {
         };
         view! { <div class="row note chk" class:bad={class == "err"}><div><b class=class>{crate::icons::icon(icon)}" "{title}</b>" "<span class="muted">{detail}</span>{manual}</div>{(chip.is_some() || fix.is_some() || keep.is_some()).then(|| view! { <span class="acts">{chip}{fix}{keep}</span> })}{pick}{lines}</div> }
     };
-    let (id, g2, g3) = (guild.clone(), guild.clone(), guild.clone());
+    let (id, g2, g3, g4) = (guild.clone(), guild.clone(), guild.clone(), guild.clone());
+    // A memo: the access is fetched again now and then, and an unchanged answer must not build the cards again.
+    let shortcuts = Memo::new(move |_| SHORTCUTS.into_iter().filter(|(p, ..)| access.of(p) != "hidden").collect::<Vec<_>>());
     let shown = crate::common::eased(problems, |r: &Value| s(&r["id"]));
     view! {
         <div class="card facts"><h2>"Details"</h2>
@@ -739,6 +751,10 @@ pub fn Score(guild: String) -> impl IntoView {
                 let sw = move || modules::module_on(&cfg.get(), m).zip(modules::switch_of(m)).map(|(on, (sec, key))| view! { <modules::ModuleSwitch guild=g.clone() section=sec key group=m.to_string() on msg need busy=sw_busy /> });
                 view! { <div class="card sys"><h3>{*m}</h3><p>{*d}</p><div class="foot"><a class="btn" href=modules::home(&g2, m)>"Settings"</a>{sw}</div></div> }
             }).collect_view()}
+        </div>
+        <h2 class="center">"Shortcuts"</h2>
+        <div class="tiles">
+            {move || shortcuts.get().into_iter().map(|(p, t, b)| view! { <div class="card sys"><h3>{t}</h3><p>{modules::blurb(p)}</p><div class="foot"><a class="btn" href=format!("#/{g4}/{p}")>{b}</a></div></div> }).collect_view()}
         </div>
         <Toast msg />
     }

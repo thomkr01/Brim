@@ -990,7 +990,6 @@ nav button.nav-label { display:flex; align-items:center; justify-content:space-b
 nav .nav-group { display:flex; flex-direction:column; } nav .nav-sec { display:flex; flex-direction:column; gap:4px; padding-top:var(--space-4); }
 nav a .sw { margin:0; }
 .mod-state { display:flex; align-items:flex-start; gap:var(--space-8); margin:0 0 var(--space-16); } .ms-text { display:grid; line-height:var(--space-24); } .ms-text > span { grid-area:1/1; } .ms-text > .hid { visibility:hidden; } .mod-stops { margin:0; padding-bottom:var(--space-16); } /* The On/Off line holds only its two short texts, so its height and the distance to the first card are the same on every module page; what stops while a module is off is its own row under it. */
-.home { display:flex; flex-direction:column; gap:var(--space-24); } .home .card { margin:0; display:flex; flex-direction:column; gap:var(--space-8); align-items:flex-start; } .home .card > * { margin:0; } .home .row { align-self:stretch; justify-content:space-between; } .home .card .btn, .home .card a { margin-top:auto; } .home .home-score { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:var(--space-16); } .home .home-score-text { display:flex; flex-direction:column; align-items:flex-start; align-self:stretch; gap:var(--space-8); min-width:0; } .home .home-score-text > * { margin:0; }
 .cmds details.card { padding:0; } .cmds summary { list-style:none; padding:var(--space-12) var(--space-16); } .cmds summary::-webkit-details-marker { display:none; } .cmds summary code { font-weight:700; } .cmds .cmd-body { padding:0 var(--space-16) var(--space-12); border-top:1px solid var(--line); }
 .logcats { display:flex; flex-direction:column; gap:var(--space-12); } .logcat summary { display:flex; align-items:center; gap:var(--space-12); cursor:pointer; } .logcat .logrow { margin:var(--space-8) 0; } .logcat .logrow label { display:flex; align-items:center; gap:var(--space-8); }
 /* Commands page: per-command settings (design plan P6b). The tick box and the three-dots button sit in the row's summary. */
@@ -1113,7 +1112,7 @@ button.card.hub.sub:not(.ib) { padding:var(--space-12) var(--space-16); margin:0
 .land .hero-body { overflow:visible; }
 /* A field value in a scene is shown as it is typed, as in the editor. */
 .land .pane .tog .chip { text-transform:none; white-space:normal; }
-/* Home cards are fixed size, so they sit on a real grid: each row starts and ends on one line (the shared .cards columns stack on their own and ignore rows). Same column steps as .cards: 1, 2 from 900 px, 3 from 2300 px, 4 from 3200 px. */
+/* The choice cards of a new form are fixed size, so they sit on a real grid: each row starts and ends on one line (the shared .cards columns stack on their own and ignore rows). Same column steps as .cards: 1, 2 from 900 px, 3 from 2300 px, 4 from 3200 px. */
 .home-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-24); } @media (min-width:900px) { .home-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } } @media (min-width:2300px) { .home-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } } @media (min-width:3200px) { .home-grid { grid-template-columns:repeat(4,minmax(0,1fr)); } }
 
 .sec-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
@@ -1237,7 +1236,7 @@ body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([styl
 .card.bl > .grow { min-width:0; overflow-wrap:anywhere; }
 .nowrap { white-space:nowrap; }
 .caselist .card.bl > .row { margin:0; } /* a list card row has no extra gap under it */
-.stack + h2, .stack + h3 { margin-top:var(--space-24); } /* a list followed by a heading keeps the page's section gap */
+.stack + h2, .stack + h3, .tiles + h2 { margin-top:var(--space-24); } /* a list followed by a heading keeps the page's section gap */
 .modal .card.rb > .row:last-child { margin-top:var(--space-16); } /* the Roll back box: buttons 16 px under the switches, as the .acts row of the ask boxes */
 /* Edit in Discord (Channel Setup): the Save list, one row per channel. */
 .de-list { display:flex; flex-direction:column; max-height:calc(60 * var(--vh)); overflow:auto; } .de-row { display:flex; flex-direction:column; gap:var(--space-8); padding:var(--space-12) 0; border-top:1px solid var(--line); } .de-row:first-child { border-top:0; } .de-row .seg.lv { flex-wrap:wrap; } @media (max-width:600px) { .de-row .seg.lv, .cs-panel .seg.lv { flex-direction:column; width:100%; } } /* a phone: one choice a row, as the pings choice of Send */ .de-row .ic { display:inline-flex; }

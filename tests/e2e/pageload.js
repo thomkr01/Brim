@@ -83,9 +83,8 @@ const look = () => {
     };
     const state = () => page.evaluate(() => ({ ...window.__load, stay: null }));
 
-    for (const p of ['', 'overview', 'tickets', 'verification', 'history', 'backups', 'cases', 'permits', 'tickets/cases', 'module/auto_mod', 'antinuke_filters']) {
-      const h = p ? `#/${g}/${p}` : `#/${g}`;
-      await open(h);
+    for (const p of ['overview', 'tickets', 'verification', 'history', 'backups', 'cases', 'permits', 'tickets/cases', 'module/auto_mod', 'antinuke_filters']) {
+      await open(`#/${g}/${p}`);
       await page.waitForTimeout(700); // e2e-lint: a part that comes late would come now; nothing else to wait for
       const s = await state();
       if (!s.shown) failed.push(`pageload: ${p} never showed`);
@@ -123,7 +122,8 @@ const look = () => {
     if (!(await state()).shown) failed.push('pageload: a failed part held the page');
     hold.fail = null;
 
-    // Home and Commands opened fresh wait for the access answer: it takes away what the person may not open.
+    // The start of a server (its Overview) and Commands opened fresh wait for the access answer: it takes away what the
+    // person may not open.
     for (const p of [`#/${g}`, '#/commands']) {
       let answered = 0;
       const slow = async (r) => { await new Promise((done) => setTimeout(done, 1500)); answered = Date.now(); await r.continue().catch(() => {}); };

@@ -43,7 +43,6 @@ const READS = {
   'the state of the feeds': { at: 'feeds', path: '/feeds', times: 1,
     answer: (j, n) => ({ ...j, feeds: [1, 2, 3].map((id) => ({ id, kind: 'rss', name: `Feed ${id}`, source_name: `Feed ${id}`, target: `https://example.org/${id}`, channel: '1', on: true, events: [], asked: n < 2 ? 'check' : null })) }) },
   'the score of the Overview': { at: 'overview', path: '/score', times: 2, answer: (j) => ({ ...j, fresh: false }) },
-  'the score of Home': { at: '', path: '/score', times: 1, answer: (j) => ({ ...j, fresh: false }) },
   'the locks after a press': { at: 'lockdown', path: '/lockdown', times: 2, act: (p) => press(p.locator('.lockrow button.danger').last()), answer: (j) => j },
   'the backups after a press': { at: 'backups', path: '/backups', times: 1, before: slowNames, act: (p) => press(p.locator('main .row:has(h2:text-is("Backups")) button')),
     answer: (_, n) => (n > 1 ? [3, 2, 1] : [2, 1]).map((id) => ({ id, code: `c${id}`, by: `90000000000000000${id}`, at: 1790000000 + id, roles: 3, channels: 4 })) },

@@ -87,9 +87,12 @@ pub fn home(guild: &str, group: &str) -> String {
     }
 }
 
-/// The address parts of the open page. The page of rows that Anti Nuke, Tickets and Logging had before opens their one
-/// page, so an old link still works.
+/// The address parts of the open page. A server with no page named opens its Overview. The page of rows that Anti Nuke,
+/// Tickets and Logging had before opens their one page, so an old link still works.
 pub fn moved(mut route: Vec<String>) -> Vec<String> {
+    if route.len() == 1 && route[0].bytes().all(|b| b.is_ascii_digit()) {
+        route.push("overview".into());
+    }
     let to = match route.get(1).zip(route.get(2)) {
         Some((m, s)) if m == "module" => group_by_slug(s).and_then(one_page),
         _ => None,
@@ -396,7 +399,7 @@ pub fn blurb(p: &str) -> &'static str {
         "tickets/publish" => "Post the ticket panels in a channel. Members press one to open a ticket.",
         "tickets/cases" => "Open and closed tickets.",
         "tickets/stats" => "How many tickets, and how fast staff answer.",
-        "logging" => "Choose where Brim logs what happens.",
+        "wizard" => "Roles, log channels and the main protections, set up step by step.",
         _ => "",
     }
 }
@@ -590,6 +593,16 @@ mod tests {
         }
         assert_eq!(home("5", "Tickets"), "#/5/tickets");
         assert_eq!(home("5", "Community"), "#/5/module/community");
+    }
+
+    /// A server opens on its Overview, also from an old link or bookmark of its start page.
+    #[test]
+    fn a_server_opens_on_its_overview() {
+        let go = |s: &str| moved(s.split('/').filter(|p| !p.is_empty()).map(String::from).collect()).join("/");
+        assert_eq!(go("5"), "5/overview");
+        for other in ["5/cases", "commands", ""] {
+            assert_eq!(go(other), other);
+        }
     }
 
     /// One line per page says what is off: the module first, then the page's own switch. It says that nothing runs only
