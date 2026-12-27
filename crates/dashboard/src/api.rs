@@ -1576,8 +1576,15 @@ pub async fn rollback(
     // Turning Tickets or Temporary voice on or off makes or removes their channels, as a save of
     // the section does. After every refusal above and before the transaction below, so a refused
     // rollback makes no channel and no save waits while Discord answers.
-    let channels =
-        crate::sections::module_channels(&st, guild, b.expected_version, &now, &mut old).await?;
+    let (channels, touched) = crate::discord::recording(crate::sections::module_channels(
+        &st,
+        guild,
+        b.expected_version,
+        &now,
+        &mut old,
+    ))
+    .await;
+    let channels = channels?;
     let saved = async {
         let mut tx = st.db.begin().await?;
         let cur = store::read_permits(&mut tx, guild).await?;
@@ -1596,6 +1603,7 @@ pub async fn rollback(
     .await;
     channels.done().await;
     let version = saved?;
+    crate::layout::record_own(&st, guild, s.user_id, "settings rollback", &touched).await;
     log_change(
         &st,
         guild,
@@ -3826,6 +3834,74 @@ pub(crate) mod g3_handler_tests {
         .unwrap();
         assert!(free);
         sqlx::query("select pg_advisory_unlock_all()")
+            .execute(&st.db)
+            .await
+            .unwrap();
+        cleanup(&st, g).await;
+    }
+
+    /// A rollback that makes channels takes them into the saved layout, as a save does.
+    #[tokio::test]
+    async fn a_rollback_takes_its_channels_into_the_saved_layout() {
+        let Some((mut st, s, g)) = setup(9_776_050_000).await else {
+            return;
+        };
+        let made: crate::Shared<String, Value> = Default::default();
+        let seen = made.clone();
+        let app = axum::Router::new().fallback(
+            move |m: axum::http::Method, uri: axum::http::Uri, b: String| {
+                let made = seen.clone();
+                async move {
+                    let path = uri.path().to_string();
+                    let mut l = made.lock().unwrap();
+                    if m == axum::http::Method::POST && path.ends_with("/channels") {
+                        let mut v: Value = serde_json::from_str(&b).unwrap();
+                        let id = format!("{}", 900 + l.len());
+                        v["id"] = json!(id);
+                        l.insert(id, v.clone());
+                        return Json(v);
+                    }
+                    Json(match path.rsplit('/').next() {
+                        Some("channels") => json!(l.values().collect::<Vec<_>>()),
+                        Some("roles") => json!([]),
+                        Some("@me") => json!({"id": "1"}),
+                        _ if path.contains("/members/") => json!({"roles": []}),
+                        _ => {
+                            json!({"id": g.to_string(), "owner_id": "7", "name": "T", "roles": []})
+                        }
+                    })
+                }
+            },
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        sqlx::query(
+            "insert into server_layouts (guild_id, version, image, source, created_by)
+             values ($1, 1, $2, 'capture', 7)",
+        )
+        .bind(g)
+        .bind(sqlx::types::Json(brim_antinuke::Image::default()))
+        .execute(&st.db)
+        .await
+        .unwrap();
+        put_version(&st, g, 1, json!({"voice": {"enabled": true}})).await;
+        put_version(&st, g, 2, json!({"voice": {"enabled": false}})).await;
+        let b = json!({"expected_version": 2, "sections": ["voice"]});
+        let _ = rollback(State(st.clone()), s.clone(), Path((g, 1)), body(b))
+            .await
+            .unwrap();
+        assert_eq!(made.lock().unwrap().len(), 2);
+        let saved: sqlx::types::Json<brim_antinuke::Image> = sqlx::query_scalar(
+            "select image from server_layouts where guild_id = $1 order by version desc limit 1",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        assert_eq!(saved.0.channels.len(), 2, "{:?}", saved.0.channels);
+        sqlx::query("delete from server_layouts where guild_id = $1")
+            .bind(g)
             .execute(&st.db)
             .await
             .unwrap();

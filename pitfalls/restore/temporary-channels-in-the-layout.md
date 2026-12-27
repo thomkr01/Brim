@@ -12,6 +12,10 @@ Seen: Channel Setup and Auto Setup, dashboard server, restore and undo.
 
 `after_push` read the newest version once Discord was done, so an Owner's "Save again" became the base: the new channel was added twice and the "layout changed during the push" guard never fired. *Avoid:* read the base version at the start, inside the lock, and write with `HAVING max(version) = <that version>` (`layout::record`); a mismatch skips the write and says so. A push saves no version with a serious problem the saved layout did not have (`blocking` on both, compared by check id).
 
+### A rollback's channels showed as changes made by hand.
+
+The section save and the import wrapped `module_channels` in `discord::recording`; the config rollback called it bare, so what it made or removed stayed "made in Discord". *Avoid:* every caller of a shared maker records it, not only the maker's first caller. Test: `a_rollback_takes_its_channels_into_the_saved_layout`.
+
 ### A temporary voice channel showed the badge "Ticket".
 
 `push::layout::Temp` had a set for forms and one for locks, none for temporary voice channels, which went only into `open`; `view` labelled everything else in `open` "Ticket". *Avoid:* every kind of channel Brim makes for itself has its own set in `Temp` and its own label and note in `view` and `temp_note`; a new kind never falls through to the ticket label. The check: `temp_channels_come_from_the_ticket_and_lock_records` asserts `Temp::voice` holds the voice channel.
