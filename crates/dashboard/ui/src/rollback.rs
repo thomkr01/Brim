@@ -63,7 +63,17 @@ pub fn RollbackBox(
     let go = move |v: i64| {
         let (g, secs, cur) = (guild.get_value(), chosen.get_untracked(), version.get_untracked());
         open.set(None);
-        run_save(guard(busy, async move { let r = api("POST", &format!("/api/guilds/{g}/history/{v}/rollback"), Some(json!({"expected_version": cur, "sections": secs}))).await; done.run(()); r }), version, msg, need);
+        // Resumable: the box and its button are gone by the time the 2FA prompt asks for the code.
+        let make = move || {
+            let (g, secs) = (g.clone(), secs.clone());
+            guard(busy, async move {
+                let r = api("POST", &format!("/api/guilds/{g}/history/{v}/rollback"), Some(json!({"expected_version": cur, "sections": secs}))).await;
+                done.run(());
+                r
+            })
+        };
+        // `run_save` then reads the good answer: the new version and what the rollback held or moved.
+        run_change_resumable(make, msg, need, move |r| run_save(async move { Ok(r) }, version, msg, need));
     };
     view! {
         <Fade when=Signal::derive(move || open.get().is_some())>{move || shown.get().map(|v| {

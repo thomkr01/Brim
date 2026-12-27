@@ -450,7 +450,6 @@ pub fn StaffRole(guild: String) -> impl IntoView {
             let role = pick.get_untracked();
             let (g2, role2) = (g.clone(), role.clone());
             let go = move |_: String| {
-                busy.set(true);
                 let body = if now {
                     json!({"on": false})
                 } else if role.is_empty() {
@@ -458,13 +457,15 @@ pub fn StaffRole(guild: String) -> impl IntoView {
                 } else {
                     json!({"on": true, "role": role})
                 };
-                run_act(
-                    async move {
-                        let r =
-                            api("POST", &format!("/api/guilds/{g}/staff-role"), Some(body)).await;
-                        busy.try_set(false);
-                        r
-                    },
+                // Resumable: a change sent after a question or a count has no click to repeat.
+                let make = move || {
+                    let (g, body) = (g.clone(), body.clone());
+                    crate::common::guard(busy, async move {
+                        api("POST", &format!("/api/guilds/{g}/staff-role"), Some(body)).await
+                    })
+                };
+                run_resumable(
+                    make,
                     msg,
                     need,
                     move |v| {

@@ -14,6 +14,10 @@ The prompt repeated an action by clicking the control the click landed on again.
 
 *Avoid:* a request that starts after an await, or whose control closes, hides or changes, uses `run_resumable` (or `run_change_resumable`): it gets a closure that builds the same request again, and the prompt runs it once after a good code (dropped on Cancel and on a page change). A run of several requests keeps what is left and goes on from there. A plain click handler that keeps its control on the page can stay on `run_act`. The wizard card's setup request (`form.rs` `act`, also sent after a save) is resumable too. A refusal that comes back after the user opened another page opens no prompt. Where nothing can be resumed (the Channel Setup draft auto-save puts the server's draft back on a refusal), the prompt says "Press the button again to finish", never a bare "Verified.". The server checks the step-up and CSRF token on the resumed request as on any other; nothing is stored outside the page's memory.
 
+### Roll back and the Staff role did not resume after the 2FA code
+
+Roll back closed its box before the request, and the Staff role sent its change after a question or a count, so there was no button to click again. *Avoid:* the rule above; search each `run_act`, `run_change` and `run_save` for a box that closes first or an await before it.
+
 ### The 2FA code must count for the server the page saves to
 
 The 2FA prompt verified for the server in the address. Commands has no server there, so the code counted for no server and the save was refused again, without end. Reading `last_guild` from the browser store is wrong too: another tab can change it.
