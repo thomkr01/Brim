@@ -36,3 +36,7 @@ MCP confirm compared the DM code in one UPDATE and counted a wrong code in a sec
 ### Command rate limits were shared across servers.
 
 `RateLimiter` and `command_uses` were keyed by (user, action), so a mod's uses in server A counted in server B and could quarantine them there. *Avoid:* key is (guild, user, action); `command_uses` has `guild_id` (migration 4005, nullable for a rollback); rows without a guild are skipped at the restart seed. Any per-user in-memory state must hold the guild in its key.
+
+### Two saves took a row lock and an advisory lock in opposite order.
+
+A new schedule locked the message row and then the server's `message_rules` lock; a trigger save took them the other way round. Two admins at once deadlocked and one got a server error. *Avoid:* one order for every path that takes both: the row first. Test: `a_trigger_save_and_a_schedule_save_do_not_deadlock`.

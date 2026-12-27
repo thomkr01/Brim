@@ -124,6 +124,10 @@ async fn save(
     }
     let stored = spec.to_json();
     let mut tx = st.db.begin().await?;
+    // The message first, then the server's lock: the order of a schedule save, or two saves at
+    // once deadlock.
+    let version =
+        msgrules::lock_message(&mut tx, guild, id, b.enabled, b.seen.as_deref(), true).await?;
     // A whole server's patterns and words, so one server cannot load the bot with regex work.
     sqlx::query("select pg_advisory_xact_lock(hashtext('message_rules'), $1::int)")
         .bind((guild % i64::from(i32::MAX)) as i32)
@@ -144,8 +148,6 @@ async fn save(
             "a server has at most {MAX_SERVER_PATTERNS} patterns and {MAX_SERVER_WORDS} words in all its triggers"
         )));
     }
-    let version =
-        msgrules::lock_message(&mut tx, guild, id, b.enabled, b.seen.as_deref(), true).await?;
     let rid: i64 = match b.rule {
         Some(rid) => sqlx::query_scalar(
             "update message_rules set spec = $3, enabled = $4, issue = null, updated_by = $5, updated_at = now()
@@ -237,4 +239,57 @@ async fn delete(
     )
     .await?;
     Ok(Json(json!({"ok": true})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A trigger save and a new schedule of one message take the two locks in the same order, so
+    /// Postgres never has to stop one of them.
+    #[tokio::test]
+    async fn a_trigger_save_and_a_schedule_save_do_not_deadlock() {
+        let base = 9_100_000_700_000;
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(base).await else {
+            return;
+        };
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
+            let p = uri.path();
+            axum::Json(match p.rsplit('/').next() {
+                Some("500") => {
+                    json!({"id": "500", "guild_id": g.to_string(), "type": 0, "permission_overwrites": []})
+                }
+                Some("roles") => json!([{"id": g.to_string(), "permissions": "8", "position": 0}]),
+                Some("@me") => json!({"id": "1"}),
+                _ if p.contains("/members/") => json!({"roles": []}),
+                _ => json!({"id": g.to_string(), "owner_id": "7", "roles": []}),
+            })
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let id: i64 = sqlx::query_scalar(
+            "insert into embeds (guild_id, name, message, updated_by, saved_at) values ($1, 'a', '{\"content\": \"hi\"}', 7, now()) returning id",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        // The two locks of a new schedule, in its order: the message first.
+        let mut schedule = st.db.begin().await.unwrap();
+        msgrules::lock_message(&mut schedule, g, id, false, None, false)
+            .await
+            .unwrap();
+        let spec = json!({"channels": ["500"], "words": [{"text": "hello"}]});
+        let b = serde_json::from_value(json!({"spec": spec, "enabled": false})).unwrap();
+        let trigger = tokio::spawn(save(State(st.clone()), s, Path((g, id)), Json(b)));
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        msgrules::server_room(&mut schedule, g).await.unwrap();
+        schedule.commit().await.unwrap();
+        let _ = trigger.await.unwrap().unwrap();
+        for t in ["message_rules", "embeds", "dashboard_audit"] {
+            let q = sqlx::AssertSqlSafe(format!("delete from {t} where guild_id = $1"));
+            sqlx::query(q).bind(g).execute(&st.db).await.unwrap();
+        }
+    }
 }
