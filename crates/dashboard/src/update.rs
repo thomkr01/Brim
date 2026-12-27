@@ -267,13 +267,15 @@ async fn moves_files(st: &AppState, updater: &str) -> bool {
     }
     // Not `get_json`: a 404 here is an answer (an older updater), not a GitHub fault for the page.
     let url = api(&format!("contents/scripts/updater-swap.sh?ref={updater}"));
-    // Only a yes is kept: a no may be a fault, and a later ask can still say yes.
-    let m = with_token(st.discord.http.get(&url).header("User-Agent", UA), &url)
+    let status = with_token(st.discord.http.get(&url).header("User-Agent", UA), &url)
         .send()
         .await
-        .is_ok_and(|r| r.status().is_success());
-    if m {
-        *KNOWN.lock().unwrap() = Some((updater.into(), true));
+        .map(|r| r.status());
+    // A yes and a 404 are the answer for that commit, kept so the page's polls ask GitHub once.
+    // Any other no may be a fault, and a later ask can still say yes.
+    let m = status.as_ref().is_ok_and(|s| s.is_success());
+    if m || status.is_ok_and(|s| s == reqwest::StatusCode::NOT_FOUND) {
+        *KNOWN.lock().unwrap() = Some((updater.into(), m));
     }
     m
 }
