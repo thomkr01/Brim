@@ -24,7 +24,7 @@ services:
   postgres:
     # Pinned by digest: a moved tag must not run here (it holds every secret). A new digest needs
     # `docker compose pull postgres` once, since `up --pull never` pulls nothing (DEPLOY.md section 5).
-    image: postgres:16-trixie@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    image: postgres:16-trixie@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
     restart: unless-stopped
     <<: [*logging, *hardening]
     # The entrypoint makes the data folder its own and switches to the postgres user: only that.
@@ -225,7 +225,7 @@ services:
   # Cloudflare Tunnel to the dashboard. Off unless COMPOSE_PROFILES=tunnel; see DEPLOY.md.
   cloudflared:
     # Pinned by digest: :latest changed the tunnel without a commit, and a moved tag must not run either.
-    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
     profiles: [tunnel]
     restart: unless-stopped
     <<: [*logging, *hardening]
