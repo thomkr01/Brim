@@ -503,18 +503,21 @@ fn tag_of(c: &ChannelImg, a: &Access, ctx: &Ctx) -> (Option<&'static str>, Vec<S
             (false, _) => (None, custom),
         };
     }
-    let ow = |t: u64| c.overwrites.iter().find(|o| o.is_role && o.target == t);
-    let denied = |t: u64| ow(t).is_some_and(|o| o.deny & SEND != 0);
-    let main = &ctx.setup.main_roles;
-    let members = if main.is_empty() {
-        vec![ctx.guild]
-    } else {
-        main.clone()
-    };
-    let read_only = members
-        .iter()
-        .all(|&r| ow(r).is_none_or(|o| o.allow & SEND == 0) && (denied(r) || denied(ctx.guild)));
+    let read_only = members_cannot_send(&c.overwrites, ctx);
     (read_only.then_some("Members read only"), vec![])
+}
+
+/// Whether no main role (@everyone when there is none) can send with these overwrites.
+fn members_cannot_send(ows: &[OverwriteImg], ctx: &Ctx) -> bool {
+    let ow = |t: u64| ows.iter().find(|o| o.is_role && o.target == t);
+    let denied = |t: u64| ow(t).is_some_and(|o| o.deny & SEND != 0);
+    let members = match ctx.setup.main_roles.is_empty() {
+        true => std::slice::from_ref(&ctx.guild),
+        false => &ctx.setup.main_roles[..],
+    };
+    members
+        .iter()
+        .all(|&r| ow(r).is_none_or(|o| o.allow & SEND == 0) && (denied(r) || denied(ctx.guild)))
 }
 
 /// Who can see a channel with these overwrites.
@@ -542,16 +545,7 @@ pub fn access_of(ows: &[OverwriteImg], ctx: &Ctx) -> Access {
         true if tier_only(&ctx.admins) => Some("admins".into()),
         _ => None,
     };
-    let denied = |t: u64| ow(t).is_some_and(|o| o.deny & SEND != 0);
-    let members = match ctx.setup.main_roles.is_empty() {
-        true => vec![ctx.guild],
-        false => ctx.setup.main_roles.clone(),
-    };
-    let read_only = !limited
-        && !ctx.locked
-        && members.iter().all(|&r| {
-            ow(r).is_none_or(|o| o.allow & SEND == 0) && (denied(r) || denied(ctx.guild))
-        });
+    let read_only = !limited && !ctx.locked && members_cannot_send(ows, ctx);
     Access {
         roles: ows
             .iter()
