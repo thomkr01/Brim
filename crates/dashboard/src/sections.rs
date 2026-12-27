@@ -269,19 +269,25 @@ async fn members_route(
 ) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
     let found = if m.q.trim().is_empty() {
-        let mut found = vec![];
         // Digits only: the id becomes part of the Discord path.
         let ids = m
             .ids
             .split(',')
             .filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()));
-        for id in ids.take(25) {
-            if let Ok(x) = st
-                .discord
-                .call(Method::GET, &format!("/guilds/{guild}/members/{id}"), None)
-                .await
-            {
-                found.push(x);
+        // All at once, in the order asked: the page waits for these names before it shows rows.
+        let asked: Vec<_> = ids
+            .take(25)
+            .map(|id| {
+                let (discord, id) = (st.discord.clone(), id.to_string());
+                tokio::spawn(async move { discord.known_member(guild, &id).await })
+            })
+            .collect();
+        let mut found = vec![];
+        for one in asked {
+            if let Ok(Ok(x)) = one.await {
+                if !x.is_null() {
+                    found.push(x);
+                }
             }
         }
         found
