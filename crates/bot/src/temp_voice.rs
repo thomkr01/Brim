@@ -149,7 +149,11 @@ pub(crate) async fn paused(app: &App, gid: Id<GuildMarker>) -> bool {
 }
 
 /// The members in a channel now, from the voice states the bot keeps.
-fn inside(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) -> Vec<Id<UserMarker>> {
+pub(crate) fn inside(
+    app: &App,
+    gid: Id<GuildMarker>,
+    ch: Id<ChannelMarker>,
+) -> Vec<Id<UserMarker>> {
     app.logger
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -334,13 +338,8 @@ async fn make(
         (app.me.get(), user.get(), &[]),
         staff,
     );
-    let name = crate::temp_voice_panel::fit_name(
-        app,
-        &cfg,
-        gid,
-        &store::channel_name(&cr.name, &display, &username),
-    )
-    .await;
+    let name = store::channel_name(&cr.name, &display, &username);
+    let name = crate::temp_voice_panel::fit_name(&cfg, &name);
     let parent = cr.category.or(source.parent_id);
     let more = json!({"user_limit": cr.limit.min(99), "parent_id": parent});
     let own_set = crate::make::own(&ows);
@@ -382,7 +381,7 @@ async fn make(
         end(app, gid, made).await?;
         return Ok(());
     }
-    crate::temp_voice_panel::made(app, gid, made, user, &cfg, &name).await;
+    crate::temp_voice_panel::made(app, gid, made, user, &name).await;
     Ok(())
 }
 

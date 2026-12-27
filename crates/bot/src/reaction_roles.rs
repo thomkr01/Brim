@@ -778,8 +778,7 @@ pub async fn on_reaction_add(app: &Arc<App>, r: &ReactionAdd) -> Result<()> {
     if r.user_id == app.me || member.user.bot {
         return Ok(());
     }
-    let Some((post, item)) = reaction_item(app, gid, r.message_id, &r.emoji, r.channel_id).await?
-    else {
+    let Some((post, item)) = reaction_item(app, gid, r.message_id, &r.emoji).await? else {
         return Ok(());
     };
     let who = Who {
@@ -850,8 +849,7 @@ pub async fn on_reaction_remove(app: &Arc<App>, r: &ReactionRemove) -> Result<()
     if r.user_id == app.me {
         return Ok(());
     }
-    let Some((post, item)) = reaction_item(app, gid, r.message_id, &r.emoji, r.channel_id).await?
-    else {
+    let Some((post, item)) = reaction_item(app, gid, r.message_id, &r.emoji).await? else {
         return Ok(());
     };
     // Paused during an attack: the catch-up takes the role when it is over.
@@ -887,7 +885,6 @@ async fn reaction_item(
     gid: Id<GuildMarker>,
     message: Id<MessageMarker>,
     emoji: &EmojiReactionType,
-    _channel: Id<ChannelMarker>,
 ) -> Result<Option<(Post, store::Item)>> {
     if !app.cfg(gid.get()).await?.reaction_roles.enabled {
         return Ok(None);

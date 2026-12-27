@@ -65,12 +65,7 @@ fn action_log(title: &str, key: &str, who: u64, channel: u64, what: &str) -> Log
 /// The name `text` of a channel as Auto Mod's word and link filters allow it; the fallback name
 /// when they refuse it. For the first name of a channel, from the member's own names: nobody is
 /// punished for it.
-pub(crate) async fn fit_name(
-    _app: &App,
-    cfg: &GuildCfg,
-    _gid: Id<GuildMarker>,
-    text: &str,
-) -> String {
+pub(crate) fn fit_name(cfg: &GuildCfg, text: &str) -> String {
     if cfg.automod.enabled && crate::automod::name_refused(&cfg.automod, text).is_some() {
         return store::FALLBACK_NAME.into();
     }
@@ -190,7 +185,6 @@ pub(crate) async fn made(
     gid: Id<GuildMarker>,
     ch: Id<ChannelMarker>,
     owner: Id<UserMarker>,
-    _cfg: &GuildCfg,
     name: &str,
 ) {
     engine::log(app, gid, made_log(owner.get(), ch.get(), name)).await;
@@ -416,40 +410,27 @@ async fn route(
     }
     let c = ch.get() as i64;
     Ok(match (action, &i.data) {
-        ("lock" | "hide", _) if lockdown_on(app, gid).await => tell(app, gid, PROTECTING).await,
-        ("lock" | "hide", _) => {
-            let (l, h) = if action == "lock" {
-                (Some(true), None)
-            } else {
-                (None, Some(true))
-            };
-            store::set_flags(&app.pool, c, l, h).await?;
-            apply(app, gid, &store::get(&app.pool, c).await?.unwrap_or(row)).await?;
-            refresh(app, ch).await;
-            let what = if action == "lock" {
-                "The channel is locked: only invited members come in."
-            } else {
-                "The channel is hidden: only members inside and invited members see it."
-            };
-            tell(app, gid, what).await
-        }
-        ("unlock" | "show", _) => {
+        ("lock" | "hide" | "unlock" | "show", _) => {
             if lockdown_on(app, gid).await {
                 return Ok(tell(app, gid, PROTECTING).await);
             }
-            let (l, h) = if action == "unlock" {
-                (Some(false), None)
-            } else {
-                (None, Some(false))
+            let (locked, hidden, what) = match action {
+                "lock" => (
+                    Some(true),
+                    None,
+                    "The channel is locked: only invited members come in.",
+                ),
+                "hide" => (
+                    None,
+                    Some(true),
+                    "The channel is hidden: only members inside and invited members see it.",
+                ),
+                "unlock" => (Some(false), None, "The channel is unlocked."),
+                _ => (None, Some(false), "The channel is shown."),
             };
-            store::set_flags(&app.pool, c, l, h).await?;
+            store::set_flags(&app.pool, c, locked, hidden).await?;
             apply(app, gid, &store::get(&app.pool, c).await?.unwrap_or(row)).await?;
             refresh(app, ch).await;
-            let what = if action == "unlock" {
-                "The channel is unlocked."
-            } else {
-                "The channel is shown."
-            };
             tell(app, gid, what).await
         }
         ("limit", Some(InteractionData::MessageComponent(_))) => modal(
@@ -503,11 +484,7 @@ async fn claim(
     user: Id<UserMarker>,
     row: &Row,
 ) -> Result<InteractionResponse> {
-    let here = app
-        .logger
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .voice_members(gid, ch);
+    let here = engine::inside(app, gid, ch);
     if !here.contains(&user) {
         return Ok(tell(app, gid, "Join the channel to claim it.").await);
     }
@@ -552,11 +529,7 @@ async fn transfer(
     let Some(to) = picked.first().copied() else {
         return Ok(tell(app, gid, "Pick a member.").await);
     };
-    let inside = app
-        .logger
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .voice_members(gid, ch);
+    let inside = engine::inside(app, gid, ch);
     if to == by || !inside.contains(&to) {
         return Ok(tell(
             app,
