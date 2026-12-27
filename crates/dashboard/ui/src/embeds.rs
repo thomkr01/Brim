@@ -2066,13 +2066,22 @@ pub fn Embeds(
     } = ed;
     let (message_tab, preview_tab, pop_view) = ed.views();
     let base = move || format!("/api/guilds/{}/embeds", g.get_value());
+    let (failed, loaded) = (RwSignal::new(None::<String>), StoredValue::new(false));
     let load = move || {
         if g.is_disposed() {
             return;
         }
         spawn_local(async move {
             match api("GET", &base(), None).await {
-                Ok(v) => rows.set(v.as_array().cloned().unwrap_or_default()),
+                Ok(v) => {
+                    failed.try_set(None);
+                    loaded.try_set_value(true);
+                    rows.set(v.as_array().cloned().unwrap_or_default())
+                }
+                // A failed first load is no empty list: only the error shows.
+                Err(e) if loaded.try_get_value() == Some(false) => {
+                    failed.try_set(Some(e));
+                }
                 Err(e) => msg.err(e),
             }
         });
@@ -2448,6 +2457,9 @@ pub fn Embeds(
     // Only an empty list or not redraws the list, so a move keeps the open categories and focus.
     let any = Memo::new(move |_| rows.with(|r| !r.is_empty()));
     let list = move || {
+        if let Some(e) = failed.get() {
+            return view! { <p class="err">{e}</p> }.into_any();
+        }
         let n = move || rows.with(Vec::len);
         let any = any.get();
         view! {
@@ -2460,6 +2472,7 @@ pub fn Embeds(
             {(!any).then(|| view! { <Empty title="No messages yet" hint="Build your first message: a welcome, the rules or an announcement." label="Add new message" add=move || show(blank()) /> })}
             <crate::msgcats::Grouped guild=g rows cats q row changed msg />
         }
+        .into_any()
     };
     let access = expect_context::<Access>();
     let send_tab = move || {

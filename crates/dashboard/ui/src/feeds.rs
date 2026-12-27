@@ -226,6 +226,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
     let g = StoredValue::new(guild);
     let base = move || format!("/api/guilds/{}/feeds", g.get_value());
     let feeds = RwSignal::new(None::<Vec<Value>>);
+    let failed = RwSignal::new(None::<String>);
     // Deleted webhook feeds that GitHub or GitLab still calls.
     let gone = RwSignal::new(Vec::<Value>::new());
     let max = RwSignal::new(10usize);
@@ -271,8 +272,11 @@ pub fn Feeds(guild: String) -> impl IntoView {
                 Ok(v) => {
                     max.set(v["max"].as_u64().unwrap_or(10) as usize);
                     gone.set(v["gone"].as_array().cloned().unwrap_or_default());
+                    failed.set(None);
                     feeds.set(Some(v["feeds"].as_array().cloned().unwrap_or_default()))
                 }
+                // A failed first load must not show the loading sign for ever.
+                Err(e) if feeds.with_untracked(Option::is_none) => failed.set(Some(e)),
                 Err(e) => msg.err(e),
             }
         })
@@ -591,6 +595,9 @@ pub fn Feeds(guild: String) -> impl IntoView {
     };
     let list = move || {
         let Some(all) = feeds.get() else {
+            if let Some(e) = failed.get() {
+                return view! { <p class="err">{e}</p> }.into_any();
+            }
             return view! { <p><Working /></p> }.into_any();
         };
         // Channel names can arrive after the feeds: redraw then.
