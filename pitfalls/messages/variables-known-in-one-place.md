@@ -20,6 +20,10 @@ Seen: Message Builder.
 
 The CONGRATS word was a fixed first line of the ended giveaway card, so a giveaway that nobody won said CONGRATS above "Result: Nobody". *Avoid:* a line that must not show in some state is a variable alone on its line (`{ga_congrats}`, code name `congrats`, passed by `giveaways.rs`), empty in that state; `fill_text` drops a line whose variables are all empty. When a default gets a celebratory or state-bound line, search for the same pattern: a state without that fact needs its own default or an empty variable.
 
+### A kit import logged the names from before the conversion.
+
+The import converted a version 1 kit's variable names and saved the result, but built the security text's audit line from the raw kit. *Avoid:* after a conversion, read only the converted value, and build a stored shape in one function (`botmsgs::stored_shape`). Test: `security_texts_change_only_after_a_2fa_step_up`.
+
 ### A new message group needs its variables known to the logging tests (Reaction roles)
 
 `every_default_uses_only_its_variables` rejects `{e:name}` tags in a group unless `unknown_vars` exempts its key prefix, and `every_variable_has_a_name_and_example` needs every variable (also a plain `roles`) in `VAR_INFO`. *Avoid:* when you add a group of Bot Messages, run `cargo test -p brim-logging` (not only the tests with your feature's name): cargo stops at the first failing test binary in CI and hides what comes after it.

@@ -434,7 +434,7 @@ async fn save(
     if let Some(why) = problem(&key, &b.message) {
         return Err(ApiError::BadRequest(why));
     }
-    let m = json!({"content": b.message["content"].as_str().unwrap_or(""), "embeds": b.message["embeds"].as_array().cloned().unwrap_or_default()});
+    let m = stored_shape(&b.message);
     let scope = botmsg::copy_guild(&key, guild);
     let mut tx = st.db.begin().await?;
     let old = stored(&mut *tx, scope, &key).await?;
@@ -688,6 +688,11 @@ fn kit_plan(kit: &Value, existing: &[String]) -> Result<Vec<Value>, String> {
         .collect())
 }
 
+/// What a bot message keeps of what was sent: its text and embeds.
+fn stored_shape(m: &Value) -> Value {
+    json!({"content": m["content"].as_str().unwrap_or(""), "embeds": m["embeds"].as_array().cloned().unwrap_or_default()})
+}
+
 #[derive(Deserialize)]
 struct Import {
     kit: Value,
@@ -740,8 +745,7 @@ async fn kit_import(
         .execute(&mut *tx)
         .await?;
         for k in &keys {
-            let m = &kit["messages"][k];
-            let m = json!({"content": m["content"].as_str().unwrap_or(""), "embeds": m["embeds"].as_array().cloned().unwrap_or_default()});
+            let m = stored_shape(&kit["messages"][k]);
             sqlx::query(
                 "insert into bot_messages (guild_id, key, message, updated_by) values ($1, $2, $3, $4)
                  on conflict (guild_id, key) do update set message = $3, updated_by = $4, updated_at = now()",
@@ -770,8 +774,7 @@ async fn kit_import(
             .filter(|d| d.security)
         {
             let old = rows.iter().find(|r| r.0 == d.key).map(|r| &r.1);
-            let m = &b.kit["messages"][&d.key];
-            let new = json!({"content": m["content"].as_str().unwrap_or(""), "embeds": m["embeds"].as_array().cloned().unwrap_or_default()});
+            let new = stored_shape(&kit["messages"][&d.key]);
             let line = change_line(d, "imported", old, Some(&new));
             audit(&st, &s, guild, line).await?;
         }
@@ -1141,6 +1144,26 @@ mod tests {
         .await
         .unwrap();
         assert!(line.contains("was the default, now `"), "{line}");
+        // A version 1 kit is saved with today's names, and the log quotes what was saved.
+        let key = "log.anti_nuke.owner_notice";
+        let old_names = botmsg::find(key).unwrap().template.clone();
+        assert_ne!(botmsg::to_public(key, &old_names), old_names);
+        let (code, r) = send(
+            "import",
+            true,
+            json!({"kit": kit(key, &old_names), "apply": true}),
+        )
+        .await;
+        assert_eq!(code, 200, "{r}");
+        let line: String = sqlx::query_scalar(
+            "select text from dashboard_audit where guild_id = $1 and text like 'imported the security text%'
+                or guild_id = $1 and text like '% imported the security text%'",
+        )
+        .bind(g)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(!line.contains("{by}"), "{line}");
 
         // Every level may look; the list never holds a recovery text (owner decision 2026-11-21).
         for user in [owner, eo, ta, ed] {
