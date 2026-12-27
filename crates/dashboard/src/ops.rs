@@ -1186,6 +1186,11 @@ fn writes_overwrites(setting: Option<&str>) -> bool {
         LOG_FALLBACK,
         crate::overview_on::REPORT_LOG,
         brim_antinuke::security::CATCH_FILES,
+        QUARANTINE_ROLE,
+        EVERYONE_TO_MAIN,
+        crate::way_in::WAY_IN,
+        // Turning verification on runs the same Fix as `WAY_IN`.
+        "enable_verification",
     ]
     .iter()
     .any(|k| setting == Some(*k))
@@ -3217,6 +3222,20 @@ mod tests {
             assert_eq!(c["lockdown"]["main_roles"], json!([]));
         }
         wipe(&st, g).await;
+    }
+
+    /// Every Fix that writes overwrites holds the draft lock, so a waiting push pauses.
+    #[test]
+    fn fixes_that_write_overwrites_hold_the_draft_lock() {
+        for k in [
+            QUARANTINE_ROLE,
+            QUARANTINE_CHANNELS,
+            EVERYONE_TO_MAIN,
+            crate::way_in::WAY_IN,
+            "enable_verification",
+        ] {
+            assert!(writes_overwrites(Some(k)), "{k}");
+        }
     }
 
     /// A Discord stand-in for the score fixes: answers the reads `live` makes and records each

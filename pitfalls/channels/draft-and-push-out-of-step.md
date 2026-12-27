@@ -1,6 +1,6 @@
 # A draft, a page and a waiting push held different versions
 
-When: You change how Channel Setup keeps a draft, a push or the live read.
+When: You change how Channel Setup keeps a draft, a push or the live read, or add a Fix.
 Do: Tag each stored read with its push mark. Read the draft again while a push waits and when it ends. Join payloads with `push_queue::merged`. Answer `Conflict` before any other check. Set `Item.clean` for a full access.
 Why: A push changes the server while three places keep an older copy.
 Check: none for the whole kind, because each test covers one case. The cases name their tests.
@@ -35,3 +35,7 @@ The bot clears `tickets.category` when its category is deleted. A page loaded be
 ### After a push, an edit could show the server as it was before the push.
 
 An edit works on the stored Discord read (`ops::live_edit`). A read older than 20 s is renewed in the background. A background read that started before the push ended finished after it and stored the old server, so for about 20 s the page showed the old channels again (display only; Push reads fresh). With the bot running the push, the dashboard does not see the end at once. *Avoid:* each stored read keeps the push mark it was taken under (`push_mark`: the push job that took the draft, and whether it still runs). An edit uses a stored read only with the same mark. A read stores itself only when the mark did not change while it read. Tested in `draft_is_saved_discarded_and_pushed_only_when_safe`.
+
+### Some Overview Fixes wrote overwrites while a push could run.
+
+The quarantine role, @everyone and verification Fixes were not in `writes_overwrites`, so a waiting push did not pause and could write a channel from the state before the Fix. *Avoid:* a new Fix that writes an overwrite goes into that list. Test: `fixes_that_write_overwrites_hold_the_draft_lock`.
