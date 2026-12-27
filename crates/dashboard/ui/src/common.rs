@@ -2316,6 +2316,22 @@ pub fn guard<T>(
     }
 }
 
+/// Starts `fut` at once and gives its result when awaited: for requests that do not need each other.
+pub(crate) fn start<T: 'static>(
+    fut: impl std::future::Future<Output = T> + 'static,
+) -> impl std::future::Future<Output = T> {
+    let out = std::rc::Rc::new(std::cell::Cell::new(None));
+    let set = out.clone();
+    let done = wasm_bindgen_futures::future_to_promise(async move {
+        set.set(Some(fut.await));
+        Ok(wasm_bindgen::JsValue::UNDEFINED)
+    });
+    async move {
+        let _ = wasm_bindgen_futures::JsFuture::from(done).await;
+        out.take().expect("set before the promise ends")
+    }
+}
+
 /// "Working" animation: four dots in the logo colours that swap corners, and a fun word that
 /// changes every 4 s (2 s changed too fast, owner decision 2026-11-18).
 #[component]

@@ -594,8 +594,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         }
         let (p, gid) = (path(), g.get_value());
         leptos::task::spawn_local(async move {
+            let d = start(async move { api("GET", &format!("/api/guilds/{gid}/discord"), None).await });
             let r = api("GET", &p, None).await;
-            let d = api("GET", &format!("/api/guilds/{gid}/discord"), None).await;
+            let d = d.await;
             if data.is_disposed() {
                 return;
             }

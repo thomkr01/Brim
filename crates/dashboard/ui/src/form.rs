@@ -1469,6 +1469,11 @@ pub fn Section(
     let (g, n) = (guild.clone(), name.clone());
     let gs = StoredValue::new(guild.clone());
     spawn_local(async move {
+        // The three reads need nothing from each other, so they run together.
+        let url = format!("/api/guilds/{g}/schema");
+        let schema = start(async move { api("GET", &url, None).await });
+        let url = format!("/api/guilds/{g}/discord");
+        let names = start(async move { api("GET", &url, None).await });
         let r = api("GET", &format!("/api/guilds/{g}/config"), None).await;
         // Leaving the page while a request runs disposes the signals, and reading one then panics.
         if val.is_disposed() {
@@ -1500,7 +1505,7 @@ pub fn Section(
             }
         }
         // Missing schema/discord data degrades to the raw editor.
-        let s = api("GET", &format!("/api/guilds/{g}/schema"), None).await;
+        let s = schema.await;
         if val.is_disposed() {
             return;
         }
@@ -1521,7 +1526,7 @@ pub fn Section(
                         })
                 };
                 // The channel and role names come before the fields: drawn first, a set channel showed "none" until they came.
-                let d = api("GET", &format!("/api/guilds/{g}/discord"), None).await;
+                let d = names.await;
                 if val.is_disposed() {
                     return;
                 }
