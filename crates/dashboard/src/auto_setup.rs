@@ -1715,24 +1715,23 @@ impl Run {
             }
         }
         keep_picked(&mut tx, guild, plan, &latest, &picked, level).await?;
-        p.saved = true;
+        // `saved` is set after the commit: a failure before it leaves the save for `end`.
+        let mut now_saved = p.clone();
+        now_saved.saved = true;
         let mine = sqlx::query(
             "UPDATE auto_setup_runs SET progress = $3, updated_at = now() WHERE guild_id = $1 AND run = $2",
         )
         .bind(guild)
         .bind(self.run)
-        .bind(json!(p))
+        .bind(json!(now_saved))
         .execute(&mut *tx)
         .await?;
         if mine.rows_affected() == 0 {
-            p.saved = false;
             self.pace.halt.store(LOST, SeqCst);
             return Err(ApiError::Internal(Halted.into()));
         }
-        if let Err(e) = tx.commit().await {
-            p.saved = false;
-            return Err(e.into());
-        }
+        tx.commit().await?;
+        *p = now_saved;
         if again {
             brim_core::verify_pass::ask(&st.db, guild).await?;
         }

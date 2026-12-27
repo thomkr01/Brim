@@ -570,6 +570,46 @@ async fn cut_at(
     w.st.db.clone()
 }
 
+/// The database refuses the write that says the settings are saved: nothing was saved then, so the
+/// end of the run saves them.
+#[tokio::test]
+async fn a_refused_progress_write_does_not_count_as_saved() {
+    let Some(w) = World::new(90, json!({"world": "new"})).await else {
+        return;
+    };
+    let g = w.g;
+    let ddl = |q: String| {
+        let db = w.st.db.clone();
+        async move {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(q))
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+    };
+    let drop = format!(
+        "drop trigger if exists refuse_{g} on auto_setup_runs;
+         drop function if exists refuse_{g}; drop sequence if exists refuse_{g}_n"
+    );
+    ddl(drop.clone()).await;
+    ddl(format!(
+        "create sequence refuse_{g}_n;
+         create function refuse_{g}() returns trigger language plpgsql as $$ begin
+           if nextval('refuse_{g}_n') = 1 then raise exception 'refused'; end if;
+           return new; end $$;
+         create trigger refuse_{g} before update on auto_setup_runs for each row
+           when (new.guild_id = {g} and new.progress->>'saved' = 'true')
+           execute function refuse_{g}()"
+    ))
+    .await;
+    assert_eq!(w.start(one_click()).await.unwrap()["started"], true);
+    let v = w.ended().await;
+    ddl(drop).await;
+    // Verification goes on later in the run, so it stays off; the rest is saved.
+    assert_eq!(v["state"], "failed", "{v:#}");
+    assert_eq!(w.config().await["antinuke"]["enabled"], true, "{v:#}");
+}
+
 /// A server with roles and channels of its own: the roles above Brim's are said before the first
 /// change, and the setup goes on when the person knows; what the owner made stays as it is.
 #[tokio::test]

@@ -30,6 +30,10 @@ A "once" schedule that waited out a pause was claimed with `last_clock = now()`.
 
 The end job saved the winners, then posted them and queued the DMs. A restart between the two left winners nobody was told about, and the retry saw the draw as done. *Avoid:* the save of a result queues its follow-up jobs (announcement, one DM per winner) in the same transaction (`giveaways::save_draw`). A DM job checks that the member is still a winner, and DM jobs run spawned (`scheduler::SPAWNED`), so 100 DMs do not hold back unbans. A cancel drops the end job only when it changed the row, so it never takes the retry from a running draw.
 
+### A saved flag in memory was set before the commit.
+
+Auto Setup set `saved` on its progress and then wrote the row. A database error at that write rolled the settings back, but the flag stayed, so the end of the run did not save them again. *Avoid:* write a clone with the flag and take it over only after `commit`. Test: `a_refused_progress_write_does_not_count_as_saved`.
+
 ### A schedule's claim moved `next_at` before the send, so an error after it lost a one-time schedule silently.
 
 *Avoid:* an unread saver level after the claim sets the rule's `issue` with the reason. Nothing is paused.
