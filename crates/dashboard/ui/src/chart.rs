@@ -95,23 +95,14 @@ pub fn display_name(k: &str) -> String {
     }
     // An action is named like the others (Ban, Kick), not like its page ("Quarantined").
     if k == "quarantine" {
-        return words(k);
+        return crate::common::sentence(k);
     }
     let page = crate::title(k);
     if page == k.replace('_', " ") {
-        words(k)
+        crate::common::sentence(k)
     } else {
         page
     }
-}
-
-/// The words of a key: `raid_caught` reads "Raid caught".
-fn words(k: &str) -> String {
-    let mut s = k.replace('_', " ");
-    if let Some(c) = s.get_mut(0..1) {
-        c.make_ascii_uppercase();
-    }
-    s
 }
 
 const MONTHS: [&str; 12] = [
