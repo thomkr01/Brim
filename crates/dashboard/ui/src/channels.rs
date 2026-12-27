@@ -1299,13 +1299,17 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     // The page reads the server's answer again, unless an edit is on its way: that edit is newer.
     // A page left open while a push ended (or while someone else edited) would otherwise send its old
     // draft back with the next edit, for example an icon that was sent already (PITFALLS.md).
+    // Coming back to the window fires two events: one read for both.
+    let reading = StoredValue::new(false);
     let refresh = move || {
-        if data.is_disposed() || pending.get_untracked() {
+        if data.is_disposed() || pending.get_untracked() || reading.get_value() {
             return;
         }
+        reading.set_value(true);
         let (p, n) = (path(), seq.get_value());
         leptos::task::spawn_local(async move {
             let r = api("GET", &p, None).await;
+            let _ = reading.try_set_value(false);
             if data.is_disposed() || seq.get_value() != n || pending.get_untracked() {
                 return;
             }
