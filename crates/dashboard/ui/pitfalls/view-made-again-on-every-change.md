@@ -89,6 +89,10 @@ The editor showed the text above the embed only while it had text. When a person
 
 `module_of(.., |k| access.of(k) ..)` ran inside the `move ||` that builds the page, so it tracked `access.pages`; access is fetched again on each page change, so the page was rebuilt a moment after it appeared and typed text was lost. The `page_access` memo exists to prevent this. *Avoid:* inside the route closure read access only through `page_access`; wrap any other access read in `untrack(..)`.
 
+### The month calendar jumped to this month after each pick
+
+The closure that listed the time lines read the whole rule for their count, so each edit built every line again, with a new month state and no keyboard focus. *Avoid:* a list or a part that holds its own state gets its count and its kind through a `Memo`.
+
 ### The rescue key button kept its first label
 
 `busy_label` takes a fixed text. A label picked with `signal.get()` in its argument is read once, when the view is built, so the Rescue key button said "Make rescue key" when a key already existed.

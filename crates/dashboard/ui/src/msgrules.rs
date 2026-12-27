@@ -212,7 +212,9 @@ pub(crate) fn line_view(
 ) -> impl IntoView {
     let get = move |k: &'static str| rule.with(|r| r["spec"]["lines"][i][k].clone());
     let set = move |k: &'static str, v: Value| rule.update(|r| r["spec"]["lines"][i][k] = v);
-    let kind = move || get("kind").as_str().unwrap_or("daily").to_string();
+    // Memos here and for the line count: another edit must not build the inputs and the month
+    // calendar again, as the calendar would jump back to this month.
+    let kind = Memo::new(move |_| get("kind").as_str().unwrap_or("daily").to_string());
     let tz = move || rule.with(|r| r["spec"]["tz"].as_str().unwrap_or("UTC").to_string());
     let time_box = move || {
         view! {
@@ -224,9 +226,9 @@ pub(crate) fn line_view(
         <div class="rline">
             <div class="row">
                 <select aria-label="kind of time" disabled=locked on:change=move |e| { let k = event_target_value(&e); rule.update(|r| r["spec"]["lines"][i] = new_line(&k)) }>
-                    {KINDS.into_iter().filter(|(k, _)| messages || *k != "messages").map(|(k, t)| view! { <option value=k selected=move || kind() == k>{t}</option> }).collect_view()}
+                    {KINDS.into_iter().filter(|(k, _)| messages || *k != "messages").map(|(k, t)| view! { <option value=k selected=move || kind.get() == k>{t}</option> }).collect_view()}
                 </select>
-                {move || match kind().as_str() {
+                {move || match kind.get().as_str() {
                     "once" => view! {
                         <input type="date" aria-label="date" class:need=move || get("date").as_str().is_none_or(str::is_empty) disabled=locked
                             prop:value=move || get("date").as_str().unwrap_or("").to_string() on:change=move |e| set("date", json!(event_target_value(&e))) />
@@ -270,9 +272,9 @@ pub(crate) fn line_view(
                 }}
                 <crate::common::CloseButton label="remove this time" disabled={move || locked.get() || rule.with(|r| r["spec"]["lines"].as_array().map_or(0, Vec::len) <= 1)} on:click=move |_| rule.update(|r| { if let Some(a) = r["spec"]["lines"].as_array_mut() { if i < a.len() { a.remove(i); } } }) />
             </div>
-            {move || (kind() == "monthly").then(|| month_calendar(rule, i, locked))}
+            {move || (kind.get() == "monthly").then(|| month_calendar(rule, i, locked))}
             <p class="muted small nexts">{move || {
-                if kind() == "messages" {
+                if kind.get() == "messages" {
                     return "Sends after every N member messages (bots and webhooks do not count). The count starts again when Brim restarts.".to_string();
                 }
                 let n = next.with(|v| v["lines"][i]["next"].as_array().cloned().unwrap_or_default());
@@ -358,6 +360,7 @@ pub fn automate_tab(
                     .get()
                     .map(|w| format!("The message is not ready: {w}"))
             } else {
+        let count = Memo::new(move |_| r.with(|v| v["spec"]["lines"].as_array().map_or(0, Vec::len)));
                 None
             }
         })
@@ -419,7 +422,7 @@ pub fn automate_tab(
                     <Tip text="Times are in this zone, so 09:00 stays 09:00 when summer time starts or ends. It starts as your browser's zone." icon="info" />
                 </div>
                 <div class="rlines">
-                    {move || (0..r.with(|v| v["spec"]["lines"].as_array().map_or(0, Vec::len))).map(|i| line_view(r, i, next, locked, true)).collect_view()}
+                    {move || (0..count.get()).map(|i| line_view(r, i, next, locked, true)).collect_view()}
                 </div>
                 <div class="row">
                     <AddButton label="Add time" attr:disabled=move || r.with(|v| v["spec"]["lines"].as_array().map_or(0, Vec::len) >= 10)

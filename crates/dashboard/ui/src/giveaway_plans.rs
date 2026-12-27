@@ -40,7 +40,7 @@ pub fn When(d: RwSignal<Value>, url: String) -> impl IntoView {
         });
     });
     let zone_list = StoredValue::new(zones());
-    let count = move || d.with(|v| v["spec"]["lines"].as_array().map_or(0, Vec::len));
+    let count = Memo::new(move |_| d.with(|v| v["spec"]["lines"].as_array().map_or(0, Vec::len)));
     view! {
         <h3>"When"</h3>
         <div class="row"><label>"Time zone"</label>
@@ -48,8 +48,8 @@ pub fn When(d: RwSignal<Value>, url: String) -> impl IntoView {
                 get=Signal::derive(move || d.with(|v| s(&v["spec"]["tz"])))
                 set=Callback::new(move |z: String| d.update(|v| v["spec"]["tz"] = json!(z)))
                 none="choose a time zone" label="time zone" /></div>
-        <div class="rlines">{move || (0..count()).map(|i| line_view(d, i, next, Signal::derive(|| false), false)).collect_view()}</div>
-        <div class="row"><AddButton label="Add time" attr:disabled=move || { count() >= 10 }
+        <div class="rlines">{move || (0..count.get()).map(|i| line_view(d, i, next, Signal::derive(|| false), false)).collect_view()}</div>
+        <div class="row"><AddButton label="Add time" attr:disabled=move || { count.get() >= 10 }
             on:click=move |_| d.update(|v| if let Some(a) = v["spec"]["lines"].as_array_mut() { a.push(new_line("daily")) }) /></div>
         <div class="row"><label for="gw-wait">"Wait for the last giveaway"</label>
             <input id="gw-wait" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["wait_for_end"] == true)
