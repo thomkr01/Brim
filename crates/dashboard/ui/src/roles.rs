@@ -338,13 +338,14 @@ where
     };
     let file = NodeRef::<leptos::html::Input>::new();
     let pick = move |_| {
-        let Some(f) = file
-            .get_untracked()
-            .and_then(|i| i.files())
-            .and_then(|l| l.get(0))
-        else {
+        let Some(input) = file.get_untracked() else {
             return;
         };
+        let Some(f) = input.files().and_then(|l| l.get(0)) else {
+            return;
+        };
+        // So the same file can be picked again, for example after "Remove".
+        input.set_value("");
         if !matches!(f.type_().as_str(), "image/png" | "image/jpeg") {
             return msg.err("Only PNG and JPEG images can be used.");
         }

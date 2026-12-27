@@ -313,7 +313,7 @@ pub fn CaseList(guild: String) -> impl IntoView {
             {chips(state, &[("", "All"), ("open", "Active"), ("closed", "Closed")], first)}
             <select aria-label="case type" on:change=move |e| { kind.set(event_target_value(&e)); first() }>
                 <option value="">"Any type"</option>
-                {CASE_KINDS.map(|k| view! { <option value=k>{crate::common::sentence(k)}</option> }).to_vec()}
+                {CASE_KINDS.map(|k| view! { <option value=k prop:selected=move || kind.get() == k>{crate::common::sentence(k)}</option> }).to_vec()}
             </select>
             {crate::form::one_member(q)}
             {export_csv(list, "cases", &["case_no", "kind", "user_id", "mod_id", "reason", "proofs", "points", "active", "at"], msg)}
