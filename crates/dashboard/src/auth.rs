@@ -515,10 +515,6 @@ pub(crate) async fn prune_sessions_hourly(db: sqlx::PgPool) {
 }
 
 pub async fn me(State(st): State<AppState>, s: Sess) -> Result<Json<serde_json::Value>, ApiError> {
-    let csrf = sqlx::query_scalar::<_, String>("select csrf from dash_session where id = $1")
-        .bind(&s.id)
-        .fetch_one(&st.db)
-        .await?;
     let enrolled =
         sqlx::query_scalar::<_, bool>("select confirmed from dash_totp where user_id = $1")
             .bind(s.user_id)
@@ -526,7 +522,7 @@ pub async fn me(State(st): State<AppState>, s: Sess) -> Result<Json<serde_json::
             .await?
             .unwrap_or(false);
     Ok(Json(
-        json!({"user_id": s.user_id.to_string(), "username": s.username, "csrf": csrf, "totp_enrolled": enrolled, "stepped_up": s.stepped_up,
+        json!({"user_id": s.user_id.to_string(), "username": s.username, "csrf": s.csrf, "totp_enrolled": enrolled, "stepped_up": s.stepped_up,
             "step_up_guild": s.step_up_guild.filter(|_| s.stepped_up).map(|g| g.to_string()),
             "bot_owner": crate::update::is_bot_owner(&st, &s).await,
             "support_url": brim_core::SUPPORT_INVITE, "support_name": brim_core::SUPPORT_NAME}),

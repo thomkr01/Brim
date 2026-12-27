@@ -404,12 +404,13 @@ pub async fn page_access(
     if waited {
         forget_missing(&st, guild);
     }
-    let level = level_of(&st, &s, guild).await?;
-    // Trusted admins too: View Staff Activity is the one permit their level does not imply.
-    let perms = if level == Level::Owner {
-        vec![]
-    } else {
-        permit_perms(&st, &s, guild).await?
+    let (level, held) = access_of(&st, &s, guild).await?;
+    // Trusted admins too: View Staff Activity is the one permit their level does not imply, and
+    // `access_of` reads no permits for them.
+    let perms = match level {
+        Level::Owner => vec![],
+        Level::Admin => permit_perms(&st, &s, guild).await?,
+        _ => held,
     };
     let mut pages: serde_json::Map<String, Value> = access::PAGES
         .iter()
