@@ -1589,39 +1589,23 @@ pub async fn queue_post(
     Ok(n == 1)
 }
 
-/// A role that a restore made again: the rules and the winner role of the running giveaways and
-/// of the templates and plans name the new id.
+/// A role that a restore made again: the rules and the extras (winner role, pinged roles) of the
+/// running giveaways and of the templates and plans name the new id. Returns the changed rows. A
+/// saved id is a quoted string in the JSON, so a text swap cannot hit another number.
 pub async fn relink_roles(pool: &PgPool, guild: i64, old: i64, new: i64) -> Result<u64> {
     let mut n = 0;
     for (table, only) in [
         ("giveaways", "AND status = 'running'"),
         ("giveaway_plans", ""),
     ] {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {table} SET extras = jsonb_set(extras, '{{winner_role}}', to_jsonb($3::text))
-             WHERE guild_id = $1 {only} AND extras->>'winner_role' = $2::text"
-        )))
-        .bind(guild)
-        .bind(old.to_string())
-        .bind(new.to_string())
-        .execute(pool)
-        .await?;
         n += sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {table} SET req = req
-               || jsonb_build_object('required', COALESCE((SELECT jsonb_agg(CASE WHEN x = to_jsonb($2::text)
-                    THEN to_jsonb($3::text) ELSE x END) FROM jsonb_array_elements(req->'required') x), '[]'))
-               || jsonb_build_object('blocked', COALESCE((SELECT jsonb_agg(CASE WHEN x = to_jsonb($2::text)
-                    THEN to_jsonb($3::text) ELSE x END) FROM jsonb_array_elements(req->'blocked') x), '[]'))
-               || jsonb_build_object('bypass', COALESCE((SELECT jsonb_agg(CASE WHEN x = to_jsonb($2::text)
-                    THEN to_jsonb($3::text) ELSE x END) FROM jsonb_array_elements(req->'bypass') x), '[]'))
-               || jsonb_build_object('extra', COALESCE((SELECT jsonb_agg(CASE WHEN x->>'role' = $2::text
-                    THEN jsonb_set(x, '{{role}}', to_jsonb($3::text)) ELSE x END)
-                    FROM jsonb_array_elements(req->'extra') x), '[]'))
-             WHERE guild_id = $1 {only} AND strpos(req::text, '\"' || $2::text || '\"') > 0"
+            "UPDATE {table} SET extras = replace(extras::text, $2, $3)::jsonb,
+               req = replace(req::text, $2, $3)::jsonb
+             WHERE guild_id = $1 {only} AND strpos(extras::text || req::text, $2) > 0"
         )))
         .bind(guild)
-        .bind(old.to_string())
-        .bind(new.to_string())
+        .bind(format!("\"{old}\""))
+        .bind(format!("\"{new}\""))
         .execute(pool)
         .await?
         .rows_affected();
@@ -2684,6 +2668,7 @@ mod tests {
         let n = New {
             extras: Extras {
                 winner_role: Some(r(11)),
+                ping_roles: vec![r(11), r(12)],
                 reaction: true,
                 ..Extras::default()
             },
@@ -2693,6 +2678,7 @@ mod tests {
         relink_roles(&pool, gid, 11, 21).await.unwrap();
         let x = get(&pool, gid, h.id).await.unwrap().unwrap().extras.0;
         assert_eq!(x.winner_role, Some(r(21)));
+        assert_eq!(x.ping_roles, [r(21), r(12)]);
         let off = Extras {
             reaction: false,
             thread: true,

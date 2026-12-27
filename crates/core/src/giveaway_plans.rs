@@ -941,6 +941,7 @@ mod tests {
         let mut s = save_of("Hourly", hourly());
         s.req.required = vec![Id::new(5)];
         s.extras.winner_role = Some(Id::new(5));
+        s.extras.ping_roles = vec![Id::new(5)];
         let p = save(&pool, g, None, &s, 9, Utc::now())
             .await
             .unwrap()
@@ -960,6 +961,7 @@ mod tests {
         );
         assert_eq!(a.req.required, vec![Id::new(6)]);
         assert_eq!(a.extras.winner_role, Some(Id::new(6)));
+        assert_eq!(a.extras.ping_roles, [Id::new(6)]);
         assert_eq!(a.channel_id, Some(3));
         assert_eq!(b.req.blocked, vec![Id::new(6)]);
         assert_eq!(channel_gone(&pool, g, 3, "gone").await.unwrap(), 1);

@@ -14,6 +14,14 @@ The id map of a restore also names each role that it found in its place, as an e
 *Avoid:* a user of an id map skips the entries where the old id and the new id are the same.
 *Check:* `a_role_made_again_gets_its_channels_back` compares the permissions of @everyone after the unlock.
 
+### A restored channel left its feeds broken, and a giveaway kept an old ping role
+
+A deleted channel marks its feeds as broken. A restore made the channel again and moved stickies, tickets and giveaways to the new id, but no feed: it posted nothing until staff picked the channel by hand. A giveaway moved its winner role and its rules, but not its ping roles.
+
+*Avoid:* `relink` in crates/bot/src/relink.rs also calls `feeds::relink`, which moves each id of a feed and ends the fault that the deletion set. `relink_roles` of the giveaways replaces the id in the whole stored text, so a new field is included.
+
+*Check:* `a_feed_follows_its_channel_through_a_restore`, `restores_deletes_and_lost_rights_reach_plans`.
+
 ### A role from before the lock came back open
 
 A main role was deleted, then the server was locked, and then a restore made the role again. The lock did not know the role, so the role came back with the backup's permissions and members with it could write. `relink_roles` moved only the entries that a lock already had. A staff role that came back in the same way could not write during the lock.

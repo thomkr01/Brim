@@ -23,6 +23,9 @@ pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>, im
     crate::msgrules::relink(app, gid, &map).await;
     crate::giveaways::relink(app, gid, &map).await;
     crate::tickets::relink(app, gid, &map).await;
+    if let Err(e) = crate::feeds::relink(app, gid, &map).await {
+        tracing::warn!(?e, %gid, "moving feeds to recreated channels failed");
+    }
     if let Err(e) = given_roles(app, gid, &map).await {
         tracing::warn!(?e, %gid, "moving given roles to recreated roles failed");
     }

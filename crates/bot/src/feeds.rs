@@ -27,7 +27,10 @@ use std::{
 };
 use twilight_model::{
     channel::message::AllowedMentions,
-    id::{marker::WebhookMarker, Id},
+    id::{
+        marker::{GuildMarker, WebhookMarker},
+        Id,
+    },
 };
 
 /// Posts per feed per check; newer items past this are counted, not posted.
@@ -1002,6 +1005,43 @@ pub(crate) async fn events_round(
     Ok(())
 }
 
+/// A channel or role that a restore made again (old id -> new id): the feeds post there and ping it
+/// as before, and a feed that stopped because its channel was deleted goes on.
+pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -> Result<()> {
+    let guild = gid.get() as i64;
+    for (old, new) in map {
+        // A saved id in `routes` is a quoted string, so the text swap cannot hit another number.
+        sqlx::query(
+            "update feeds set
+               channel_id = case when channel_id = $2 then $3 else channel_id end,
+               ping_role = case when ping_role = $2 then $3 else ping_role end,
+               routes = replace(routes::text, $4, $5)::jsonb,
+               state = case when channel_id = $2 and state = 'broken'
+                 and last_error like 'the channel was deleted%' then 'on' else state end,
+               last_error = case when channel_id = $2
+                 and last_error like 'the channel was deleted%' then null else last_error end
+             where guild_id = $1 and (channel_id = $2 or ping_role = $2 or strpos(routes::text, $4) > 0)",
+        )
+        .bind(guild)
+        .bind(*old as i64)
+        .bind(*new as i64)
+        .bind(format!("\"{old}\""))
+        .bind(format!("\"{new}\""))
+        .execute(&app.pool)
+        .await?;
+        sqlx::query(
+            "update feed_events e set channel_id = $3 from feeds f
+             where f.id = e.feed_id and f.guild_id = $1 and e.channel_id = $2 and not e.done",
+        )
+        .bind(guild)
+        .bind(*old as i64)
+        .bind(*new as i64)
+        .execute(&app.pool)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Feeds whose channel was deleted: broken, with the reason.
 pub async fn channel_deleted(app: &App, channel: u64) -> Result<()> {
     sqlx::query(
@@ -1027,6 +1067,59 @@ mod tests {
             unusable(&Err(Fail::Post("the channel was deleted".into()))),
             Some("the channel was deleted")
         );
+    }
+
+    /// A restore makes a feed's channel and ping role again: the feed goes on there. A paused feed
+    /// stays paused, and one that broke for another reason stays broken.
+    #[tokio::test]
+    async fn a_feed_follows_its_channel_through_a_restore() {
+        let Some(t) = crate::test_support::T::new(322).await else {
+            return;
+        };
+        let (gid, g) = (t.g(0), t.g(0).get() as i64);
+        let (old, new, role) = (t.base + 21, t.base + 22, t.base + 23);
+        t.exec("DELETE FROM feeds WHERE guild_id = $1").await;
+        sqlx::query(
+            "INSERT INTO feeds (guild_id, channel_id, kind, target, ping_role, routes, state, last_error, created_by)
+             SELECT $1, $2, 'rss', x[1], $3, jsonb_build_object('push', $2::text), x[2], x[3], 1
+             FROM unnest(ARRAY['a', 'b', 'c'], ARRAY['on', 'paused', 'broken'], ARRAY[NULL, NULL, 'bad address'])
+               AS u(a, b, c), LATERAL (SELECT ARRAY[a, b, c]) AS y(x)",
+        )
+        .bind(g)
+        .bind(old as i64)
+        .bind(role as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        channel_deleted(&t.app, old).await.unwrap();
+        sqlx::query(
+            "UPDATE feeds SET last_error = 'bad address' WHERE guild_id = $1 AND target = 'c'",
+        )
+        .bind(g)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        let map = HashMap::from([(old, new), (role, role + 1)]);
+        crate::relink::relink(&t.app, gid, &map, &Default::default()).await;
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT concat_ws(' ', target, channel_id, ping_role, routes->>'push', state, last_error)
+             FROM feeds WHERE guild_id = $1 ORDER BY target",
+        )
+        .bind(g)
+        .fetch_all(&t.app.pool)
+        .await
+        .unwrap();
+        let want = |target: &str, state: &str| format!("{target} {new} {} {new} {state}", role + 1);
+        assert_eq!(
+            rows,
+            [
+                want("a", "on"),
+                want("b", "paused"),
+                want("c", "broken bad address")
+            ]
+        );
+        t.exec("DELETE FROM feeds WHERE guild_id = $1").await;
+        t.cleanup().await;
     }
 
     #[test]
