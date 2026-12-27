@@ -1,6 +1,7 @@
 //! Raider List pages: a server's Matches tab, the bot owner's review page (#/raiders) and a listed
 //! user's own appeal page (#/raider-appeal). All text from users is shown as plain text.
 use crate::common::*;
+use crate::datareq::when;
 use crate::records::{export_csv, fetch, named, pager};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
@@ -9,12 +10,6 @@ const CATEGORIES: [&str; 4] = ["nuke", "raid", "scam", "spam"];
 
 fn s(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
-}
-
-fn when(v: &Value) -> String {
-    v.as_str()
-        .map(|t| t.chars().take(16).collect::<String>().replace('T', " "))
-        .unwrap_or_default()
 }
 
 fn enc(v: &str) -> String {

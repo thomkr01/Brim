@@ -7,10 +7,13 @@ fn s(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
+/// The time of an API value, or "never" without one.
 fn when(v: &Value) -> String {
-    v.as_str()
-        .map(|t| t.chars().take(16).collect::<String>().replace('T', " "))
-        .unwrap_or_else(|| "never".into())
+    if v.is_string() {
+        crate::datareq::when(v)
+    } else {
+        "never".into()
+    }
 }
 
 /// Not revoked and not past its 90 days.

@@ -493,7 +493,7 @@ pub fn Update() -> impl IntoView {
         let rows = builds.into_iter().enumerate().filter(|(_, b)| b["sha"].as_str() != Some(cur.as_str()) && b["sha"].as_str() != Some(newest.as_str())).map(|(i, b)| {
             let older = at_cur.is_some_and(|c| i > c);
             let sha = b["sha"].as_str().unwrap_or("").to_string();
-            let at = b["at"].as_str().unwrap_or("").replace('T', " ").chars().take(16).collect::<String>();
+            let at = crate::datareq::when(&b["at"]);
             let (pick, mine) = (sha.clone(), sha.clone());
             let named = b["version"].as_str().map_or_else(|| short(&b["sha"]), String::from);
             // One row: version and date on the left (they wrap inside), Install on the right, at every width.
