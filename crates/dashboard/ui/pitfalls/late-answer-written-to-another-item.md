@@ -11,3 +11,7 @@ Seen: web app.
 ### A reply was written into the message opened after it.
 
 `save` wrote `cur` after its awaits, so switching to another message mid-save put the first one's id and Sent state into the second. *Avoid:* an async reply checks that the same item is still open (an open counter) before it writes page state.
+
+### An older preview or statistics answer replaced a newer one
+
+Each choice in the layout file box sent a new preview, and each pick on the statistics page a new load, with no request number. The list could show one choice while Load, or the picker, held another. *Avoid:* count the requests in a `StoredValue` and drop every answer that is not the newest.

@@ -40,6 +40,10 @@ The setup page asks every 10 seconds if a block is gone. One flag stopped a seco
 Buttons with no busy flag (Lockdown Lock and Unlock, Add note, the Appeals blacklist) sent twice on a double click; a failed load of names or permits left empty pickers with no message.
 *Avoid:* a button that posts uses `common::guard(busy, fut)` with `disabled=busy`; a load that can fail shows its error (`msg.err`) and never an empty list.
 
+### A second layout change undid the first
+
+Each Hide, Move or Add back built the new layout from the one on the page, which changed only after the save and two reads. *Avoid:* set the saved value on the page as soon as the save is good, and turn the buttons off while it runs.
+
 ### A slow action needs a pending state: A slow button showed nothing for 2-3 s
 
 - **A slow button showed nothing for 2-3 s** (`update.rs`, the server asks GitHub first). *Avoid:* use `busy_label`; set busy before the request so the button shows the working sign and is disabled from the click. Clear it on a refusal (a 2FA retry can click); keep it until the next answer shows the queued run.

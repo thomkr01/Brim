@@ -115,8 +115,12 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
         }
     });
     let body = move || json!({"file": file.get_untracked(), "mode": mode.get_untracked(), "settings": with_brim.get_untracked()});
+    // Only the newest preview counts: an older answer could show less than Load would do.
+    let seq = StoredValue::new(0u32);
     let ask = move || {
         let (g, b) = (guild.get_value(), body());
+        seq.update_value(|n| *n += 1);
+        let mine = seq.get_value();
         busy.set(true);
         spawn_local(async move {
             let got = api(
@@ -125,6 +129,9 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
                 Some(b),
             )
             .await;
+            if seq.try_get_value() != Some(mine) {
+                return;
+            }
             busy.set(false);
             match got {
                 Ok(p) => preview.set(Some(p)),

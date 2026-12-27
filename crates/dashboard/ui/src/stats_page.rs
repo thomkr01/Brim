@@ -336,7 +336,15 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
     let top = RwSignal::new(Value::Null);
     let only = RwSignal::new(String::new());
 
+    // Only the newest load counts: an older answer can hold another layout or another server.
+    let seq = StoredValue::new(0u32);
     let load = move || {
+        if g.is_disposed() {
+            return;
+        }
+        seq.update_value(|n| *n += 1);
+        let mine = seq.get_value();
+        let one = only.get_untracked();
         spawn_local(async move {
             let base = if owner {
                 "/api/stats".to_string()
@@ -347,19 +355,22 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                 Ok(v) => Layout::from_json(&v),
                 Err(e) => return msg.err(e),
             };
+            if seq.try_get_value() != Some(mine) {
+                return;
+            }
             // One call for every card that could show: it also says which kinds were ever counted.
             let cards = lay.candidates(owner);
             let mut body = json!({ "cards": cards.iter().map(Item::ask).collect::<Vec<_>>() });
-            let one = only.get_untracked();
             if owner && !one.is_empty() {
                 // A number, not text: the route reads a server id.
                 body["guild"] = one.parse::<i64>().map_or(Value::Null, |g| json!(g));
             }
-            match api("POST", &format!("{base}/batch"), Some(body)).await {
+            let answer = api("POST", &format!("{base}/batch"), Some(body)).await;
+            if seq.try_get_value() != Some(mine) {
+                return;
+            }
+            match answer {
                 Ok(v) => {
-                    if loaded.is_disposed() {
-                        return;
-                    }
                     let got = v["cards"].as_array().cloned().unwrap_or_default();
                     answers.set(cards.iter().map(|c| c.id.clone()).zip(got).collect());
                     ever.set(
@@ -399,6 +410,8 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
             .await
             {
                 Ok(_) => {
+                    // At once: the next change must build on this one, not on what `load` reads.
+                    layout.try_set(l);
                     saving.try_set(false);
                     // The form stays open when its save is refused.
                     if form {
@@ -442,9 +455,14 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                 .yes("Reset")
                 .danger(),
             move |_| {
+                saving.set(true);
+                let path = layout_path(owner, &g.get_value());
                 spawn_local(async move {
-                    match api("DELETE", &layout_path(owner, &g.get_value()), None).await {
+                    let answer = api("DELETE", &path, None).await;
+                    saving.try_set(false);
+                    match answer {
                         Ok(_) => {
+                            layout.try_set(Layout::default());
                             msg.done("Back to the premade graphs.");
                             load()
                         }
@@ -600,10 +618,10 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                 <Show when=admin>
                     <div class="row">
                         {known.then(|| view! { <button class="ghost" on:click=move |_| open_form(Edit::of(&item.get_value()))>"Change"</button> })}
-                        <button class="ghost" on:click=move |_| hide(item.get_value())>{if premade { "Hide" } else { "Remove" }}</button>
+                        <button class="ghost" disabled=move || saving.get() on:click=move |_| hide(item.get_value())>{if premade { "Hide" } else { "Remove" }}</button>
                         <span class="sp"></span>
-                        <button class="ghost" aria-label="Move up" on:click=move |_| shift(item.get_value().id, true)>"Up"</button>
-                        <button class="ghost" aria-label="Move down" on:click=move |_| shift(item.get_value().id, false)>"Down"</button>
+                        <button class="ghost" aria-label="Move up" disabled=move || saving.get() on:click=move |_| shift(item.get_value().id, true)>"Up"</button>
+                        <button class="ghost" aria-label="Move down" disabled=move || saving.get() on:click=move |_| shift(item.get_value().id, false)>"Down"</button>
                     </div>
                 </Show>
             </div>
@@ -624,7 +642,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
         <div class="row stat-bar">
             <Show when=admin>
                 <button class="add" on:click=move |_| open_form(Edit::new())><span class="plus" aria-hidden="true">"+"</span>"Add graph"</button>
-                <button class="ghost" on:click=reset>"Reset to default"</button>
+                <button class="ghost" disabled=move || saving.get() on:click=reset>"Reset to default"</button>
             </Show>
             <div class="seg" role="group" aria-label="colours">
                 {PALETTES.into_iter().map(|(k, name)| view! {
@@ -667,7 +685,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
         <Show when=move || admin() && layout.with(|l| !l.hidden.is_empty())>
             <div class="card">
                 <h3>"Hidden graphs"</h3>
-                <div class="row">{move || layout.with(|l| l.hidden_cards(owner)).into_iter().map(|c| { let id = c.id.clone(); view! { <button class="ghost" on:click=move |_| restore(id.clone())>{format!("Show: {}", c.title)}</button> } }).collect_view()}</div>
+                <div class="row">{move || layout.with(|l| l.hidden_cards(owner)).into_iter().map(|c| { let id = c.id.clone(); view! { <button class="ghost" disabled=move || saving.get() on:click=move |_| restore(id.clone())>{format!("Show: {}", c.title)}</button> } }).collect_view()}</div>
             </div>
         </Show>
         <Toast msg />
