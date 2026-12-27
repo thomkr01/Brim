@@ -50,6 +50,10 @@ The sidebar's "refresh server" button only fetched `/api/guilds` again; nothing 
 Every toast, errors included, closed after a fixed 3 s (`TOAST_LIFE`). `Msg` had a `stay` flag, but nothing set it, so the rule "a refused save stays up" (see "A refused save vanished with the toast") was silently broken on every page.
 *Avoid:* `msg.err` (errors and warnings) stays until clicked or replaced; an ok toast stays 3 s plus 50 ms per character past 60, and its strip runs as long. A warning about one item is also shown next to that item (the Sent log row keeps a copy's picture warning). The toast sits at the top so a stuck one never covers the Save bar on a phone.
 
+### An action read only one of its two answers again
+
+Withdraw on the appeal page read the list again but not the page state, so "Add to your appeal" stayed for an appeal that was gone. *Avoid:* after an action, read again every answer that it changes. Test: none, it needs a browser.
+
 ### Channel Setup could not move a channel on a phone
 
 On a touch screen Channel Setup turns native drag off, and the ⋮ menu's "Move to category…" only selected the row and called `focus` on the category picker in the side panel one animation frame later. iOS Safari ignores `focus` that does not run inside the tap itself, and on a phone the panel sits under the whole list, so the tap did nothing visible. The Roles tab had no finger way to reorder at all.

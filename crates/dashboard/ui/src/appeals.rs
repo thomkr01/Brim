@@ -248,20 +248,6 @@ pub fn AppealForm(guild: String) -> impl IntoView {
         })
     };
     load_mine();
-    let withdraw = move |_| {
-        spawn_local(async move {
-            match api(
-                "POST",
-                &format!("/api/appeal/{}/withdraw", g.get_value()),
-                None,
-            )
-            .await
-            {
-                Ok(_) => load_mine(),
-                Err(e) => msg.err(e),
-            }
-        })
-    };
     let load_info = move || {
         if g.is_disposed() {
             return;
@@ -282,6 +268,25 @@ pub fn AppealForm(guild: String) -> impl IntoView {
         })
     };
     load_info();
+    let withdraw = move |_| {
+        spawn_local(async move {
+            match api(
+                "POST",
+                &format!("/api/appeal/{}/withdraw", g.get_value()),
+                None,
+            )
+            .await
+            {
+                // The page of before the appeal: the form to send a new one.
+                Ok(_) => {
+                    done.try_set(false);
+                    load_mine();
+                    load_info()
+                }
+                Err(e) => msg.err(e),
+            }
+        })
+    };
     // More for the open appeal: as often as the member wants until it is decided.
     let more = RwSignal::new(String::new());
     let add = move |_| {
