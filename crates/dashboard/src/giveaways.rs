@@ -141,11 +141,16 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
 /// The server's giveaway settings; `None` while the part or the Community module is off.
 pub(crate) async fn settings(st: &AppState, guild: i64) -> Result<Option<GiveawaysCfg>, ApiError> {
     let (_, c) = crate::store::current(&st.db, guild).await?;
+    Ok(settings_in(&c))
+}
+
+/// [`settings`] from a config that is already read.
+pub(crate) fn settings_in(c: &Value) -> Option<GiveawaysCfg> {
     if c["modules"]["community"] == false {
-        return Ok(None);
+        return None;
     }
     let cfg: GiveawaysCfg = serde_json::from_value(c["giveaways"].clone()).unwrap_or_default();
-    Ok(cfg.enabled.then_some(cfg))
+    cfg.enabled.then_some(cfg)
 }
 
 pub(crate) fn id_of(s: &Option<String>) -> Result<Option<i64>, ApiError> {

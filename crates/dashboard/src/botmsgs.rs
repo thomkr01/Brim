@@ -101,7 +101,7 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
         .collect::<Vec<_>>()
         .join("\n\n");
     let site = std::env::var("DASHBOARD_URL").unwrap_or_default();
-    let added = added_buttons(&st, guild, &tickets).await?;
+    let added = added_buttons(&st, &cfg, &tickets).await?;
     let rows: Vec<Value> = botmsg::defs()
         .iter()
         .filter(|d| !botmsg::HIDDEN.contains(&d.key.as_str()))
@@ -151,7 +151,7 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
 /// The Enter button of a running giveaway takes this server's label and emoji.
 async fn added_buttons(
     st: &AppState,
-    guild: i64,
+    config: &Value,
     t: &brim_core::sections::TicketsCfg,
 ) -> Result<Value, ApiError> {
     let mut all: Value = sqlx::query_scalar("select messages->'buttons' from bot_previews")
@@ -206,7 +206,7 @@ async fn added_buttons(
             all[k] = json!("panel");
         }
     }
-    if let Some(cfg) = crate::giveaways::settings(st, guild).await? {
+    if let Some(cfg) = crate::giveaways::settings_in(config) {
         // The bot may not have saved its samples yet (it updates apart from the dashboard).
         if let Some(b) = all.pointer_mut("/giveaway.running/0/components/0") {
             if !cfg.button_label.trim().is_empty() {
@@ -282,7 +282,7 @@ async fn shown(
     brim_logging::emoji::fill_embeds(&mut m);
     let tickets: brim_core::sections::TicketsCfg =
         serde_json::from_value(cfg["tickets"].clone()).unwrap_or_default();
-    let added = added_buttons(&st, guild, &tickets).await?;
+    let added = added_buttons(&st, &cfg, &tickets).await?;
     Ok(Json(
         json!({"message": m, "added": added.get(key.as_str())}),
     ))
