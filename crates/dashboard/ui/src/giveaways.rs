@@ -132,19 +132,8 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         })
     };
     load();
-    spawn_local(async move {
-        match api(
-            "GET",
-            &format!("/api/guilds/{}/discord", g.get_value()),
-            None,
-        )
-        .await
-        {
-            Ok(v) => {
-                dc.try_set(v);
-            }
-            Err(e) => { failed.try_set(Some(format!("The channel and role names could not be loaded. Reload the page: {e}"))); }
-        }
+    crate::form::load_discord(g.get_value(), dc, move |e| {
+        failed.try_set(Some(e));
     });
     let plans_url = move || format!("/api/guilds/{}/giveaway-plans", g.get_value());
     // One action at a time; the list reads again after it.

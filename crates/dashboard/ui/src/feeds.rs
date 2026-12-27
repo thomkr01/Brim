@@ -299,20 +299,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
             );
         }
     });
-    spawn_local(async move {
-        match api(
-            "GET",
-            &format!("/api/guilds/{}/discord", g.get_value()),
-            None,
-        )
-        .await
-        {
-            Ok(v) => {
-                dc.try_set(v);
-            }
-            Err(e) => { msg.err(format!("The channel and role names could not be loaded. Reload the page: {e}")); }
-        }
-    });
+    crate::form::load_discord(g.get_value(), dc, move |e| msg.err(e));
     let chan = move |id: &str| crate::form::name_of(&dc.get_untracked(), "channels", id);
     let act = move |path: String, body: Value, key: String, done: &'static str| {
         busy.set(true);

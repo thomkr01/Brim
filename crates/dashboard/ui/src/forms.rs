@@ -59,19 +59,8 @@ pub fn Forms(guild: String) -> impl IntoView {
         })
     };
     load();
-    spawn_local(async move {
-        match api(
-            "GET",
-            &format!("/api/guilds/{}/discord", g.get_value()),
-            None,
-        )
-        .await
-        {
-            Ok(v) => {
-                dc.try_set(v);
-            }
-            Err(e) => { failed.try_set(Some(format!("The channel and role names could not be loaded. Reload the page: {e}"))); }
-        }
+    crate::form::load_discord(g.get_value(), dc, move |e| {
+        failed.try_set(Some(e));
     });
     // One action at a time; the list reads again after it.
     let send = move |url: String, body: Value, done: &'static str| {

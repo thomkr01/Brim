@@ -398,6 +398,18 @@ fn is_category(dc: &Value, id: &str) -> bool {
     items(dc, "categories").iter().any(|(i, _)| i == id)
 }
 
+/// Reads the channel and role names into `dc`; `fail` says it when they cannot be read.
+pub(crate) fn load_discord(guild: String, dc: RwSignal<Value>, fail: impl FnOnce(String) + 'static) {
+    spawn_local(async move {
+        match api("GET", &format!("/api/guilds/{guild}/discord"), None).await {
+            Ok(v) => {
+                dc.try_set(v);
+            }
+            Err(e) => fail(format!("The channel and role names could not be loaded. Reload the page: {e}")),
+        }
+    });
+}
+
 /// (id, label) pairs from `/discord` for `key`: "channels" (no categories), "categories" or "roles".
 pub(crate) fn items(dc: &Value, key: &str) -> Vec<(String, String)> {
     let (list, pre) = match key {
