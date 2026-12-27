@@ -159,6 +159,12 @@ fn module_off(cfg: &Value, part: &str) -> Option<&'static str> {
     module_key(part).filter(|m| cfg["config"]["modules"][*m].as_bool() == Some(false))
 }
 
+/// The module of a part that is kept on while its module is off: turning the part on means turning
+/// the module on.
+pub(crate) fn kept_on(cfg: &Value, part: &str) -> Option<&'static str> {
+    module_off(cfg, part).filter(|_| cfg["config"][part]["enabled"] == true)
+}
+
 /// Whether a part runs; `None` when it has no switch or the config is not loaded. A part of an off
 /// module shows off, so its switch does not ask to stop what already does not run.
 pub fn part_on(cfg: &Value, page: &str) -> Option<bool> {
@@ -233,7 +239,7 @@ pub(crate) fn off_effect(section: &str) -> &'static str {
 }
 
 /// Whether this person may flip the switch of `section`.
-fn may_flip(access: Access, cfg: RwSignal<Value>, section: &'static str) -> impl Fn() -> bool + Copy {
+pub(crate) fn may_flip(access: Access, cfg: RwSignal<Value>, section: &'static str) -> impl Fn() -> bool + Copy {
     // `modules` is no page: its bar is a Trusted Admin (the server checks it, and the 2FA step-up).
     // A part of an off module turns the module on too, so it needs that bar as well.
     move || match section {
@@ -276,10 +282,9 @@ fn flip(
         v["version"].as_i64().unwrap_or(0),
         switch_on(&v, section, key).unwrap_or(false),
     );
-    // A part that is kept on in an off module: turning it on means turning its module on.
-    let (section, key) = match module_off(&v, section) {
-        Some(m) if v["config"][section]["enabled"] == true => ("modules", m),
-        _ => (section, key),
+    let (section, key) = match kept_on(&v, section) {
+        Some(m) => ("modules", m),
+        None => (section, key),
     };
     let mut value = if v["config"][section].is_object() {
         v["config"][section].clone()
@@ -593,6 +598,18 @@ mod tests {
         }
         assert_eq!(home("5", "Tickets"), "#/5/tickets");
         assert_eq!(home("5", "Community"), "#/5/module/community");
+    }
+
+    /// A switch of such a part has to save the module, as the server only turns it on for a part that
+    /// goes from off to on.
+    #[test]
+    fn a_part_kept_on_in_an_off_module_names_its_module() {
+        let cfg = |module: bool, part: bool| {
+            json!({"config": {"modules": {"server_joins": module}, "joingate": {"enabled": part}}})
+        };
+        assert_eq!(kept_on(&cfg(false, true), "joingate"), Some("server_joins"));
+        assert_eq!(kept_on(&cfg(true, true), "joingate"), None);
+        assert_eq!(kept_on(&cfg(false, false), "joingate"), None);
     }
 
     /// A server opens on its Overview, also from an old link or bookmark of its start page.

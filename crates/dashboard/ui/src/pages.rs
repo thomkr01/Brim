@@ -135,12 +135,11 @@ fn SystemToggle(
     /// True while an Overview fix runs: it may save a version this switch would build on (pitfall 9).
     #[prop(into, optional)]
     locked: Signal<bool>,
-    /// Runs after a save, so the Overview checks and score follow the switch at once.
-    saved: Callback<()>,
 ) -> impl IntoView {
     // Greyed like the section's own page: a viewer could flip it, and only the server refused.
     let access = expect_context::<Access>();
-    let side = use_context::<crate::modules::Cfg>();
+    let side = expect_context::<crate::modules::Cfg>();
+    let may = modules::may_flip(access, side.0, section);
     let on = RwSignal::new(false);
     let (msg, need) = (Msg::default(), step_up());
     // Locked while the config loads and while a save runs, so the knob never shows a state the server does not have.
@@ -164,12 +163,16 @@ fn SystemToggle(
         }
         let x = !on.get_untracked();
         let cur = all.get_untracked().unwrap_or_default();
-        let mut value = if cur["config"][section].is_object() {
-            cur["config"][section].clone()
+        let (part, key) = match modules::kept_on(&cur, section) {
+            Some(m) => ("modules", m),
+            None => (section, "enabled"),
+        };
+        let mut value = if cur["config"][part].is_object() {
+            cur["config"][part].clone()
         } else {
             json!({})
         };
-        value["enabled"] = json!(x);
+        value[key] = json!(x);
         let (g, v, stored) = (
             guild.clone(),
             cur["version"].as_i64().unwrap_or(0),
@@ -182,7 +185,7 @@ fn SystemToggle(
                 async move {
                     let r = api(
                         "PUT",
-                        &format!("/api/guilds/{g}/config/{section}"),
+                        &format!("/api/guilds/{g}/config/{part}"),
                         Some(json!({"expected_version": v, "value": value})),
                     )
                     .await;
@@ -199,13 +202,10 @@ fn SystemToggle(
                     all.update(|a| {
                         if let Some(a) = a {
                             a["version"] = r["version"].clone();
-                            a["config"][section] = stored.clone();
+                            a["config"][part] = stored.clone();
                         }
                     });
-                    if let Some(side) = side {
-                        side.saved(r["version"].as_i64().unwrap_or(0), section, &stored);
-                    }
-                    saved.run(())
+                    side.saved(r["version"].as_i64().unwrap_or(0), part, &stored);
                 },
             );
         };
@@ -221,7 +221,7 @@ fn SystemToggle(
             )
         }
     };
-    view! { <input type="checkbox" class="sw" aria-label=format!("Enable {title}") aria-busy=move || busy.get().to_string() prop:disabled=move || busy.get() || locked.get() || access.of(section) != "full" || (on.get() && access.weaker(section).is_some())
+    view! { <input type="checkbox" class="sw" aria-label=format!("Enable {title}") aria-busy=move || busy.get().to_string() prop:disabled=move || busy.get() || locked.get() || !may() || (on.get() && access.weaker(section).is_some())
         title=move || access.only(section).or_else(|| on.get().then(|| access.weaker(section)).flatten().map(|w| format!("Only {w} can turn this off."))) prop:checked=move || on.get() on:click=change /><Toast msg /> }
 }
 
@@ -527,11 +527,14 @@ pub fn Score(guild: String) -> impl IntoView {
     });
     // The module cards use the sidebar's config, so the checks follow their switches too.
     let side = expect_context::<modules::Cfg>().0;
-    Effect::new(move |first: Option<()>| {
-        side.track();
-        if first.is_some() {
+    // Once for each new saved version: the router sets the config again with the same one.
+    let version = Memo::new(move |_| side.with(|c| c["version"].as_i64()));
+    Effect::new(move |seen: Option<Option<i64>>| {
+        let v = version.get();
+        if seen.flatten().is_some() {
             refresh.run(());
         }
+        v
     });
     // The system switches read the one config signal, so a switch saved in the menu or on a page shows here at once.
     Effect::new(move |_| {
@@ -738,7 +741,7 @@ pub fn Score(guild: String) -> impl IntoView {
         </Grow></div>
         <h2 class="center">"Quick Systems Overview"</h2>
         <div class="tiles">
-            {SYSTEMS.iter().map(|(k, t, d, sw)| view! { <div class="card sys"><h3>{*t}</h3><p>{*d}</p><div class="foot"><a class="btn" href=format!("#/{g2}/{k}")>"Settings"</a>{sw.then(|| view! { <SystemToggle guild=g2.clone() section=*k title=*t all locked=Signal::derive(move || busy.get().is_some()) saved=refresh /> })}</div></div> }).collect_view()}
+            {SYSTEMS.iter().map(|(k, t, d, sw)| view! { <div class="card sys"><h3>{*t}</h3><p>{*d}</p><div class="foot"><a class="btn" href=format!("#/{g2}/{k}")>"Settings"</a>{sw.then(|| view! { <SystemToggle guild=g2.clone() section=*k title=*t all locked=Signal::derive(move || busy.get().is_some()) /> })}</div></div> }).collect_view()}
             {MODULE_CARDS.iter().map(|(m, d)| {
                 let (g, cfg) = (g2.clone(), expect_context::<modules::Cfg>().0);
                 let sw = move || modules::module_on(&cfg.get(), m).zip(modules::switch_of(m)).map(|(on, (sec, key))| view! { <modules::ModuleSwitch guild=g.clone() section=sec key group=m.to_string() on msg need busy=sw_busy /> });
