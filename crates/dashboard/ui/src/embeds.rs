@@ -2479,6 +2479,8 @@ pub fn Embeds(
                 }
             })
         };
+        // A memo: the fields are made once, so an upload keeps running while the message changes.
+        let hooked = Memo::new(move |_| cur.with(|c| !c["webhook"].is_null()));
         view! {
             <div class="card send">
                 // Where, Channel and Send as side by side (one line where the width allows).
@@ -2503,7 +2505,7 @@ pub fn Embeds(
                     <Tip text=Signal::derive(move || if access.rank() < 3 { "Only the Owner, Extra Owners and Trusted Admins can send as a webhook, or change or send a message that does.".to_string() } else { "Webhook: the message shows the name and picture you choose (Discord still marks it APP). Brim makes one webhook per channel and needs Manage Webhooks there.".to_string() }) icon="info" />
                 </div>
                 </div>
-                {move || (!cur.with(|c| c["webhook"].is_null())).then(|| webhook_fields(cur, msg, g.get_value()))}
+                {move || hooked.get().then(|| webhook_fields(cur, msg, g.get_value()))}
                 <div class="row"><label>"Pings"</label>
                     <div class="seg" role="group" aria-label="pings">
                         {[("none", "No pings"), ("named", "Users and roles it names"), ("all", "Also @everyone and @here")].map(|(k, l)| view! {

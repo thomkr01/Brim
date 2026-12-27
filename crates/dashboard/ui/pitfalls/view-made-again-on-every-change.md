@@ -56,6 +56,10 @@ The page closure in `App` read `access.of(p)`. Access is fetched on every page c
 Channel Setup's right panel is rebuilt from each reply, so the control just used was replaced and keyboard focus fell to the page.
 *Avoid:* a reactive closure that rebuilds controls notes the focused control's `aria-label` before building and focuses the new control with that label in a `request_animation_frame` (`panel_focus`/`refocus` in `channels.rs`). Every control in such a panel needs a unique `aria-label`.
 
+### A picture upload was dropped while the message changed
+
+The webhook fields were mounted by a closure that read the whole message, so each key made them again and disposed the `busy` signal of the upload that ran. The answer then looked like one for a page that was gone: no picture and no error. *Avoid:* mount a part that has its own request through a `Memo` of the one thing that decides whether it shows. Test: none, it needs a browser.
+
 ### A route tab built the whole page again (2026-11-25): A tab that changes the address (Tickets, Logging, Lockdown, Appeals, Raids, Join Gate, Raider List, Reports, Whitelist, Anti Spam) blanked the page, faded it in twice and moved the underline late; on Logging both tab rows jumped 43 px.
 
 **A tab that changes the address (Tickets, Logging, Lockdown, Appeals, Raids, Join Gate, Raider List, Reports, Whitelist, Anti Spam) blanked the page, faded it in twice and moved the underline late; on Logging both tab rows jumped 43 px.** The router's one closure followed the whole address, so each tab click built the header, the tab row and the page again; the page loaded its data again (the Logging setup button was gone until then), and `Tabs` built its row again on every access answer, which faded the content a second time.
