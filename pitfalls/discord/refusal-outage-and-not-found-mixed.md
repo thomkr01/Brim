@@ -22,12 +22,24 @@ Join and voice raid punishments only logged the error in a loop, so a 5xx left t
 
 Discord answers 404 for both "Unknown Webhook" (10015) and "Unknown Message" (10008). Treating every 404 as "copy deleted" hid live copies from the Sent log, and Delete left them up. *Avoid:* read Discord's error `code`, not only the status; delete a copy as the bot when its webhook is gone, and keep a webhook while copies it posted are still up.
 
+### A request that Brim could not build counted as an outage
+
+`http_err::outage` took every error without an answer of Discord as an outage, also a message that the client refuses to build (too many characters). Work that waits for the end of an outage tries such a request again and again.
+*Avoid:* `outage` leaves out the errors of a request that was never sent. `http_err::passing` is the one question for "does the same call work later".
+*Check:* none, because the client finds these errors before a call.
+
 ### A saved id can point at something deleted in Discord.
 
 Config keeps ids after the role or channel is gone (deleted by hand, backup restore). Auto Setup answered "internal error": the saved Quarantine role was deleted, the PATCH got 404, the whole setup stopped. With the role deleted, each quarantine PATCHed a list holding the dead id, Discord refused it, and no human could be quarantined.
 *Avoid:* treat a 404 on a saved id as "missing" and make it again (`sections::create` checks an existing id first); never let a 404 on reuse fail a whole setup. `quarantine_as` reads the live roles, leaves a missing quarantine role out (the member is stripped to their managed roles) and posts "Quarantine role missing" in the anti-nuke log. The hold and the live containment check use the same `quarantine_parts`.
 Other half: a revert, panic restore or backup load makes the object again with a new id while the config names the old one, and a deleted log channel was already dropped from `logging` (`forget_log_channel`), so logs, catch, tickets and the quarantine role stay broken.
 *Avoid:* every restore passes its old-to-new id map to `relink::relink` (`backup::recreate`, `backup::restore`). It swaps the id everywhere in the config and in `permit_roles` as one config version, and puts back the log routes of the version just before the deletion (the version before the bot's `forget_log_channel` version, never an older one, so a route staff removed on purpose does not come back; a slot that version had empty stays empty). The lookup is per deleted channel (`forget_log_channel` writes one version per channel). `relink` takes the image and looks up only ids that were channels in it (`relink::channels`); the `permit_roles` swap covers every id.
+
+### A walk only logged an outage, and the work was lost
+
+The permit sync, the sweep of dangerous roles and the Staff role walk wrote a warning for each failed role call and went on. After an outage the job was done, and the members it had missed stayed as they were. The quarantine of a new member and the logs were lost in the same way.
+*Avoid:* a walk goes on after an outage (`http_err::passing`), and fails at the end of the page, so the next try reads the page again. A long wait of Discord ends it at once. Counts are kept without the members that are left, and a log is written only when the work is done. Work outside a job queues one. A log goes through `events::send_log`, which keeps it in `late_logs.rs`. A log that is the last step of a job goes through `send_job_log`: memory does not outlive a restart, and the job does.
+*Check:* the tests in `crates/bot/src/outage_tests.rs`, `a_failed_log_does_not_load_a_backup_again`.
 
 ### Not every member lookup error means "not a member".
 

@@ -311,10 +311,12 @@ pub async fn on_join(
         }
     }
     if v.verify.quarantine_on_join {
-        if let Err(e) =
-            crate::antinuke::quarantine_as(app, gid, user, None, crate::antinuke::Kind::Join).await
-        {
+        if let Err(e) = quarantine(app, gid, user).await {
             tracing::warn!(?e, "quarantining an unverified joiner failed");
+            // Later it works, and until then they would see every channel.
+            if crate::http_err::passing(&e) {
+                quarantine_later(app, gid, user, &e).await;
+            }
         }
     }
     count(
@@ -333,6 +335,75 @@ pub async fn on_join(
         tracing::warn!(?e, "scheduling the verification deadline failed");
     }
     true
+}
+
+async fn quarantine(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> Result<()> {
+    let kind = crate::antinuke::Kind::Join;
+    let q = crate::antinuke::quarantine_as(app, gid, user, None, kind);
+    crate::http_err::short_waits(q).await
+}
+
+/// The job that quarantines a new member whose quarantine on join met an outage or a long wait of
+/// Discord ([`hold`]).
+pub(crate) const HOLD: &str = "verify_hold";
+
+async fn quarantine_later(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    e: &anyhow::Error,
+) {
+    let g = gid.get() as i64;
+    let at = now_secs() + i64::from(crate::http_err::wait_secs(e).unwrap_or(10));
+    let queued = async {
+        hold_ended(app, gid, user).await?;
+        let job = serde_json::json!({ "user": user.get(), "from": now_secs() });
+        jobs::enqueue(&app.pool, g, HOLD, job, at).await
+    };
+    if let Err(e) = queued.await {
+        tracing::error!(?e, %gid, %user, "queueing the quarantine on join failed");
+    }
+}
+
+/// Staff released the member: no late quarantine takes them back.
+pub(crate) async fn hold_ended(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+) -> Result<()> {
+    let g = gid.get() as i64;
+    jobs::cancel_user(&app.pool, g, &[HOLD], user.get(), None).await?;
+    Ok(())
+}
+
+/// [`HOLD`]: nothing when they left (a rejoin has its own check), verified, may skip the verification or are quarantined by now,
+/// or when the server does not want it any more.
+pub(crate) async fn hold(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    from: i64,
+) -> Result<()> {
+    let cfg = app.cfg(gid.get()).await?;
+    let v = &cfg.verification;
+    if !v.enabled || !v.verify.quarantine_on_join {
+        return Ok(());
+    }
+    let Some(m) = crate::http_err::member(&app.http, gid, user).await? else {
+        return Ok(());
+    };
+    // A few seconds more: Discord's clock can differ from this one.
+    let rejoined = m.joined_at.is_some_and(|j| j.as_secs() > from + 5);
+    let owner = app.guild_info(gid).await?.owner;
+    if rejoined
+        || m.roles.iter().any(|r| v.roles.contains(r))
+        || given::passed_lately(gid, user)
+        || app.level(gid, owner, user).await?.immune()
+        || crate::permit_sync::now_held(app, gid.get() as i64, user.get() as i64).await?
+    {
+        return Ok(());
+    }
+    quarantine(app, gid, user).await
 }
 
 /// Held while the bot makes and saves a verification channel.
@@ -879,11 +950,17 @@ fn ids(roles: &[Id<RoleMarker>]) -> Vec<i64> {
 /// themselves, and are counted). A later run gives the roles added since to the members who hold
 /// one of the roles given before. No time limit starts. Every [`LOOK_EVERY`] it saves its place and
 /// stops there for a protection, for other servers' work and for verification turned off.
+///
+/// A long wait of Discord gives the job back; it goes on from its place then.
 pub(crate) async fn grant_all(
     app: &App,
     gid: Id<GuildMarker>,
     job: &brim_core::jobs::Job,
 ) -> Result<()> {
+    crate::http_err::short_waits(grant_walk(app, gid, job)).await
+}
+
+async fn grant_walk(app: &App, gid: Id<GuildMarker>, job: &brim_core::jobs::Job) -> Result<()> {
     let g = gid.get() as i64;
     let walk = crate::scheduler::Walk::of(job);
     type Started = (
@@ -921,6 +998,8 @@ pub(crate) async fn grant_all(
     let mut given: Option<Vec<i64>> =
         serde_json::from_value(job.payload["given"].clone()).unwrap_or(None);
     let mut after = walk.after();
+    // Who may have got only a part of the roles when the last try ended: the others are still theirs.
+    let half = job.payload["half"].as_i64();
     // The roles Discord refused in this run because they stand above Brim's.
     let mut above: Vec<Id<RoleMarker>> = vec![];
     let mut looked = std::time::Instant::now();
@@ -980,7 +1059,7 @@ pub(crate) async fn grant_all(
                     && m.joined_at
                         .is_some_and(|j| since.is_none_or(|s| j.as_micros() < s))
             };
-            if m.user.bot || !wants {
+            if m.user.bot || !(wants || half == Some(id)) {
                 continue;
             }
             if raiders.contains(&id) {
@@ -1007,6 +1086,14 @@ pub(crate) async fn grant_all(
                 {
                     let e = anyhow::Error::from(e);
                     if !crate::http_err::refused(&e) {
+                        // Discord may have given this one too, with the answer lost.
+                        gave.push(*role);
+                        crate::permit_sync::undo_if_held(app, gid, m.user.id, &gave).await?;
+                        after = i.checked_sub(1).map(|p| page[p].user.id).or(after);
+                        let place = serde_json::json!({"after": after.map(|a| a.to_string()),
+                            "seen": seen - 1, "missed": missed, "caught": caught, "given": given,
+                            "half": id});
+                        walk.keep(app, place).await?;
                         return Err(e.context("giving a member the verified role"));
                     }
                     // Left meanwhile: nothing is missing.

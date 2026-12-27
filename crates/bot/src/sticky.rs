@@ -12,8 +12,9 @@ use sqlx::{
     types::chrono::{DateTime, Utc},
     PgPool,
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 use twilight_http::request::AuditLogReason;
+use twilight_http_ratelimiting::pace;
 use twilight_model::{
     gateway::payload::incoming::{MemberAdd, MemberUpdate},
     id::{
@@ -264,8 +265,8 @@ struct Target {
     tries: u64,
 }
 
-/// A failed role add is retried this many times (one job a minute), then dropped.
-const MAX_TRIES: u64 = 3;
+/// Seconds until the next try of a role add that failed; after the last one it is dropped.
+const AGAIN: [i64; 3] = [60, 300, 1500];
 
 fn job(t: &Target, roles: &[u64]) -> Value {
     json!({"user": t.user.get(), "roles": roles, "joined_at": t.joined, "tries": t.tries})
@@ -280,17 +281,19 @@ async fn restore_or_queue(
     timeout_until: Option<i64>,
     ctx: (&GuildInfo, &[i64]),
 ) -> Result<()> {
-    let Err(e) = restore(app, gid, t, saved, timeout_until, ctx).await else {
+    let restored = http_err::short_waits(restore(app, gid, t, saved, timeout_until, ctx)).await;
+    let Err(e) = restored else {
         return Ok(());
     };
-    tracing::warn!(?e, "giving back sticky roles failed, retrying in a minute");
+    tracing::warn!(?e, "giving back sticky roles failed, trying again later");
+    let wait = http_err::wait_secs(&e).map_or(AGAIN[0], i64::from);
     let roles: Vec<u64> = saved.iter().map(|&r| r as u64).collect();
     jobs::enqueue(
         &app.pool,
         gid.get() as i64,
         KIND,
         job(t, &roles),
-        now_secs() + 60,
+        now_secs() + wait,
     )
     .await
     .map(drop)
@@ -299,28 +302,36 @@ async fn restore_or_queue(
 /// The `sticky_restore` job: roles past the cap or a failed add. Membership is checked again
 /// here, at add time: a member who left and came back, was quarantined, was banned (the row is
 /// a tombstone then), or must verify again gets nothing from this job.
-pub async fn run_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
+pub async fn run_job(app: &App, gid: Id<GuildMarker>, job: &jobs::Job) -> Result<()> {
+    http_err::short_waits(restore_job(app, gid, &job.payload)).await
+}
+
+async fn restore_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
     let user = Id::new(p["user"].as_u64().context("job payload has no user")?);
     let joined = p["joined_at"]
         .as_i64()
         .context("job payload has no joined_at")?;
-    if !app.cfg(gid.get()).await?.sticky_roles.enabled {
-        return Ok(());
-    }
     let Some(member) = http_err::member(&app.http, gid, user).await? else {
         return Ok(());
     };
     let (g, u) = (gid.get() as i64, user.get() as i64);
     let same = member.joined_at.map(|t| t.as_micros()) == Some(joined);
-    if !same || !due(&app.pool, g, u, joined).await? {
-        return Ok(());
-    }
     let roles: Vec<i64> = p["roles"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_i64)
         .collect();
+    if !same || !due(&app.pool, g, u, joined).await? {
+        // The last try gave a role to a member in quarantine, and an outage stopped the take-back.
+        if same && ids(&member.roles).iter().any(|r| roles.contains(r)) {
+            return again(app, gid, user).await;
+        }
+        return Ok(());
+    }
+    if !app.cfg(gid.get()).await?.sticky_roles.enabled {
+        return Ok(());
+    }
     let t = Target {
         user,
         joined,
@@ -410,7 +421,13 @@ async fn restore(
         return Ok(());
     }
     // Quarantined while the roles went on (anti-nuke or staff): put the quarantine back.
-    crate::antinuke::requarantine_rejoin(app, gid, t.user)
+    again(app, gid, t.user).await
+}
+
+/// Puts a quarantine back on, if the member has one. It waits for Discord however long that takes.
+async fn again(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> Result<()> {
+    let hold = crate::antinuke::requarantine_rejoin(app, gid, user);
+    pace::hand_back(Duration::MAX, Box::pin(hold))
         .await
         .map(drop)
 }
@@ -442,7 +459,7 @@ fn rejoin_log(user: u64, given: &[Id<RoleMarker>], skipped: &Skipped) -> Option<
 
 /// Adds the roles one by one (a full role list would drop what another bot gave meanwhile), as
 /// far as the guild's cap allows. The rest, and adds that failed for another reason than 404,
-/// wait a minute as a job, since the row was already claimed. Returns the roles given.
+/// wait as a job, since the row was already claimed. Returns the roles given.
 async fn add(
     app: &App,
     gid: Id<GuildMarker>,
@@ -455,10 +472,9 @@ async fn add(
         roles.len(),
         now_secs(),
     );
-    let (now, later) = roles.split_at(n);
-    let mut retry: Vec<u64> = later.iter().map(|r| r.get()).collect();
-    let (mut given, mut failed) = (vec![], false);
-    for &r in now {
+    let (mut later, mut wait) = (&roles[n..], 61 - now_secs() % 60);
+    let (mut given, mut failed) = (vec![], vec![]);
+    for (i, &r) in roles[..n].iter().enumerate() {
         match app
             .http
             .add_guild_member_role(gid, t.user, r)
@@ -469,21 +485,28 @@ async fn add(
             // The member left again or the role is gone.
             Err(e) if http_err::gone(&e) => {}
             Err(e) => {
-                tracing::warn!(?e, role = r.get(), "giving back a sticky role failed");
-                if t.tries < MAX_TRIES {
-                    failed = true;
-                    retry.push(r.get());
+                let e = e.into();
+                // Discord holds the other roles as long: no failed try.
+                if let Some(secs) = http_err::wait_secs(&e) {
+                    (later, wait) = (&roles[i..], secs.into());
+                    break;
                 }
+                tracing::warn!(?e, role = r.get(), "giving back a sticky role failed");
+                failed.push(r);
             }
         }
     }
-    if !retry.is_empty() {
-        let next = Target {
-            tries: t.tries + u64::from(failed),
-            ..*t
+    let again = AGAIN.get(t.tries as usize);
+    for (roles, tries, wait) in [
+        (later, t.tries, Some(&wait)),
+        (&failed[..], t.tries + 1, again),
+    ] {
+        let Some(wait) = wait.filter(|_| !roles.is_empty()) else {
+            continue;
         };
-        let job = job(&next, &retry);
-        jobs::enqueue(&app.pool, gid.get() as i64, KIND, job, now_secs() + 60).await?;
+        let ids: Vec<u64> = roles.iter().map(|r| r.get()).collect();
+        let job = job(&Target { tries, ..*t }, &ids);
+        jobs::enqueue(&app.pool, gid.get() as i64, KIND, job, now_secs() + wait).await?;
     }
     Ok(given)
 }
@@ -564,7 +587,7 @@ pub async fn sweep(app: &App) -> Result<()> {
         if gone {
             continue;
         }
-        if let Err(e) = sync(app, Id::new(g as u64)).await {
+        if let Err(e) = http_err::short_waits(sync(app, Id::new(g as u64))).await {
             tracing::warn!(?e, guild = g, "sticky roles sync failed");
         }
     }

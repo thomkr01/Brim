@@ -1,10 +1,11 @@
 //! Sorts Discord REST failures: a 404 means the target is already gone and closed DMs are normal;
 //! anything else (missing permission, role too low, Discord down) is a real failure worth a log line.
-use std::time::Duration;
+use std::{future::IntoFuture, time::Duration};
 
 use anyhow::Result;
 use brim_automod::discord_api::Limited;
 use twilight_http::{api_error::ApiError, error::ErrorType, Client, Error};
+use twilight_http_ratelimiting::pace;
 use twilight_model::{
     guild::{Ban, Member},
     id::{
@@ -96,10 +97,16 @@ pub fn refused(e: &anyhow::Error) -> bool {
 }
 
 /// Discord or the database did not answer (a 5xx, a time out, no connection): a later try can get
-/// past it. A refusal (a 4xx), a bad job or a database error with a code is not an outage.
+/// past it. A refusal (a 4xx), a request that Brim cannot build, a bad job or a database error with a
+/// code is not an outage.
 pub fn outage(e: &anyhow::Error) -> bool {
     if let Some(h) = e.downcast_ref::<Error>() {
-        return !status_code(h).is_some_and(|(s, _)| (400..500).contains(&s));
+        use ErrorType::{BuildingRequest, CreatingHeader, Json, Validation};
+        let own = matches!(
+            h.kind(),
+            BuildingRequest | CreatingHeader { .. } | Json | Validation
+        );
+        return !own && !status_code(h).is_some_and(|(s, _)| (400..500).contains(&s));
     }
     matches!(
         e.downcast_ref::<sqlx::Error>(),
@@ -128,6 +135,19 @@ pub fn held(e: &anyhow::Error) -> Option<Limited> {
         )),
         _ => None,
     }
+}
+
+/// Discord or the database cannot do it now, an outage or a wait: the same call works later.
+pub fn passing(e: &anyhow::Error) -> bool {
+    held(e).is_some() || outage(e)
+}
+
+/// Runs `f`; a call in it that Discord holds for over 30 seconds ends with an error that [`held`]
+/// knows. Every call in `f` that only logs its error loses its work then: it needs a
+/// `pace::hand_back(Duration::MAX, ..)` of its own.
+pub async fn short_waits<F: IntoFuture>(f: F) -> F::Output {
+    // Boxed: each layer around a large future would hold a copy of it.
+    pace::hand_back(Duration::from_secs(30), Box::pin(f.into_future())).await
 }
 
 /// [`held`] in whole seconds, one more than Discord asked for.

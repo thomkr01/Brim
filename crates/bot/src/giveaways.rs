@@ -40,7 +40,7 @@ use twilight_model::{
 
 use crate::{
     app::{now_secs, App},
-    events::send_log,
+    events::{send_job_log, send_log},
     http_err,
     reply::{self, parts},
 };
@@ -2486,7 +2486,7 @@ pub(crate) async fn log_notice(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         return Ok(());
     }
     let log = Log::new("Giveaway Logs", ORANGE).text("From now on, only giveaways that need you are posted here. You find who started, changed, ended, cancelled or rerolled a giveaway on the History page of the dashboard.");
-    match send_log(app, gid.get(), LogKind::Giveaway, log).await {
+    match send_job_log(app, gid.get(), LogKind::Giveaway, log).await {
         Err(e) if http_err::gone_any(&e) || http_err::forbidden_any(&e) => Ok(()),
         r => r,
     }

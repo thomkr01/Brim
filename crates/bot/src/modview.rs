@@ -80,7 +80,7 @@ pub(crate) fn note_log(n: &NoteLog) -> Log {
 
 /// Sends [`note_log`] to the mod log.
 pub(crate) async fn send_note_log(app: &App, gid: u64, n: &NoteLog) -> Result<()> {
-    crate::events::send_log(app, gid, LogKind::ModCommand, note_log(n)).await
+    crate::events::send_job_log(app, gid, LogKind::ModCommand, note_log(n)).await
 }
 
 /// A case type: its name from [`KINDS`], singular or plural, or a short code (b, ub, k, to, wa,

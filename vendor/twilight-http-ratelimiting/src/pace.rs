@@ -28,13 +28,18 @@ pub async fn once<F: Future>(work: i64, f: F) -> F::Output {
     ONCE.scope(work, f).await
 }
 
+/// The number that [`once`] gave the running task.
+pub fn work() -> Option<i64> {
+    ONCE.try_with(|work| *work).ok()
+}
+
 /// Seconds in which Discord knows a nonce, and more.
 const LAST_TRY: u64 = 600;
 
 /// The body of this request with a nonce, when it sends a message in [`once`]. A body with files
 /// has none.
 pub fn with_nonce(post: bool, path: &str, body: &[u8]) -> Option<Vec<u8>> {
-    let work = ONCE.try_with(|work| *work).ok()?;
+    let work = work()?;
     let parts: Vec<&str> = path.trim_matches(['/', '?']).split('/').collect();
     let ["channels", channel, "messages"] = parts[..] else {
         return None;

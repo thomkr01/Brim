@@ -296,6 +296,8 @@ pub struct App {
     pub logger: Mutex<Logger>,
     /// Logs waiting for their channel's post under way (`events::post_gathered`).
     pub log_posts: crate::events::LogPosts,
+    /// Logs that wait until Discord answers again (`late_logs.rs`).
+    pub(crate) late_logs: crate::late_logs::LateLogs,
     /// Brim's own bans on their way (`bans.rs`).
     pub(crate) bans: crate::bans::Bans,
     /// Whether @everyone can read a log channel of a server, and when that was checked.
@@ -465,6 +467,7 @@ impl App {
             cfgs: Default::default(),
             logger: Mutex::new(Logger::new(me)),
             log_posts: Default::default(),
+            late_logs: Default::default(),
             bans: Default::default(),
             log_public: Default::default(),
             log_roles: Default::default(),

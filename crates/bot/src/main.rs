@@ -50,6 +50,7 @@ mod invites;
 #[cfg(test)]
 mod job_line_tests;
 mod joingate;
+mod late_logs;
 mod layout_import;
 #[cfg(test)]
 mod left_tests;
@@ -73,6 +74,8 @@ mod msgrules;
 mod msgrun;
 mod native;
 mod nsfw;
+#[cfg(test)]
+mod outage_tests;
 mod owner;
 #[cfg(test)]
 mod panel_texts_tests;
@@ -382,6 +385,10 @@ async fn main() -> Result<()> {
     stop::spawn_loop({
         let app = app.clone();
         |pause| events::flush_logs(app, pause)
+    });
+    stop::spawn_loop({
+        let app = app.clone();
+        |pause| late_logs::run(app, pause)
     });
     stop::spawn(backup::auto_backup(app.clone()));
     stop::spawn(tickets::auto_close(app.clone()));

@@ -1319,6 +1319,7 @@ pub async fn run(
                 .fetch_optional(&app.pool)
                 .await?;
                 if held.is_none() {
+                    crate::verify::hold_ended(app, gid, Id::new(user)).await?;
                     return plain(format!("<@{user}> is not quarantined"));
                 }
                 let inv = Inverse::Unquarantine { user };
@@ -1693,7 +1694,7 @@ pub async fn lift_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> 
         }
     };
     let log = lift_refused_log(what, user, by, &why);
-    crate::events::send_log(app, gid.get(), brim_logging::LogKind::ModCommand, log).await
+    crate::events::send_job_log(app, gid.get(), brim_logging::LogKind::ModCommand, log).await
 }
 
 /// The mod log of a dashboard Unban or Release that Brim did not do, with the reason.

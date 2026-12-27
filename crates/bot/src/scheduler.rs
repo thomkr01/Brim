@@ -24,7 +24,7 @@ use twilight_model::id::{
 use crate::{
     app::{now_secs, App},
     backup, commands,
-    events::{self, send_log, send_log_link},
+    events::{self, send_job_log, send_log, send_log_link},
     http_err,
     joingate::RAID_REPORT,
     lockdown, metrics, panic, verify,
@@ -271,7 +271,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
                 Some(id) => loaded_log(id, text),
                 None => layout_log(text),
             };
-            send_log(app, gid.get(), LogKind::Server, log).await?;
+            send_job_log(app, gid.get(), LogKind::Server, log).await?;
         }
         "appeal_accept" => crate::appeals::accept_job(app, gid, &job.payload).await?,
         crate::modcmds::LIFT_JOB => crate::modcmds::lift_job(app, gid, &job.payload).await?,
@@ -323,6 +323,15 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         "verify_sweep" => verify::sweep(app, gid, &Walk::of(job)).await?,
         verify::GRANT => verify::grant_all(app, gid, job).await?,
         brim_core::give_all::KIND => crate::give_all::job(app, gid, job).await?,
+        verify::HOLD => {
+            Box::pin(verify::hold(
+                app,
+                gid,
+                user(&job.payload)?,
+                job.payload["from"].as_i64().unwrap_or(i64::MAX - 5),
+            ))
+            .await?
+        }
         verify::REMIND => verify::remind(app, gid, job).await?,
         verify::GIVE => verify::give_one(app, gid, user(&job.payload)?).await?,
         verify::LOOK => verify::no_way_in(app, gid).await.map(drop)?,
@@ -376,7 +385,7 @@ async fn dispatch_c(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             crate::antinuke::resume_nuke(app, gid, actor, why, since, reported).await?
         }
         "restore_main_roles" => crate::timeout_roles::restore(app, gid, &job.payload).await?,
-        crate::sticky::KIND => crate::sticky::run_job(app, gid, &job.payload).await?,
+        crate::sticky::KIND => crate::sticky::run_job(app, gid, job).await?,
         "slowmode_off" => crate::slowmode::off(app, gid, &job.payload).await?,
         "raider_check" => crate::raiders::check_job(app, gid, &job.payload).await?,
         "raider_scan" => crate::raiders::scan_job(app, gid, &Walk::of(job)).await?,
@@ -676,11 +685,11 @@ pub(crate) async fn raid_report(
         Some(url) => {
             send_log_link(app, gid.get(), LogKind::JoinRaid, log, (RAID_REPORT, url)).await
         }
-        None => send_log(app, gid.get(), LogKind::JoinRaid, log).await,
+        None => send_job_log(app, gid.get(), LogKind::JoinRaid, log).await,
     }
 }
 
-const ONE_TARGET: [&str; 7] = [
+const ONE_TARGET: [&str; 8] = [
     "unban",
     "raid_punish",
     "timeout_renew",
@@ -688,6 +697,7 @@ const ONE_TARGET: [&str; 7] = [
     "slowmode_off",
     "raider_check",
     "raider_lift",
+    verify::HOLD,
 ];
 
 /// How many servers' light jobs run at the same time. A light job waits on Discord and holds a
@@ -727,11 +737,12 @@ impl std::error::Error for Overran {}
 const OVERRAN_WAIT: i32 = 300;
 
 /// The job ends a ban, a lock or panic mode, or finishes a lock: it has something to put back, so it
-/// is not given up while Discord does not answer.
+/// is not given up while Discord does not answer. The same holds for the quarantine of a new member,
+/// who sees every channel until then.
 fn lifts(job: &jobs::Job) -> bool {
     matches!(
         job.kind.as_str(),
-        "unban" | "unlock" | "panic_end" | "panic_lock" | panic::OPEN_JOB
+        verify::HOLD | "unban" | "unlock" | "panic_end" | "panic_lock" | panic::OPEN_JOB
     ) || (job.kind == "lock" && !job.payload["finish"].is_null())
 }
 
@@ -880,7 +891,7 @@ async fn share_out(
         // server's rows wait in order.
         let (side, list): (Vec<_>, Vec<_>) = list
             .into_iter()
-            .partition(|j| j.kind == RAID_PUNISH || SPAWNED.contains(&j.kind.as_str()));
+            .partition(|j| ALONE.contains(&j.kind.as_str()) || SPAWNED.contains(&j.kind.as_str()));
         for job in side {
             run_one(app, lane, job).await;
         }
@@ -949,9 +960,9 @@ async fn run_one(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
         });
         return;
     }
-    // Each is about one person, and together they are banned in few calls. A lock never waits for
+    // Each is about one person, and together raiders are banned in few calls. A lock never waits for
     // them. Each takes a turn of its server, as a join does.
-    if job.kind == RAID_PUNISH {
+    if ALONE.contains(&job.kind.as_str()) {
         let app = app.clone();
         crate::stop::spawn(events::with_turn(async move {
             events::hold(events::turn_in(job.guild_id as u64).await);
@@ -1099,8 +1110,8 @@ fn wake_after(lane: jobs::Lane, secs: i32) {
     });
 }
 
-/// The kind of [`crate::joingate::queue_retry`].
-const RAID_PUNISH: &str = "raid_punish";
+/// Protection jobs about one person each: of [`crate::joingate::queue_retry`] and [`verify::hold`].
+const ALONE: [&str; 2] = ["raid_punish", verify::HOLD];
 
 const SPAWNED: [&str; 7] = [
     // A DM can wait up to 3 s, as the giveaway DMs.
@@ -1139,7 +1150,8 @@ pub(crate) async fn gave_up(
         Ok(false) => return,
         Err(e) => tracing::warn!(?e, guild, kind, "could not keep the given-up job"),
     }
-    if let Err(e) = send_log(app, guild as u64, LogKind::Server, log).await {
+    let post = send_job_log(app, guild as u64, LogKind::Server, log);
+    if let Err(e) = pace::once(crate::late_logs::work(), post).await {
         return tracing::warn!(?e, guild, kind, "could not log the failed job");
     }
     if let Err(e) = words::told(&app.pool, guild, kind, &why).await {

@@ -1668,7 +1668,7 @@ async fn guard_permit_roles(
         "only an Owner, Extra Owner or Trusted Admin gives permit roles"
     };
     // A failed undo must not spare the actor.
-    let mut failed = vec![];
+    let (mut failed, mut late) = (vec![], false);
     for &(r, _) in &roles {
         let undo = app
             .http
@@ -1684,7 +1684,13 @@ async fn guard_permit_roles(
         if let Err(err) = undo {
             tracing::warn!(?err, "taking a permit role back failed");
             failed.push(r);
+            late |= crate::http_err::passing(&err.into());
         }
+    }
+    // After an outage the sync takes it. A server with no list of permit members has nothing to
+    // compare with: its first sync would list whoever holds the role.
+    if late && listed {
+        crate::permit_sync::sync_later(app, gid).await;
     }
     let names: Vec<String> = roles.iter().map(|r| format!("<@&{}>", r.0)).collect();
     let mut set: Vec<i64> = roles.iter().map(|r| r.0).collect();
@@ -1776,7 +1782,7 @@ async fn guard_permit_removal(app: &App, e: &AuditLogEntry, actor: Id<UserMarker
     {
         return Ok(());
     }
-    let mut failed = vec![];
+    let (mut failed, mut late) = (vec![], false);
     for &r in &back {
         let give = app
             .http
@@ -1786,21 +1792,16 @@ async fn guard_permit_removal(app: &App, e: &AuditLogEntry, actor: Id<UserMarker
         if let Err(err) = give {
             tracing::warn!(?err, "giving a permit role back failed");
             failed.push(r);
+            late |= crate::http_err::passing(&err.into());
             continue;
         }
-        // A quarantine that began during the give: its saved roles miss this one, so take it (the
-        // second check of `permit_sync`).
-        if quarantined(app, gid, target.cast()).await? {
-            let take = app
-                .http
-                .remove_guild_member_role(gid, target.cast(), Id::new(r as u64))
-                .reason("Permit: the member was quarantined during the give")
-                .await;
-            if let Err(err) = take {
-                tracing::warn!(?err, "taking back a permit role failed");
-            }
+        let given = [Id::new(r as u64)];
+        if crate::permit_sync::undo_if_held(app, gid, target.cast(), &given).await? {
             return Ok(());
         }
+    }
+    if late {
+        crate::permit_sync::sync_later(app, gid).await;
     }
     let mut set = back.clone();
     set.sort();
@@ -2346,9 +2347,18 @@ pub async fn enforce_permits(app: &App, m: &MemberUpdate) -> Result<()> {
         return Ok(());
     }
     let info = crate::lockdown::unlocked_info(app, gid).await?;
-    let Some((bad, failed)) = enforce_one(app, gid, &info, m.user.id, &m.roles).await? else {
+    let Some(done) = enforce_one(app, gid, &info, m.user.id, &m.roles).await? else {
         return Ok(());
     };
+    let (bad, failed) = (done.tried, done.refused);
+    if done.late.is_some() {
+        // The sweep takes what is left, and logs it.
+        let at = crate::app::now_secs() + 10;
+        brim_core::jobs::enqueue_once(&app.pool, gid.get() as i64, ENFORCE_SWEEP, at).await?;
+        if bad.is_empty() {
+            return Ok(());
+        }
+    }
     let names: Vec<String> = bad.iter().map(|r| format!("<@&{r}>")).collect();
     let head = match failed.is_empty() {
         true => format!("{YES} **Dangerous roles removed**"),
@@ -2367,16 +2377,25 @@ pub async fn enforce_permits(app: &App, m: &MemberUpdate) -> Result<()> {
     send_log(app, gid.get(), LogKind::AntiNuke, log).await
 }
 
+/// What [`enforce_one`] did for a member.
+struct Enforced {
+    /// The roles that Discord answered for: taken, or refused.
+    tried: Vec<Id<RoleMarker>>,
+    refused: Vec<i64>,
+    /// The outage or wait that left a role on: a later try takes it.
+    late: Option<anyhow::Error>,
+}
+
 /// One member: takes the dangerous roles below Brim when the member holds no permit, Owner,
-/// Extra Owner or Trusted Admin. Returns the roles it took and the ones Discord refused, or None
-/// when there was nothing to take. The member update and the sweep after a switch-on share it.
+/// Extra Owner or Trusted Admin. None when there was nothing to take. The member update and the
+/// sweep after a switch-on share it.
 async fn enforce_one(
     app: &App,
     gid: Id<GuildMarker>,
     info: &crate::hierarchy::GuildInfo,
     user: Id<UserMarker>,
     roles: &[Id<RoleMarker>],
-) -> Result<Option<(Vec<Id<RoleMarker>>, Vec<i64>)>> {
+) -> Result<Option<Enforced>> {
     let everyone = info.role_perms.get(&gid.cast()).copied().unwrap_or(0);
     let (managed, bad): (Vec<_>, Vec<_>) =
         dangerous_below_bot(roles, &info.role_perms, everyone, &info.roles, info.bot_top)
@@ -2417,14 +2436,24 @@ async fn enforce_one(
         return Ok(None);
     }
     // One refused role must not leave the others on.
-    let mut failed = vec![];
-    for &r in &bad {
+    let mut done = Enforced {
+        tried: vec![],
+        refused: vec![],
+        late: None,
+    };
+    for r in bad {
         if let Err(e) = app.http.remove_guild_member_role(gid, user, r).await {
             tracing::warn!(?e, "removing a dangerous role failed");
-            failed.push(r.get() as i64);
+            let e = anyhow::Error::from(e);
+            if crate::http_err::passing(&e) {
+                done.late = Some(e.context("removing a dangerous role"));
+                continue;
+            }
+            done.refused.push(r.get() as i64);
         }
+        done.tried.push(r);
     }
-    Ok(Some((bad, failed)))
+    Ok(Some(done))
 }
 
 /// The job kind of the sweep after "Remove dangerous roles" is turned on (B21).
@@ -2455,8 +2484,17 @@ pub async fn enforce_on_saved(app: &App, gid: Id<GuildMarker>, version: Option<i
 }
 
 /// Job [`ENFORCE_SWEEP`]: every member, a page at a time from the saved place, through
-/// [`enforce_one`]; one log line at the end. Stops when the switch is off again.
+/// [`enforce_one`]; one log line at the end. Stops when the switch is off again. An outage fails the
+/// job after the page and a long wait of Discord at once: the next try reads the page again.
 pub async fn enforce_sweep(
+    app: &App,
+    gid: Id<GuildMarker>,
+    walk: &crate::scheduler::Walk,
+) -> Result<()> {
+    crate::http_err::short_waits(enforce_walk(app, gid, walk)).await
+}
+
+async fn enforce_walk(
     app: &App,
     gid: Id<GuildMarker>,
     walk: &crate::scheduler::Walk,
@@ -2470,16 +2508,39 @@ pub async fn enforce_sweep(
             return Ok(());
         }
         let page = crate::permit_sync::members_page(app, gid, after).await?;
+        let mut late = None;
+        // Refused roles stay on the member, so a page that is read again finds them again: they count
+        // when the page is done.
+        let mut refused = (0, 0);
         for m in page.iter().filter(|m| !m.user.bot) {
-            if let Some((_, f)) = enforce_one(app, gid, &info, m.user.id, &m.roles).await? {
-                members += 1;
-                failed += f.len();
+            let Some(done) = enforce_one(app, gid, &info, m.user.id, &m.roles).await? else {
+                continue;
+            };
+            if done.late.is_some() {
+                late = done.late;
+                if late.as_ref().and_then(crate::http_err::held).is_some() {
+                    break;
+                }
+                // Counted when the rest is taken.
+                continue;
             }
+            match done.refused.len() {
+                0 => members += 1,
+                n => refused = (refused.0 + 1, refused.1 + n),
+            }
+        }
+        if late.is_none() {
+            members += refused.0;
+            failed += refused.1;
+        }
+        let counts = serde_json::json!({"members": members, "failed": failed});
+        if let Some(e) = late {
+            walk.keep(app, counts).await?;
+            return Err(e);
         }
         match page.last() {
             Some(m) if page.len() == crate::permit_sync::MEMBER_PAGE => {
                 after = Some(m.user.id);
-                let counts = serde_json::json!({"members": members, "failed": failed});
                 walk.keep(app, counts).await?;
                 walk.done_to(app, m.user.id).await?;
             }
@@ -4612,6 +4673,7 @@ pub(crate) async fn apply_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse)
             }
         }
         Inverse::Unquarantine { user } => {
+            crate::verify::hold_ended(app, gid, Id::new(*user)).await?;
             let saved: Option<(Vec<i64>,)> = sqlx::query_as(
                 "SELECT saved_roles FROM quarantines WHERE guild_id=$1 AND user_id=$2",
             )

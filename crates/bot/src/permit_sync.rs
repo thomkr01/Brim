@@ -20,7 +20,7 @@ use twilight_model::{
     },
 };
 
-use crate::{app::App, events::send_log};
+use crate::{app::App, events::send_log, http_err};
 
 /// Audit log reason of every permit role Brim gives.
 pub(crate) const REASON: &str = "Permit: Brim gives this role to the permit's members";
@@ -36,8 +36,21 @@ fn run_lock(gid: Id<GuildMarker>) -> Arc<tokio::sync::Mutex<()>> {
 
 /// GuildCreate and job `permit_sync` (the dashboard queues it after a permits save). A big
 /// server that was paged once is synced by id ([`lean`]); everything else pages every member
-/// ([`walk`]). Nobody is punished.
+/// ([`walk`]). Nobody is punished. An outage or a long wait of Discord fails the job, and the next
+/// try changes what is left.
 pub async fn sync(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    http_err::short_waits(sync_now(app, gid)).await
+}
+
+/// Queues a sync for a change of a permit role that an outage stopped.
+pub(crate) async fn sync_later(app: &App, gid: Id<GuildMarker>) {
+    let (g, at) = (gid.get() as i64, crate::app::now_secs() + 10);
+    if let Err(e) = brim_core::jobs::enqueue_once(&app.pool, g, "permit_sync", at).await {
+        tracing::error!(?e, %gid, "queueing the permit sync failed");
+    }
+}
+
+async fn sync_now(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     // One run per guild: GuildCreate and a queued job can meet.
     let _one = run_lock(gid).lock_owned().await;
     // A failure inside `lean` fails the job to retry: paging at once would repeat the look-ups.
@@ -120,10 +133,11 @@ async fn lean(app: &App, gid: Id<GuildMarker>) -> Result<bool> {
     if !gone.is_empty() {
         changed |= forget(app, gid, &gone).await?;
     }
-    changed |= roles(app, gid, &info, &members).await?;
-    if changed {
+    let done = roles(app, gid, &info, &members).await;
+    if changed || !matches!(done, Ok(false)) {
         app.forget_guild_levels(gid.get());
     }
+    done?;
     sqlx::query("DELETE FROM permit_strip WHERE guild_id = $1 AND user_id = ANY($2)")
         .bind(g)
         .bind(&strip)
@@ -147,12 +161,7 @@ async fn look_up(
     let mut members = vec![];
     let mut absent = HashSet::new();
     let found = futures_util::stream::iter(named.iter().copied().filter(|u| *u > 0))
-        .map(|u| async move {
-            (
-                u,
-                crate::http_err::member(&app.http, gid, Id::new(u as u64)).await,
-            )
-        })
+        .map(|u| async move { (u, http_err::member(&app.http, gid, Id::new(u as u64)).await) })
         .buffer_unordered(8)
         .collect::<Vec<_>>()
         .await;
@@ -234,7 +243,7 @@ async fn strays(
                         named.insert(u);
                         // A failed look-up leaves the holder missing: the search below finds them.
                         if let Ok(Some(m)) =
-                            crate::http_err::member(&app.http, gid, Id::new(u as u64)).await
+                            http_err::member(&app.http, gid, Id::new(u as u64)).await
                         {
                             members.push(m);
                         }
@@ -355,6 +364,7 @@ async fn walk(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     .await?;
     let owner = info.owner.get() as i64;
     let mut gone = vec![];
+    let mut unread = None;
     for u in listed
         .into_iter()
         .filter(|u| !here.contains(u) && *u != owner)
@@ -363,18 +373,27 @@ async fn walk(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         let Some(id) = Id::new_checked(u as u64) else {
             continue;
         };
-        match crate::http_err::member(&app.http, gid, id).await {
+        match http_err::member(&app.http, gid, id).await {
             Ok(None) => gone.push(u),
             Ok(Some(_)) => {}
-            Err(e) => tracing::warn!(?e, user = u, "checking a listed member failed, kept"),
+            Err(e) => {
+                tracing::warn!(?e, user = u, "checking a listed member failed, kept");
+                if http_err::passing(&e) {
+                    unread = Some(e);
+                }
+            }
         }
     }
     if !gone.is_empty() {
         changed |= forget(app, gid, &gone).await?;
     }
-    changed |= roles(app, gid, &info, &members).await?;
-    if changed {
+    let done = roles(app, gid, &info, &members).await;
+    if changed || !matches!(done, Ok(false)) {
         app.forget_guild_levels(gid.get());
+    }
+    done?;
+    if let Some(e) = unread {
+        return Err(e.context("checking who left the server"));
     }
     sqlx::query("DELETE FROM permit_strip WHERE guild_id = $1 AND user_id = ANY($2)")
         .bind(g)
@@ -419,7 +438,8 @@ async fn fitting<'a>(
 /// Gives listed members the roles of their permit and takes permit roles from everyone else.
 /// Skips roles Brim cannot or must not change: managed ones, deleted ones, those at or above
 /// its top role, and roles Discord hands out (`unpermittable_roles`). A quarantine holds its
-/// member's roles, so a quarantined member gets nothing.
+/// member's roles, so a quarantined member gets nothing. A role that is refused is only logged. An
+/// outage is the error at the end, after all others were changed, and a long wait ends it at once.
 async fn roles(
     app: &App,
     gid: Id<GuildMarker>,
@@ -447,6 +467,17 @@ async fn roles(
     let fits = fitting(app, g, info).await?;
     let mut changed = false;
     let mut taken = vec![];
+    // The last outage, or the wait that ended this.
+    let mut late: Option<anyhow::Error> = None;
+    let mut failed = |e: twilight_http::Error, user: i64, role: i64, what: &str| {
+        tracing::warn!(?e, user, role, "{what} a permit role failed");
+        let e = anyhow::Error::from(e);
+        let wait = http_err::held(&e).is_some();
+        if http_err::passing(&e) {
+            late = Some(e.context("changing permit roles"));
+        }
+        wait
+    };
     'members: for m in members {
         let u = m.user.id.get() as i64;
         if held.contains(&u) {
@@ -465,21 +496,14 @@ async fn roles(
                 .add_guild_member_role(gid, m.user.id, Id::new(r as u64))
                 .reason(REASON)
                 .await;
-            let given = give.is_ok();
-            match give {
-                Ok(_) => changed = true,
-                Err(e) => tracing::warn!(?e, user = u, role = r, "giving a permit role failed"),
-            }
-            // A quarantine that began during the give: its saved roles miss this one, so take it.
-            if given && now_held(app, g, u).await? {
-                let back = app
-                    .http
-                    .remove_guild_member_role(gid, m.user.id, Id::new(r as u64))
-                    .reason("Permit: the member was quarantined during the give")
-                    .await;
-                if let Err(e) = back {
-                    tracing::warn!(?e, user = u, role = r, "taking back a permit role failed");
+            if let Err(e) = give {
+                if failed(e, u, r, "giving") {
+                    break 'members;
                 }
+                continue;
+            }
+            changed = true;
+            if undo_if_held(app, gid, m.user.id, &[Id::new(r as u64)]).await? {
                 continue 'members;
             }
         }
@@ -488,6 +512,7 @@ async fn roles(
             .filter(|r| permit_roles.contains(r) && !mine.contains(r) && fits(*r))
             .collect();
         let mut gone = vec![];
+        let mut wait = false;
         for r in extra {
             let take = app
                 .http
@@ -496,11 +521,14 @@ async fn roles(
                 .await;
             match take {
                 Ok(_) => gone.push(format!("<@&{r}>")),
-                Err(e) => tracing::warn!(?e, user = u, role = r, "taking a permit role failed"),
+                Err(e) => wait |= failed(e, u, r, "taking"),
             }
         }
         if !gone.is_empty() {
             taken.push(format!("<@{u}>: {}", gone.join(", ")));
+        }
+        if wait {
+            break;
         }
     }
     if !taken.is_empty() {
@@ -517,7 +545,10 @@ async fn roles(
         );
         warn_log(app, gid, log).await;
     }
-    Ok(changed || !taken.is_empty())
+    match late {
+        Some(e) => Err(e),
+        None => Ok(changed || !taken.is_empty()),
+    }
 }
 
 pub(crate) async fn now_held(app: &App, g: i64, u: i64) -> Result<bool> {
@@ -554,7 +585,8 @@ pub(crate) async fn undo_if_held(
 
 /// MemberUpdate: a permit role the member is not listed for is taken, nobody punished. Catches a
 /// give whose audit entry was missed; the audit guard logs, this only traces. A role of the
-/// member's own permit is never taken, so this never undoes Brim's own gives.
+/// member's own permit is never taken, so this never undoes Brim's own gives. After an outage
+/// [`sync`] takes it.
 pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<()> {
     if m.roles.is_empty() {
         return Ok(());
@@ -580,6 +612,7 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<()> {
     {
         return Ok(());
     }
+    let mut late = false;
     for r in extra {
         let id = Id::new(r as u64);
         let take = app
@@ -593,8 +626,14 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<()> {
                 role = r,
                 "took a permit role from a member not listed"
             ),
-            Err(e) => tracing::warn!(?e, user = u, role = r, "taking a permit role failed"),
+            Err(e) => {
+                tracing::warn!(?e, user = u, role = r, "taking a permit role failed");
+                late |= http_err::passing(&e.into());
+            }
         }
+    }
+    if late {
+        sync_later(app, m.guild_id).await;
     }
     Ok(())
 }
@@ -724,8 +763,18 @@ fn ids(roles: &[Id<RoleMarker>]) -> Vec<i64> {
 /// Every member, paged as in `sticky::sync`; an error anywhere fails the whole list.
 /// Job `staff_role_off`: the owner turned the Staff role off and it was a role of theirs, so it
 /// stays; Brim takes it from every member who holds it. Skipped when the role is a level or
-/// permit role again (turned on again meanwhile): then `sync` owns it.
+/// permit role again (turned on again meanwhile): then `sync` owns it. An outage fails the job after
+/// the page and a long wait at once: the next try reads the page again.
 pub async fn staff_role_off(
+    app: &App,
+    gid: Id<GuildMarker>,
+    role: u64,
+    walk: &crate::scheduler::Walk,
+) -> Result<()> {
+    http_err::short_waits(take_staff_role(app, gid, role, walk)).await
+}
+
+async fn take_staff_role(
     app: &App,
     gid: Id<GuildMarker>,
     role: u64,
@@ -751,15 +800,30 @@ pub async fn staff_role_off(
             return Ok(());
         }
         let page = members_page(app, gid, after).await?;
+        let mut late = None;
         for m in page.iter().filter(|m| m.roles.contains(&role)) {
             let take = app
                 .http
                 .remove_guild_member_role(gid, m.user.id, role)
                 .reason("Staff role: turned off in the dashboard")
                 .await;
-            if let Err(e) = take {
-                tracing::warn!(?e, user = m.user.id.get(), "taking the Staff role failed");
+            let Err(e) = take else { continue };
+            // They left meanwhile, or the role is deleted.
+            if http_err::gone(&e) {
+                continue;
             }
+            tracing::warn!(?e, user = m.user.id.get(), "taking the Staff role failed");
+            let e = anyhow::Error::from(e);
+            let wait = http_err::held(&e).is_some();
+            if http_err::passing(&e) {
+                late = Some(e.context("taking the Staff role"));
+            }
+            if wait {
+                break;
+            }
+        }
+        if let Some(e) = late {
+            return Err(e);
         }
         match page.last() {
             Some(m) if page.len() == MEMBER_PAGE => {

@@ -126,7 +126,7 @@ pub const HEAVY: [&str; 23] = [
 /// Kinds that protect the server. They have their own worker, so a lock, a timed unlock, the end of
 /// panic mode or a raid punishment never waits behind the server's other jobs, also not behind the
 /// ones that were claimed before it (owner rule 2026-12-05: protection goes first).
-pub const PROTECT: [&str; 7] = [
+pub const PROTECT: [&str; 8] = [
     "lock",
     "auto_lock",
     "unlock",
@@ -134,11 +134,18 @@ pub const PROTECT: [&str; 7] = [
     "panic_lock",
     "raid_punish",
     "raid_lock",
+    "verify_hold",
 ];
-/// Kinds that come in floods (one row per form answer or raider). The claim takes them after every
+/// Kinds that come in floods (one row per form answer, raider or new member). The claim takes them after every
 /// other kind of their lane, so a backup load, a giveaway end or a lock never waits behind them.
 /// They still run when nothing else is due.
-pub const LAST: [&str; 4] = ["form_response", "form_roles", "form_ticket", "raid_punish"];
+pub const LAST: [&str; 5] = [
+    "form_response",
+    "form_roles",
+    "form_ticket",
+    "raid_punish",
+    "verify_hold",
+];
 /// Protection that must start at once: its own worker, so no other server's heavy job delays it
 /// (security review-11-17, s02:t-cap-job-fifo). Can run for minutes too.
 /// `panic_resume` finishes a panic start a restart cut off. `temp_voice_disconnect` is the part of a

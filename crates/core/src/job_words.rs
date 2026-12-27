@@ -306,6 +306,11 @@ pub const WORDS: &[Words] = &[
         "removing a member who did not verify in time",
         Do("Kick the member in Discord if they still have not verified."),
     ),
+    one(
+        "verify_hold",
+        "quarantining a new member who did not verify yet",
+        Do("Quarantine the member with the quarantine command if they have not verified."),
+    ),
     one("verify_remind", "reminding a member to verify", Do(NOTHING)),
     // Settings, roles and channels.
     whole("config_follow", "the work after saved settings", Again),
@@ -504,6 +509,7 @@ pub const DROPPED_ON_RETURN: &[&str] = &[
     "missed_joins",
     "rr_strip",
     "verify_deadline",
+    "verify_hold",
     "verify_sweep",
     "verify_catch_up",
     "temp_voice_disconnect",

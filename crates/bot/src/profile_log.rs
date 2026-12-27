@@ -61,7 +61,7 @@ pub async fn sweep(app: &App, only: Option<i64>) -> Result<()> {
                 .await?;
             continue;
         }
-        if let Err(e) = sync(app, Id::new(g as u64)).await {
+        if let Err(e) = crate::http_err::short_waits(sync(app, Id::new(g as u64))).await {
             tracing::warn!(
                 ?e,
                 guild = g,

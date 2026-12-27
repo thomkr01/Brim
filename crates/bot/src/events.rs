@@ -1,5 +1,5 @@
 //! Gateway event dispatch: logging first, then commands, automod and anti-nuke.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use brim_logging::{embed::RED, Log, LogConfig, LogKind, LogMessage};
 use std::{
     borrow::Cow,
@@ -7,6 +7,7 @@ use std::{
     time::Instant,
 };
 use twilight_gateway::Event;
+use twilight_http_ratelimiting::pace;
 use twilight_model::{
     channel::{
         message::{
@@ -139,7 +140,7 @@ pub(crate) async fn public_with(
 }
 
 /// A held-back log is not only in the container log: the owner hears once a day per channel.
-async fn warn_public(app: &App, channel: Id<ChannelMarker>) {
+pub(crate) async fn warn_public(app: &App, channel: Id<ChannelMarker>) {
     static LAST: std::sync::Mutex<std::collections::BTreeMap<u64, i64>> =
         std::sync::Mutex::new(std::collections::BTreeMap::new());
     if !crate::reply::alert_due(
@@ -305,35 +306,63 @@ async fn send_with(
     mentions: &AllowedMentions,
     files: &[Attachment],
     gather: bool,
-) -> Result<Id<MessageMarker>> {
-    let embed = &framed_with(app, gid, key, embed, meta).await;
+) -> Result<Option<Id<MessageMarker>>> {
+    let embed = framed_with(app, gid, key, embed, meta).await;
+    // Only for a log whose message nobody edits or replies to later: a gathered post holds others.
+    if gather && pings.is_empty() && rows.is_empty() && files.is_empty() {
+        let posted = Box::pin(gathered(app, gid, channel, embed)).await;
+        return posted.map(|()| None);
+    }
+    // The caller needs the message, so no later try can take its place: a long wait of Discord is
+    // waited out.
+    let sent = async {
+        private(app, gid, channel).await?;
+        let post = app.http.create_message(channel).content(pings);
+        let post = post
+            .embeds(std::slice::from_ref(&embed))
+            .components(rows)
+            .allowed_mentions(Some(mentions))
+            .attachments(files);
+        anyhow::Ok(post.await?.model().await?.id)
+    };
+    pace::hand_back(std::time::Duration::MAX, Box::pin(sent))
+        .await
+        .map(Some)
+}
+
+/// An error when every member can read the log channel.
+async fn private(app: &App, gid: Id<GuildMarker>, channel: Id<ChannelMarker>) -> Result<()> {
     if public(app, gid, channel).await? {
         warn_public(app, channel).await;
         anyhow::bail!(
             "not logging to {channel}: @everyone can read it, pick a private log channel"
         );
     }
-    // Only for a log whose message nobody edits or replies to later: a gathered post holds others.
-    if gather && pings.is_empty() && rows.is_empty() && files.is_empty() {
-        return post_gathered(app, channel, embed.clone()).await;
-    }
-    Ok(app
-        .http
-        .create_message(channel)
-        .content(pings)
-        .embeds(std::slice::from_ref(embed))
-        .components(rows)
-        .allowed_mentions(Some(mentions))
-        .attachments(files)
-        .await?
-        .model()
-        .await?
-        .id)
+    Ok(())
 }
 
-/// What a waiting log learns: its message, or that it posts next for the channel.
+/// Posts a log that may share its message with others. While Discord cannot take it, it waits in
+/// `late_logs`; an error means that it was refused.
+async fn gathered(
+    app: &App,
+    gid: Id<GuildMarker>,
+    channel: Id<ChannelMarker>,
+    embed: Embed,
+) -> Result<()> {
+    if !app.late_logs.waiting(channel) {
+        match crate::http_err::short_waits(private(app, gid, channel)).await {
+            Ok(()) => return post_gathered(app, gid, channel, embed).await,
+            Err(e) if !crate::http_err::passing(&e) => return Err(e),
+            Err(e) => tracing::warn!(?e, %channel, "reading a log channel failed, trying again"),
+        }
+    }
+    app.late_logs.keep(gid, channel, vec![embed], None);
+    Ok(())
+}
+
+/// What a waiting log learns: that it was posted, or that it posts next for the channel.
 pub enum Turn {
-    Done(Result<Id<MessageMarker>, String>),
+    Done(Result<(), String>),
     Post,
 }
 
@@ -356,9 +385,10 @@ const GATHER_CHARS: usize = 6000;
 /// and the one before it.
 async fn post_gathered(
     app: &App,
+    gid: Id<GuildMarker>,
     channel: Id<ChannelMarker>,
     embed: Embed,
-) -> Result<Id<MessageMarker>> {
+) -> Result<()> {
     let rx = {
         let mut q = app.log_posts.lock().unwrap();
         match q.get_mut(&channel) {
@@ -397,7 +427,7 @@ async fn post_gathered(
             Ok(Turn::Done(r)) => return r.map_err(anyhow::Error::msg),
             Ok(Turn::Post) => {}
             // The posting task stopped before this log: it goes alone.
-            Err(_) => return post_embeds(app, channel, std::slice::from_ref(&embed)).await,
+            Err(_) => return crate::late_logs::post(app, gid, channel, vec![embed]).await,
         }
     }
     // This log posts now, with the first waiting ones. The guard frees the channel when this
@@ -428,20 +458,20 @@ async fn post_gathered(
     let embeds: Vec<Embed> = std::iter::once(embed.clone())
         .chain(batch.iter().map(|w| w.0.clone()))
         .collect();
-    let own = match post_embeds(app, channel, &embeds).await {
-        Ok(id) => {
+    let own = match crate::late_logs::post(app, gid, channel, embeds).await {
+        Ok(()) => {
             for (_, tx) in batch {
-                drop(tx.send(Turn::Done(Ok(id))));
+                drop(tx.send(Turn::Done(Ok(()))));
             }
-            Ok(id)
+            Ok(())
         }
         // One bad log must not lose the others: each goes alone.
         Err(_) if !batch.is_empty() => {
             for (e, tx) in batch {
-                let r = post_embeds(app, channel, std::slice::from_ref(&e)).await;
+                let r = crate::late_logs::post(app, gid, channel, vec![e]).await;
                 drop(tx.send(Turn::Done(r.map_err(|e| format!("{e:#}")))));
             }
-            post_embeds(app, channel, std::slice::from_ref(&embed)).await
+            crate::late_logs::post(app, gid, channel, vec![embed]).await
         }
         Err(e) => Err(e),
     };
@@ -467,20 +497,23 @@ fn hand_on(posts: &LogPosts, channel: Id<ChannelMarker>) {
     q.remove(&channel);
 }
 
-async fn post_embeds(
+pub(crate) async fn post_embeds(
     app: &App,
     channel: Id<ChannelMarker>,
     embeds: &[Embed],
-) -> Result<Id<MessageMarker>> {
-    Ok(app
-        .http
+) -> Result<()> {
+    app.http
         .create_message(channel)
         .embeds(embeds)
         .allowed_mentions(Some(&AllowedMentions::default()))
-        .await?
-        .model()
-        .await?
-        .id)
+        .await?;
+    Ok(())
+}
+
+/// Both fit in one message.
+pub(crate) fn fits(a: &[Embed], b: &[Embed]) -> bool {
+    let chars: usize = a.iter().chain(b).map(embed_chars).sum();
+    a.len() + b.len() <= GATHER_MAX && chars <= GATHER_CHARS
 }
 
 /// The characters Discord counts toward a message's 6,000.
@@ -571,7 +604,7 @@ async fn send_entry(app: &App, m: &LogMessage) -> Result<()> {
         m.file.is_none(),
     )
     .await?;
-    if let Some((name, text)) = &m.file {
+    if let (Some((name, text)), Some(id)) = (&m.file, id) {
         let file = Attachment::from_bytes(name.clone(), text.as_bytes().to_vec(), 0);
         reply_file(app, m.channel_id, id, file).await?;
     }
@@ -620,7 +653,8 @@ pub(crate) async fn send_private(
         &[],
         false,
     )
-    .await?;
+    .await?
+    .context("no message")?;
     let file = match file {
         Some(f) => Some(reply_file(app, channel, id, f).await?),
         None => None,
@@ -631,6 +665,15 @@ pub(crate) async fn send_private(
 /// Every log sent here ends with the date and time it happened.
 pub async fn send_log(app: &App, guild: u64, kind: LogKind, embed: Log) -> Result<()> {
     log_files(app, guild, kind, embed, (&[], &[], &[]), true)
+        .await
+        .map(drop)
+}
+
+/// Like [`send_log`], for a log that is the last step of a job. In a job an outage is an error, so the
+/// job posts it again, also after a restart.
+pub async fn send_job_log(app: &App, guild: u64, kind: LogKind, embed: Log) -> Result<()> {
+    let gather = pace::work().is_none();
+    log_files(app, guild, kind, embed, (&[], &[], &[]), gather)
         .await
         .map(drop)
 }
@@ -677,6 +720,7 @@ async fn log_files(
         gather && files.is_empty(),
     )
     .await?;
+    let Some(id) = id else { return Ok(None) };
     for (name, text) in files {
         let file = Attachment::from_bytes(name.clone(), text.as_bytes().to_vec(), 0);
         reply_file(app, ch, id, file).await?;
@@ -940,6 +984,7 @@ pub async fn shutdown(app: &App) {
             tracing::warn!(?e, "log send failed during shutdown");
         }
     }
+    crate::late_logs::last_try(app).await;
     crate::audit_catchup::flush_audit(app).await;
 }
 

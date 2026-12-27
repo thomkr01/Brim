@@ -133,7 +133,7 @@ pub(crate) fn case_log(c: &CaseLog) -> Log {
 
 /// Sends [`case_log`] to the mod log.
 pub(crate) async fn send_case_log(app: &App, gid: u64, c: &CaseLog) -> Result<()> {
-    crate::events::send_log(app, gid, LogKind::ModCommand, case_log(c)).await
+    crate::events::send_job_log(app, gid, LogKind::ModCommand, case_log(c)).await
 }
 
 /// The mod log entry of a case a staff member deleted in the dashboard. The case's own reason is
@@ -165,12 +165,12 @@ pub(crate) fn case_delete_log(c: &CaseDelete) -> Log {
 
 /// Sends [`case_delete_log`] to the mod log.
 pub(crate) async fn send_case_delete_log(app: &App, gid: u64, c: &CaseDelete) -> Result<()> {
-    crate::events::send_log(app, gid, LogKind::ModCommand, case_delete_log(c)).await
+    crate::events::send_job_log(app, gid, LogKind::ModCommand, case_delete_log(c)).await
 }
 
 /// One line for a retention sweep run that removed `count` cases older than `days` days.
 pub(crate) async fn send_old_cases_log(app: &App, gid: u64, count: u64, days: i64) -> Result<()> {
-    crate::events::send_log(app, gid, LogKind::ModCommand, old_cases_log(count, days)).await
+    crate::events::send_job_log(app, gid, LogKind::ModCommand, old_cases_log(count, days)).await
 }
 
 pub(crate) fn old_cases_log(count: u64, days: i64) -> Log {

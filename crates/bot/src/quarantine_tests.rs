@@ -25,7 +25,7 @@ fn logging() -> Value {
 }
 
 /// Server `i` with `cfg` (plus the log routes), its roles in Discord, and the bot holding the top role.
-async fn server(t: &T, i: u64, mut cfg: Value) {
+pub(crate) async fn server(t: &T, i: u64, mut cfg: Value) {
     cfg["logging"] = logging();
     t.server_config(i, t.owner(), cfg).await;
     // server_config seeds an empty guild cache; the role tests need the real one.
@@ -52,7 +52,7 @@ async fn server(t: &T, i: u64, mut cfg: Value) {
         .insert((t.g(i), Id::new(LOGS)), private);
 }
 
-fn roles(t: &T, i: u64, u: u64) -> Option<Vec<u64>> {
+pub(crate) fn roles(t: &T, i: u64, u: u64) -> Option<Vec<u64>> {
     t.mock
         .lock()
         .unwrap()
@@ -2381,7 +2381,7 @@ async fn a_listed_bot_gets_no_user_trust_and_a_linked_role_no_permit() {
 
 /// Permits `Mods` (rank 2, roles ROLE and AUTOROLE) and `Links` (weak, rank 1, role VERIFIED) on
 /// server `i`, as `(mods, links)` ids.
-async fn listed_permits(t: &T, i: u64) -> (i64, i64) {
+pub(crate) async fn listed_permits(t: &T, i: u64) -> (i64, i64) {
     let g = t.g(i).get() as i64;
     let mut ids = vec![];
     for (name, rank, perms, wl, roles) in [
@@ -2832,7 +2832,8 @@ async fn a_listed_user_not_in_the_server_has_no_permit_and_a_failed_lookup_keeps
         m.fail_member = true;
     });
     assert!(t.app.level(g, owner, Id::new(u)).await.is_err());
-    crate::permit_sync::sync(&t.app, g).await.unwrap();
+    // The job tries again.
+    assert!(crate::permit_sync::sync(&t.app, g).await.is_err());
     assert_eq!(listed(&t, 0).await.len(), 1, "a failed lookup keeps them");
     t.set(|m| m.fail_member = false);
     crate::permit_sync::sync(&t.app, g).await.unwrap();
