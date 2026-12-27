@@ -371,3 +371,42 @@ async fn ordinary_changes_show_only_on_the_history_page() {
     super::change_log_notice(&t.app, t.g(0)).await.unwrap();
     assert_eq!(posts(), (2, 0));
 }
+
+/// Staff locked one channel alone: a push that writes its access is refused and changes nothing. A
+/// push that does not touch its access goes out.
+#[tokio::test]
+async fn a_push_does_not_write_over_the_lock_of_one_channel() {
+    let Some((t, guild)) = server(322).await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO lock_snapshots (guild_id, kind, state, snapshot)
+         VALUES ($1, 'Some(Channel(20))', 'locked', '{\"kind\": {\"Channel\": 20}, \"role_perms\": [],
+           \"channel_denies\": [], \"join_lock\": false, \"invites_paused\": false}')",
+    )
+    .bind(guild)
+    .execute(&t.app.pool)
+    .await
+    .unwrap();
+    let mut d = Draft::default();
+    let limited = json!({"access": {"roles": [], "staff": true, "limited": true}});
+    d.items
+        .insert("20".into(), serde_json::from_value(limited).unwrap());
+    sqlx::query("UPDATE channel_drafts SET draft = $2 WHERE guild_id = $1")
+        .bind(guild)
+        .bind(sqlx::types::Json(&d))
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    let j = job_of(&t, guild, now_secs()).await;
+    job(&t.app, t.g(0), &j).await.unwrap();
+    let (_, st, pushing) = state(&t, guild).await;
+    assert!(
+        !pushing && st["why"].as_str().unwrap().contains("unlock it first"),
+        "{st}"
+    );
+    assert_eq!(t.calls("/channels/20/permissions"), 0);
+    t.exec("DELETE FROM lock_snapshots WHERE guild_id = $1")
+        .await;
+    t.cleanup().await;
+}

@@ -554,6 +554,11 @@ async fn push(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
             if !run::pushing(&app.pool, guild).await? {
                 return Ok(());
             }
+            // Staff locked the channel while the push ran.
+            if let Some(why) = run::locked(&app.pool, guild, std::slice::from_ref(step)).await? {
+                stop(app, gid, &by, "stopped", &why).await;
+                return Ok(());
+            }
             // A channel or role this step needs was deleted: read again, cancel what needs it.
             if watch.any(&run::needs(step)) {
                 continue 'read;

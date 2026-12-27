@@ -427,6 +427,9 @@ pub async fn check(
         .chain(plan(&w.channels, &tree))
         .chain(post)
         .collect();
+    if let Some(why) = locked(db, guild, &steps).await? {
+        return Ok(Err(Refused::Text(why)));
+    }
     let reviewed = draft.clone();
     pin_follows(&mut draft, &tree);
     Ok(Ok(Ready {
@@ -435,6 +438,24 @@ pub async fn check(
         draft,
         steps,
     }))
+}
+
+/// Why `steps` must not go out: one of them writes the access of a channel that staff locked alone.
+/// It would open the channel, and the unlock would put the old access back over the push.
+pub async fn locked(db: &PgPool, guild: i64, steps: &[Step]) -> sqlx::Result<Option<String>> {
+    let writes: Vec<u64> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Overwrite { channel, .. } | Step::DropOverwrite { channel, .. } => Some(*channel),
+            _ => None,
+        })
+        .collect();
+    if writes.is_empty() {
+        return Ok(None);
+    }
+    let locked = crate::protect::locked_channels(db, guild).await?;
+    let hit = writes.iter().find(|c| locked.contains(c));
+    Ok(hit.map(|c| format!("<#{c}> is locked: unlock it first, then push its access")))
 }
 
 /// The draft being sent (`pushing`), who pressed last, when the 2FA of the people who pressed
