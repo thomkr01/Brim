@@ -365,6 +365,15 @@ pub fn Feeds(guild: String) -> impl IntoView {
             }
         })
     };
+    // The open dialog's draft as the server takes it: the guard's Save and the button's.
+    let submit = move || {
+        let mut v = draft.get_untracked();
+        let link = s(&v["target"]);
+        let hook = webhook_of(&v);
+        v["kind"] = json!(kind_of(&v));
+        v["webhook"] = json!(hook);
+        save_dialog(v, link)
+    };
     let editor = crate::guard::guard(
         move || {
             dialog.try_with_untracked(Option::is_some) == Some(true)
@@ -374,14 +383,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
         },
         move || busy.try_get_untracked() == Some(true),
         || None,
-        move || {
-            let mut v = draft.get_untracked();
-            let link = s(&v["target"]);
-            let hook = webhook_of(&v);
-            v["kind"] = json!(kind_of(&v));
-            v["webhook"] = json!(hook);
-            save_dialog(v, link)
-        },
+        submit,
     )
     // Its address to copy shows once, right after it is added: a leave would miss it.
     .unsent_as("Not added yet", "The feed is not added. Discard it?", move || {
@@ -665,14 +667,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                 ("gitlab", _) => "A GitLab project. Brim gives you an address to paste into its webhook settings.",
                 _ => "A website. Brim finds its feed (RSS or Atom) and posts new posts. You manage a self-hosted GitLab? Pick GitLab webhook under More options.",
             });
-            let save = move |_| {
-                let mut v = d.get_untracked();
-                let link = s(&v["target"]);
-                let hook = webhook_of(&v);
-                v["kind"] = json!(kind_of(&v));
-                v["webhook"] = json!(hook);
-                save_dialog(v, link)
-            };
+            let save = move |_| submit();
             view! {
                 <crate::common::Modal label={if new { "Add new feed" } else { "Change feed" }} close=Callback::new(move |_| close())><div class="card feeds-dialog">
                     <h2>{if new { "Add new feed".to_string() } else { format!("Change “{}”", d.with_untracked(name_of)) }}</h2>
