@@ -740,22 +740,7 @@ async fn recreate_in(
         }
         id_map.insert(*old, *new);
     }
-    crate::relink::relink(app, gid, &id_map, &image).await;
-    crate::lockdown::relink_roles(app, gid, &id_map).await;
-    let given = give_back(app, gid, (&image, &live), &id_map).await;
-    crate::lockdown::relink_channels(app, gid, &id_map).await;
-    crate::protected::lock_guild(app, gid).await;
-    // Only what the rewrite made or opened: `id_map` also maps the channels and roles it found live.
-    let before: HashSet<u64> = live.channels.iter().map(|c| c.id).collect();
-    let made: Vec<u64> = id_map
-        .values()
-        .copied()
-        .filter(|id| !before.contains(id))
-        .chain(given)
-        .collect();
-    if let Err(e) = crate::lockdown::lock_new_channels(app, gid, &made).await {
-        tracing::warn!(?e, "locking the channels a nuke revert made again failed");
-    }
+    after_rewrite(app, gid, (&image, &live), &id_map, true).await;
     let back: HashSet<u64> = ids
         .iter()
         .copied()
@@ -983,12 +968,7 @@ pub(crate) async fn load_layout(
     }
     let (sum, id_map) = execute(app, gid, (image, &live), p, (false, false)).await;
     if sum.total() > 0 {
-        let names: HashMap<u64, String> = live
-            .channels
-            .iter()
-            .map(|c| (c.id, c.name.clone()))
-            .chain(live.roles.iter().map(|r| (r.id, r.name.clone())))
-            .collect();
+        let names = live_names(&live);
         if let Err(e) = crate::channel_push::after_load(app, gid, &names).await {
             tracing::warn!(
                 ?e,
@@ -997,6 +977,44 @@ pub(crate) async fn load_layout(
         }
     }
     Ok((sum, id_map))
+}
+
+/// The names of the live channels and roles, by id.
+fn live_names(live: &Image) -> HashMap<u64, String> {
+    let channels = live.channels.iter().map(|c| (c.id, c.name.clone()));
+    let roles = live.roles.iter().map(|r| (r.id, r.name.clone()));
+    channels.chain(roles).collect()
+}
+
+/// What follows every rewrite of a server: the settings and locks move to the new ids, the roles
+/// made again get back their overwrites (`give`), and what a lock covers is locked again.
+async fn after_rewrite(
+    app: &App,
+    gid: Id<GuildMarker>,
+    (image, live): (&Image, &Image),
+    id_map: &HashMap<u64, u64>,
+    give: bool,
+) {
+    crate::relink::relink(app, gid, id_map, image).await;
+    crate::lockdown::relink_roles(app, gid, id_map).await;
+    let given = match give {
+        true => give_back(app, gid, (image, live), id_map).await,
+        false => vec![],
+    };
+    crate::lockdown::relink_channels(app, gid, id_map).await;
+    // After the overwrites are given back, so none of them opens a log channel again.
+    crate::protected::lock_guild(app, gid).await;
+    // Only what the rewrite made or opened: `id_map` also maps the channels and roles it found live.
+    let before: HashSet<u64> = live.channels.iter().map(|c| c.id).collect();
+    let made: Vec<u64> = id_map
+        .values()
+        .copied()
+        .filter(|id| !before.contains(id))
+        .chain(given)
+        .collect();
+    if let Err(e) = crate::lockdown::lock_new_channels(app, gid, &made).await {
+        tracing::warn!(?e, "locking the channels a rewrite made again failed");
+    }
 }
 
 /// The ids of the server's live channels and roles.
@@ -1033,12 +1051,7 @@ async fn restore_in(
         apply_filters(&mut p, f);
     }
     let (mut sum, id_map) = execute(app, gid, (image, &live), p, (respect_lock, false)).await;
-    let names: HashMap<u64, String> = live
-        .channels
-        .iter()
-        .map(|c| (c.id, c.name.clone()))
-        .chain(live.roles.iter().map(|r| (r.id, r.name.clone())))
-        .collect();
+    let names = live_names(&live);
     // Only when the restore changed something: a load stopped before its first step put nothing
     // back.
     if sum.total() > 0 {
@@ -1046,26 +1059,8 @@ async fn restore_in(
             tracing::warn!(?e, "cancelling the push changes a restore put back failed");
         }
     }
-    crate::relink::relink(app, gid, &id_map, image).await;
-    crate::protected::lock_guild(app, gid).await;
-    crate::lockdown::relink_roles(app, gid, &id_map).await;
-    let given = match respect_lock {
-        true => give_back(app, gid, (image, &live), &id_map).await,
-        // A full load wrote the overwrites of every channel.
-        false => vec![],
-    };
-    crate::lockdown::relink_channels(app, gid, &id_map).await;
-    // Only what the rewrite made or opened: `id_map` also maps the channels and roles it found live.
-    let before: HashSet<u64> = live.channels.iter().map(|c| c.id).collect();
-    let made: Vec<u64> = id_map
-        .values()
-        .copied()
-        .filter(|id| !before.contains(id))
-        .chain(given)
-        .collect();
-    if let Err(e) = crate::lockdown::lock_new_channels(app, gid, &made).await {
-        tracing::warn!(?e, "locking the channels a restore made again failed");
-    }
+    // A full load wrote the overwrites of every channel, so only a partial restore gives back.
+    after_rewrite(app, gid, (image, &live), &id_map, respect_lock).await;
     // Webhooks that did not exist in the image were made since (old images have no list).
     if let (Some(f), Some(old)) = (filters, &image.webhooks) {
         if f.restore && f.delete_webhooks {
