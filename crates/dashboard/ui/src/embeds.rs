@@ -2311,7 +2311,6 @@ pub fn Embeds(
                     }
                     None => return Ok(if v["missing"].is_string() { "Saved. Not ready to send yet.".into() } else { "Saved.".into() }),
                 };
-                load_sends(id);
                 Ok::<_, String>(done)
             }.await;
             if busy.try_set(None).is_some() {
