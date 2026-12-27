@@ -958,11 +958,7 @@ pub(crate) async fn new_catch_place(
     }
     let ows = catch_overwrites(st, guild, &main_roles(config), None)
         .iter()
-        .map(|o| {
-            let mut b = crate::ops::overwrite_body(o);
-            b["id"] = json!(o.target.to_string());
-            b
-        })
+        .map(crate::ops::with_id)
         .collect();
     Ok(Some((cat.to_string(), ows)))
 }

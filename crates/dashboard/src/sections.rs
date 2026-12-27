@@ -1349,16 +1349,8 @@ async fn ticket_channels_for(
     let ids: Vec<u64> = staff.iter().filter_map(|r| r.parse().ok()).collect();
     let bot: u64 = st.discord.client_id.parse().unwrap_or(0);
     let hidden: Vec<Value> = brim_core::push::access::ticket_category(guild as u64, bot, &ids)
-        .into_iter()
-        .map(|o| {
-            let id = if !o.is_role && o.target == bot {
-                st.discord.client_id.clone()
-            } else {
-                o.target.to_string()
-            };
-            json!({"id": id, "type": if o.is_role { 0 } else { 1 },
-                       "allow": o.allow.to_string(), "deny": o.deny.to_string()})
-        })
+        .iter()
+        .map(crate::ops::with_id)
         .collect();
     let t = config["tickets"].clone();
     let category = create(
@@ -2537,13 +2529,9 @@ fn locked(ows: &[Value], guild: i64, bot: &str) -> Vec<Value> {
 }
 
 fn private_category(guild: i64, bot: &str) -> Vec<Value> {
-    let bot_id = bot.parse().unwrap_or(0);
-    brim_antinuke::security::private_category(guild as u64, bot_id)
-        .into_iter()
-        .map(|o| {
-            let id = if o.target == bot_id { bot.to_string() } else { o.target.to_string() };
-            json!({"id": id, "type": if o.is_role { 0 } else { 1 }, "allow": o.allow.to_string(), "deny": o.deny.to_string()})
-        })
+    brim_antinuke::security::private_category(guild as u64, bot.parse().unwrap_or(0))
+        .iter()
+        .map(crate::ops::with_id)
         .collect()
 }
 

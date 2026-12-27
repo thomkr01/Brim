@@ -198,6 +198,13 @@ pub(crate) async fn roles_and_mine(
 
 pub(crate) use brim_core::push::live::{live_from, log_channel_ids, overwrite_body, Live, Reads};
 
+/// [`overwrite_body`] with its id, as a channel create or edit lists overwrites.
+pub(crate) fn with_id(o: &brim_antinuke::OverwriteImg) -> Value {
+    let mut b = overwrite_body(o);
+    b["id"] = json!(o.target.to_string());
+    b
+}
+
 async fn read(st: &AppState, guild: i64) -> Result<Reads, ApiError> {
     let get = |path: String| async move { st.discord.call(Method::GET, &path, None).await };
     // The bot's own id never changes, so it comes from the memo; with its member read (memo too)
