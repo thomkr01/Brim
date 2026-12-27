@@ -37,6 +37,14 @@ The undo rows covered creates and bans only. *Avoid:* each counted action that c
 
 `revert_actor` and the Revert Center undid every Unban row of an actor, also one whose case was no longer the current case for the member. The member was let back in after a later, correct ban. *Avoid:* an unban is undone only through `cases::lift_current`, which checks that the case is still the current one.
 
+### A role that had ended came back with a release or a rejoin
+
+The end of a temporary giveaway role took it from the member. A quarantined member and one who left do not hold it then, so the call did nothing, and the saved roles gave it back later with no end.
+
+*Avoid:* what ends a role also takes it out of `quarantines.saved_roles` and `member_roles.roles` (`role_off_job`).
+
+*Check:* `a_role_that_ended_is_not_saved_for_later`.
+
 ### An undo kept less than it undid.
 
 An accepted appeal stored `{"op":"ban"}` and the visible timeout end, so a revert gave a temp ban back as permanent and a 90-day timeout as at most 28 days (the dashboard's PATCH past 28 days was refused). Root cause: the real end lived only in the job about to be dropped (`unban`, `timeout_renew`). *Avoid:* read the end from that job before dropping it and store it in the inverse (`Inverse::Ban.until`, `Inverse::Timeout.until` from `until_secs`); a revert queues the matching job again (bot `antinuke::run_inverse`, dashboard `ops::run_inverse`, 28-day chunk plus renewal) and skips a punishment that would have ended by now. A revert deletes the job it queued when the Discord call fails (both `run_inverse`; else a failed ban leaves the `unban` to lift a later permanent ban). The appeal's status, the action-log row with the end and the job drop are one transaction (else a crash between made the retry record a permanent ban as the undo, or answer "already handled" with no verdict DM and the log buttons left on), together with the Raider List allow of an accepted ban appeal (`raiders::allow` on the transaction; it once ran after the commit and was skipped on a resume). A retry by the same staff member that finds the appeal already accepted only sends the missed verdict DM (`appeals.verdict_sent_at`, migration 3922) and closes the log.

@@ -2070,6 +2070,21 @@ pub(crate) async fn role_off_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> 
     {
         return Ok(());
     }
+    // A quarantined member and one who left hold no role now: the release or the rejoin must not
+    // give this one back.
+    for q in [
+        "UPDATE quarantines SET saved_roles = array_remove(saved_roles, $3)
+         WHERE guild_id = $1 AND user_id = $2",
+        "UPDATE member_roles SET roles = array_remove(roles, $3)
+         WHERE guild_id = $1 AND user_id = $2 AND $3 = ANY(roles)",
+    ] {
+        sqlx::query(q)
+            .bind(gid.get() as i64)
+            .bind(user.get() as i64)
+            .bind(role.get() as i64)
+            .execute(&app.pool)
+            .await?;
+    }
     let Err(e) = app.http.remove_guild_member_role(gid, user, role).await else {
         return Ok(());
     };
@@ -4171,5 +4186,43 @@ mod tests {
         run().await;
         assert_eq!(t.calls("Brim posted it again"), 1);
         wipe(&t, g).await;
+    }
+
+    /// The role time ends while the winner is quarantined, or away with Sticky roles on: the
+    /// release and the rejoin do not give the role back.
+    #[tokio::test]
+    async fn a_role_that_ended_is_not_saved_for_later() {
+        let Some(t) = crate::test_support::T::new(312).await else {
+            return;
+        };
+        let (gid, w) = (t.g(0), t.base as i64 + 11);
+        for q in [
+            "INSERT INTO quarantines (guild_id, user_id, saved_roles) VALUES ($1, $2, '{600,601}')",
+            "INSERT INTO member_roles (guild_id, user_id, roles, joined_at, left_at)
+             VALUES ($1, $2, '{600,601}', now(), now())",
+        ] {
+            sqlx::query(q)
+                .bind(gid.get() as i64)
+                .bind(w)
+                .execute(&t.app.pool)
+                .await
+                .unwrap();
+        }
+        role_off_job(&t.app, gid, &json!({"id": 1, "user": w, "role": 601}))
+            .await
+            .unwrap();
+        for q in [
+            "SELECT saved_roles FROM quarantines WHERE guild_id = $1",
+            "SELECT roles FROM member_roles WHERE guild_id = $1",
+        ] {
+            let left: Vec<i64> = sqlx::query_scalar(q)
+                .bind(gid.get() as i64)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+            assert_eq!(left, [600], "{q}");
+        }
+        t.exec("DELETE FROM member_roles WHERE guild_id = $1").await;
+        t.cleanup().await;
     }
 }
