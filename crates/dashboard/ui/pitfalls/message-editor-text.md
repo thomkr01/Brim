@@ -44,6 +44,10 @@ Ctrl+Z in a text box only undoes typing; an added field, changed colour or remov
 
 Stored text stays Discord markdown (`[text](url)` for a link, a bare URL when the text is empty). The link slot is only a drawing of that text: an empty slot becomes the bare link when the box loses focus. *Avoid:* never store the drawing (spans, chips) in the message; add a new drawn part together with its `serialize` rule and a round-trip test.
 
+### The time chip showed "0" after sending for some fixed dates
+
+The unit was worked out from the chip number, which for a fixed date is a Unix time, not from the 7200 seconds that "After sending" starts with. *Avoid:* work the unit out from the number the box shows (`after_start`). Test: `after_sending_starts_with_the_unit_of_its_own_number`.
+
 ### Typed JSON put text where the editor expected an object
 
 The JSON view lets a user write `{"embeds": [1]}` or `"fields": ["x"]`. The editor then indexed by key (`e["fields"]`, `em["fields"][i]["inline"]`), and serde_json panics when a string or number is indexed mutably by key, or an array past its end.

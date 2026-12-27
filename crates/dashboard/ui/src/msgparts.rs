@@ -787,20 +787,22 @@ fn var_body(p: Parts, tok: String) -> AnyView {
     }.into_any()
 }
 
+/// Where "After sending" starts for the chip time `n` (`plus`: counted from sending): the
+/// seconds and the largest unit that holds them whole.
+fn after_start(n: i64, plus: bool) -> (i64, i64) {
+    let after = if plus { n } else { 7200 };
+    let unit = [86_400, 3600].into_iter().find(|u| after % u == 0).unwrap_or(60);
+    (after, unit)
+}
+
 fn time_body(p: Parts, old: Option<String>) -> AnyView {
     let (n0, plus0) = old
         .as_deref()
         .and_then(time_at)
         .map_or((7200, true), |(n, plus, ..)| (n, plus));
     let mode = RwSignal::new(if plus0 { "after" } else { "fixed" });
-    let after = RwSignal::new(if plus0 { n0 } else { 7200 });
-    let unit = RwSignal::new(if n0 % 86_400 == 0 {
-        86_400
-    } else if n0 % 3600 == 0 {
-        3600
-    } else {
-        60
-    });
+    let (after, unit) = after_start(n0, plus0);
+    let (after, unit) = (RwSignal::new(after), RwSignal::new(unit));
     let d = js_sys::Date::new_0();
     if !plus0 {
         d.set_time(n0 as f64 * 1000.0);
@@ -1068,6 +1070,15 @@ pub fn tool_buttons(p: Parts) -> impl IntoView {
 mod tests {
     use super::*;
 
+    /// A fixed date is a Unix time: it must not pick the unit of "After sending".
+    #[test]
+    fn after_sending_starts_with_the_unit_of_its_own_number() {
+        let midnight = 1_795_737_600;
+        assert_eq!(after_start(midnight, false), (7200, 3600));
+        assert_eq!(after_start(172_800, true), (172_800, 86_400));
+        assert_eq!(after_start(900, true), (900, 60));
+    }
+
     #[test]
     fn finds_tokens_as_the_bot_does() {
         assert_eq!(var_at("{guild.name} x"), Some(("guild.name", None, 12)));
@@ -1153,6 +1164,7 @@ pub struct RuleList {
     pub locked: Signal<bool>,
     base: StoredValue<String>,
     path: &'static str,
+    cur: RwSignal<Value>,
     msg: Msg,
 }
 
@@ -1164,7 +1176,6 @@ impl RuleList {
         cur: RwSignal<Value>,
         dirty: Memo<bool>,
         rank: Signal<u8>,
-    cur: RwSignal<Value>,
         msg: Msg,
     ) -> Self {
         let embed = Signal::derive(move || cur.with(|c| c["id"].as_i64()));
@@ -1187,6 +1198,7 @@ impl RuleList {
             locked: Signal::derive(move || rank.get() < 3),
             base: StoredValue::new(base),
             path,
+            cur,
             msg,
         };
         Effect::new(move |_| {
@@ -1198,7 +1210,6 @@ impl RuleList {
 
     /// Opens the editor on `v`; a changed one that is open asks first.
     pub fn open(self, v: Value) {
-            cur,
         // The open row again: a save before it would be undone by the row as it was.
         let same = !v["id"].is_null()
             && self.editing.with_untracked(Option::is_some)
@@ -1259,6 +1270,7 @@ impl RuleList {
         self.guard.set_value(Some(editor));
     }
 
+    /// The list's route for the open message; `None` when it has none or the page is gone.
     pub fn url(self) -> Option<String> {
         let id = self.embed.try_get_untracked().flatten()?;
         Some(format!("{}/{id}/{}", self.base.try_get_value()?, self.path))
@@ -1327,7 +1339,6 @@ impl RuleList {
             return self.rows.set(vec![]);
         };
         let asked = self.embed.get_untracked();
-    /// The list's route for the open message; `None` when it has none or the page is gone.
         spawn_local(async move {
             let r = api("GET", &u, None).await;
             // Another message was opened meanwhile, or the page left.
