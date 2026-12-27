@@ -132,7 +132,7 @@ jobs:
       # The check of a signed build record (scripts/attest.sh) against the real record of a release.
       - name: Build record signature check
         run: tests/verify/run.sh
-      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: cargo-audit@0.22.2
       # Ignored advisories are listed in .cargo/audit.toml.
@@ -161,7 +161,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/dashboard/ui
-      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: trunk@0.21.14
       - name: Design tokens match tokens.json
@@ -320,7 +320,7 @@ jobs:
           workspaces: |
             .
             crates/dashboard/ui
-      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: trunk@0.21.14
       # The built web app is kept by a hash of every file its build reads (tools/ui-inputs.mjs), the
@@ -411,7 +411,7 @@ jobs:
           workspaces: |
             .
             crates/dashboard/ui
-      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: trunk@0.21.14
       - name: Web app inputs
