@@ -334,76 +334,29 @@ pub(crate) async fn server_info(
 
 /// `security`: the security score of the dashboard Overview; its fixes run there.
 pub async fn security_page(app: &App, gid: Id<GuildMarker>) -> Result<Embed> {
-    use brim_antinuke::security::{checks, score, GuildSafety, Setup, Severity};
-    let g = app.http.guild(gid).await?.model().await?;
-    let cfg = app.cfg(gid.get()).await?;
-    let safety = GuildSafety {
-        id: gid.get(),
-        mfa: u8::from(g.mfa_level),
-        verification: u8::from(g.verification_level),
-        content_filter: u8::from(g.explicit_content_filter),
-        notifications: u8::from(g.default_message_notifications),
-    };
-    let extra: Vec<i64> = sqlx::query_scalar("SELECT user_id FROM extra_owners WHERE guild_id=$1")
-        .bind(gid.get() as i64)
-        .fetch_all(&app.pool)
-        .await?;
-    let me = app.http.guild_member(gid, app.me).await?.model().await?;
-    let staff = brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64).await?;
-    let setup = Setup {
-        quarantine_role: cfg.antinuke.quarantine_role.map(|r| r.get()),
-        log_fallback: cfg.logging.fallback.is_some(),
-        unwhitelisted_staff: brim_core::permits::unwhitelisted_staff(&app.pool, gid.get() as i64)
-            .await?,
-        bot_roles: me.roles.iter().map(|r| r.get()).collect(),
-        mod_log: cfg
-            .logging
-            .routes
-            .contains_key(&brim_logging::LogKind::ModCommand),
-        main_roles: cfg.lockdown.main_roles.iter().map(|r| r.get()).collect(),
-        mod_roles: brim_core::permits::mod_roles(&app.pool, gid.get() as i64)
-            .await?
-            .into_iter()
-            .map(|r| r as u64)
-            .collect(),
-        modules: vec![
-            ("Anti-nuke", cfg.antinuke.enabled),
-            ("Join gate", cfg.joingate.enabled),
-            (
-                "Join raid",
-                cfg.joinraid.as_ref().is_some_and(|r| r.enabled),
-            ),
-            ("Verification", cfg.verification.enabled),
-            (
-                brim_antinuke::security::PROTECTION.0,
-                cfg.modules.protection,
-            ),
-        ],
-        trusted: extra
-            .into_iter()
-            .map(|u| u as u64)
-            .chain([g.owner_id.get(), app.me.get()])
-            .collect(),
-        log_channels: cfg.log_channels().iter().map(|c| c.get()).collect(),
-        bot: app.me.get(),
-        verification_channel: cfg.verification.channel.map(|c| c.get()),
-        quarantine_channel: cfg.antinuke.quarantine_channel.map(|c| c.get()),
-        enforce_quarantine: cfg.misc.enforce_quarantine_perms,
-        verification_roles: cfg.verification.roles.iter().map(|r| r.get()).collect(),
-        staff_roles: staff.iter().map(|&r| r as u64).collect(),
-    };
-    let bot_top = app.guild_info(gid).await?.bot_top;
-    let channels: Vec<_> = crate::live::channels(app, gid, &[])
-        .await?
-        .into_iter()
-        .map(crate::backup::channel_img)
-        .collect();
-    let roles: Vec<_> = crate::hierarchy::ranked(gid, g.roles)
-        .into_iter()
-        .map(crate::backup::role_img)
-        .collect();
-    let mut rows = checks(&safety, &roles, &channels, bot_top, &setup);
-    rows.extend(brim_antinuke::security::staff_mention_note(&roles, &staff));
+    use brim_antinuke::security::{checks, score, Severity};
+    let guild = gid.get() as i64;
+    let config: serde_json::Value = sqlx::query_scalar(
+        "SELECT config FROM guild_config WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
+    )
+    .bind(guild)
+    .fetch_optional(&app.pool)
+    .await?
+    .unwrap_or_default();
+    let reads = crate::channel_push::read(app, guild).await?;
+    let l = brim_core::push::live::live_from(&app.pool, guild, &config, reads).await?;
+    let staff = brim_core::permits::all_staff_roles(&app.pool, guild).await?;
+    let mut rows = checks(
+        &l.safety,
+        &l.image.roles,
+        &l.image.channels,
+        l.bot_pos,
+        &l.setup,
+    );
+    rows.extend(brim_antinuke::security::staff_mention_note(
+        &l.image.roles,
+        &staff,
+    ));
     let points = score(&rows);
     // Worst first; 12 rows with details stay under the embed's 4096 characters.
     rows.sort_by_key(|r| std::cmp::Reverse(r.severity));
@@ -458,6 +411,20 @@ mod tests {
         t.set(|m| m.fail_at = Some(format!("GET /guilds/{gid}/bans/{user}")));
         let e = user_info(&t.app, gid, Id::new(user), true).await.unwrap();
         assert!(text(&e).contains("Unknown"), "{}", text(&e));
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn security_scores_every_module_of_the_overview() {
+        let Some(t) = T::new(298).await else { return };
+        let gid = t.g(0);
+        t.server_config(0, t.owner(), json!({})).await;
+        let me = (gid.get(), t.app.me.get());
+        t.set(|m| {
+            m.members.insert(me, vec![]);
+        });
+        let e = security_page(&t.app, gid).await.unwrap();
+        assert!(text(&e).contains("Auto Mod"), "{}", text(&e));
         t.cleanup().await;
     }
 

@@ -185,7 +185,7 @@ fn rate_wait(e: &anyhow::Error) -> Option<f64> {
 }
 
 /// The server as Channel Setup reads it, with the bot's own client.
-async fn read(app: &App, guild: i64) -> Result<Reads> {
+pub(crate) async fn read(app: &App, guild: i64) -> Result<Reads> {
     let get = |p: String| call(app, Method::Get, p, None);
     let me = app.me.get().to_string();
     let (g, roles, channels, member) = tokio::try_join!(
