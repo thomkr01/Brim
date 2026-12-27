@@ -17,6 +17,10 @@ Embed titles and field names in previews need `icons::fill_tags` too.
 **Bug:** In a message preview (`white-space: pre-wrap`) a `{e:name}` tag at the start of the text showed the icon alone on one line and the text on the next. `icons::tag_html` put the icon file into the page with the newline at its end, and pre-wrap shows a newline. Every default message that starts with an emoji looked wrong.
 **Fix:** `tag_html` trims the end of the icon text. A preview that puts file text into the page trims it first.
 
+### A button replaced the whole preview draft
+
+"Use the server's version" set the draft to the body alone and dropped the sender beside it, so the preview showed Brim as the sender. *Avoid:* change the one key (`cur.update`), not the whole draft. Test: none, it needs a browser.
+
 ### A preview drew only the part that can be edited
 
 The preview lacked the buttons Brim adds when it posts (Enter, Claim, links under logs), and a wrong variable example (names where a running giveaway has a number) went unseen. *Avoid:* a preview shows the whole message a member gets. Parts Brim adds come from the bot's own builders (`crates/bot/src/previews.rs`, `added_buttons`), never from a copy in the page. They carry the shared notice and cannot be pressed. Give a variable the example that fits each message.
