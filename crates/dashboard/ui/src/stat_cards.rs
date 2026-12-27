@@ -1,7 +1,5 @@
 //! The graph cards of the statistics pages: what a card is, the topics it can show, which graph
-//! fits which choice, and the premade cards. Code only: nothing here is stored or drawn. The
-//! pages that use it come in the next packages, so until then most of it is used by tests only.
-#![allow(dead_code)]
+//! fits which choice, and the premade cards. Code only: nothing here is stored or drawn.
 
 /// How the counts of a topic are shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -159,20 +157,16 @@ pub fn graphs_for(topic: &Topic, shown: Shown) -> &'static [Graph] {
 /// a split has one series per kind, without one a split has one series per cause.
 pub struct Premade {
     pub id: &'static str,
-    pub group: &'static str,
     pub title: &'static str,
     pub topic: &'static str,
     pub cause: Option<&'static str>,
     pub shown: Shown,
     pub graph: Graph,
     pub range: &'static str,
-    /// Only on the page of the bot owner.
-    pub owner_only: bool,
 }
 
 const fn p(
     id: &'static str,
-    group: &'static str,
     title: &'static str,
     topic: &'static str,
     cause: Option<&'static str>,
@@ -181,34 +175,22 @@ const fn p(
 ) -> Premade {
     Premade {
         id,
-        group,
         title,
         topic,
         cause,
         shown,
         graph,
         range,
-        owner_only: false,
     }
 }
 
 use Graph::{Bars, Line, Pie};
 use Shown::{Split, Sum};
 
-/// The groups in page order.
-pub const GROUPS: [&str; 5] = [
-    "Moderation and Auto Mod",
-    "Server joins",
-    "Anti Nuke, panic and lockdown",
-    "Giveaways and forms",
-    "People",
-];
-
 /// Cards 1 to 27 of the plan (the server page set), in page order.
 pub const PREMADE: &[Premade] = &[
     p(
         "all_actions",
-        GROUPS[0],
         "All actions",
         "all",
         None,
@@ -217,7 +199,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "automod_types",
-        GROUPS[0],
         "Auto Mod actions by type",
         "moderation",
         Some("automod"),
@@ -226,7 +207,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "automod_time",
-        GROUPS[0],
         "Auto Mod actions over time",
         "moderation",
         Some("automod"),
@@ -235,7 +215,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "discord_automod",
-        GROUPS[0],
         "Discord AutoMod actions",
         "moderation",
         Some("discord_automod"),
@@ -244,7 +223,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "warn_points",
-        GROUPS[0],
         "Warn points actions",
         "moderation",
         Some("warn_points"),
@@ -253,7 +231,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "staff_types",
-        GROUPS[0],
         "Staff actions by type",
         "moderation",
         Some("staff"),
@@ -262,7 +239,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "bans_source",
-        GROUPS[0],
         "Bans by source",
         "ban",
         None,
@@ -271,7 +247,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "bans_source_time",
-        GROUPS[0],
         "Bans over time by source",
         "ban",
         None,
@@ -280,7 +255,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "timeouts_source",
-        GROUPS[0],
         "Timeouts by source",
         "timeout",
         None,
@@ -289,7 +263,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "purged_cause",
-        GROUPS[0],
         "Purged messages by cause",
         "purged_messages",
         None,
@@ -298,7 +271,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "appeals",
-        GROUPS[0],
         "Appeals",
         "moderation",
         Some("appeal"),
@@ -307,7 +279,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "joingate_types",
-        GROUPS[1],
         "Join Gate actions by type",
         "moderation",
         Some("joingate"),
@@ -316,7 +287,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "join_raid",
-        GROUPS[1],
         "Join Raid",
         "raids",
         Some("join_raid"),
@@ -325,7 +295,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "raider_list",
-        GROUPS[1],
         "Raider List actions by type",
         "moderation",
         Some("raider_list"),
@@ -334,7 +303,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "catch",
-        GROUPS[1],
         "Golden channel catches",
         "catch",
         None,
@@ -343,7 +311,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "verify_funnel",
-        GROUPS[1],
         "Verification funnel",
         "verification",
         None,
@@ -352,7 +319,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "verify_reason",
-        GROUPS[1],
         "Verification failed by reason",
         "verify_failed",
         None,
@@ -361,7 +327,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "nuke_limit",
-        GROUPS[2],
         "Anti Nuke containments by limit hit",
         "containment",
         None,
@@ -370,7 +335,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "nuke_time",
-        GROUPS[2],
         "Anti Nuke over time",
         "nuke",
         None,
@@ -379,7 +343,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "lockdown_cause",
-        GROUPS[2],
         "Lockdowns by cause",
         "lockdown",
         None,
@@ -388,7 +351,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "panic_cause",
-        GROUPS[2],
         "Panic mode starts by cause",
         "panic_start",
         None,
@@ -397,7 +359,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "giveaways",
-        GROUPS[3],
         "Giveaways",
         "giveaways",
         None,
@@ -406,7 +367,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "giveaway_options",
-        GROUPS[3],
         "Giveaway options used",
         "giveaway_option",
         None,
@@ -415,7 +375,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "forms",
-        GROUPS[3],
         "Forms",
         "forms",
         None,
@@ -424,7 +383,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "form_via",
-        GROUPS[3],
         "Form responses by way of answering",
         "form_response",
         None,
@@ -433,7 +391,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "members_moves",
-        GROUPS[4],
         "Members joined and left",
         "members",
         None,
@@ -442,7 +399,6 @@ pub const PREMADE: &[Premade] = &[
     ),
     p(
         "members_now",
-        GROUPS[4],
         "Members now",
         "members_total",
         None,
@@ -454,30 +410,15 @@ pub const PREMADE: &[Premade] = &[
 /// The cards only the bot owner's page has (the cards above are there too, summed over all
 /// servers), first on that page.
 pub const OWNER_PREMADE: &[Premade] = &[
-    Premade {
-        owner_only: true,
-        ..p(
-            "servers",
-            "Servers",
-            "Servers",
-            "servers",
-            None,
-            (Sum, Line),
-            "365d",
-        )
-    },
-    Premade {
-        owner_only: true,
-        ..p(
-            "server_moves",
-            "Servers",
-            "Servers joined and left",
-            "server_moves",
-            None,
-            (Split, Bars),
-            "90d",
-        )
-    },
+    p("servers", "Servers", "servers", None, (Sum, Line), "365d"),
+    p(
+        "server_moves",
+        "Servers joined and left",
+        "server_moves",
+        None,
+        (Split, Bars),
+        "90d",
+    ),
 ];
 
 #[cfg(test)]
@@ -488,7 +429,7 @@ mod tests {
     fn the_owner_cards_fit_and_do_not_clash() {
         for c in OWNER_PREMADE {
             let tp = topic(c.topic).unwrap();
-            assert!(tp.owner_only && c.owner_only, "{}", c.id);
+            assert!(tp.owner_only, "{}", c.id);
             assert!(graphs_for(tp, c.shown).contains(&c.graph), "{}", c.id);
             assert!(RANGES.contains(&c.range), "{}", c.id);
             assert!(PREMADE.iter().all(|p| p.id != c.id), "{}", c.id);
@@ -508,15 +449,8 @@ mod tests {
     }
 
     #[test]
-    fn there_are_27_premade_cards_in_known_groups() {
+    fn there_are_27_premade_cards() {
         assert_eq!(PREMADE.len(), 27);
-        assert!(PREMADE.iter().all(|c| GROUPS.contains(&c.group)));
-        // Page order: the groups follow each other, never interleave.
-        let order: Vec<usize> = PREMADE
-            .iter()
-            .map(|c| GROUPS.iter().position(|g| *g == c.group).unwrap())
-            .collect();
-        assert!(order.windows(2).all(|w| w[0] <= w[1]));
     }
 
     #[test]
@@ -527,7 +461,7 @@ mod tests {
             // A level has nothing to split: the card is a sum drawn as a line.
             assert!(!(tp.levels && c.shown == Shown::Split), "{}", c.id);
             assert!(graphs_for(tp, c.shown).contains(&c.graph), "{}", c.id);
-            assert!(!tp.owner_only && !c.owner_only, "{}", c.id);
+            assert!(!tp.owner_only, "{}", c.id);
         }
     }
 

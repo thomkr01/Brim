@@ -301,8 +301,6 @@ header .search { position:relative; } header .search input { width:240px; max-wi
 header .search .results { position:absolute; left:0; top:48px; width:max(100%, 320px); max-height:calc(60 * var(--vh)); overflow:auto; background:var(--b2); border-radius:var(--radius-row); padding:var(--space-8); box-shadow:0 4px 16px #0008; z-index:40; }
 header .search .results a { display:flex; flex-direction:column; padding:var(--space-8) var(--space-12); border-radius:var(--radius-row); text-decoration:none; } header .search .results a:hover { background:color-mix(in srgb, var(--b3) 50%, transparent); }
 .chip.hits { margin-left:8px; } .emoword { display:inline-block; white-space:nowrap; } .conf { white-space:nowrap; }
-/* Embed builder: Discord-coloured live preview that stays in view while the form scrolls */
-.eb > .card:last-child { position:sticky; top:calc(var(--header-h) + var(--space-16)); }
 .tools { display:flex; flex-wrap:wrap; gap:4px; position:sticky; top:var(--header-h); z-index:2; background:var(--b2); padding:var(--space-4) 0; } .tools button { box-sizing:border-box; display:inline-flex; align-items:center; justify-content:center; height:var(--icon-btn); min-width:var(--icon-btn); padding:0 var(--space-12); line-height:1; text-transform:none; }
 .dmsg { margin:8px 0; display:flex; gap:12px; background:#313338; color:#dbdee1; border-radius:var(--radius-row); padding:var(--space-12); } .dmsg > i { width:40px; height:40px; border-radius:50%; background:var(--primary); color:var(--on-primary); display:grid; place-items:center; font-style:normal; font-weight:700; flex:none; } .dmsg > div { flex:1; min-width:0; margin-top:4px; overflow-wrap:anywhere; }
 .dmsg .embed { background:#2b2d31; margin-top:4px; max-width:516px; } .embed .link { color:#00a8fc; } .embed .author { display:flex; align-items:center; gap:8px; } .embed .ico { width:24px; height:24px; border-radius:50%; }
@@ -329,10 +327,7 @@ header details div p { margin:0; padding:var(--space-8) var(--space-12); }
 /* Without the search box (server list, account pages) the logo takes the free room, so the account menu opens at the right edge and is not cut on a phone. */
 @media (max-width:600px) { header .logo { margin-right:auto; } }
 button.link.err { color:var(--bad); } button.link.err.on:not(.ib) { border:1px solid var(--bad); border-radius:var(--radius-row); padding:var(--space-4) var(--space-8); background:color-mix(in srgb, var(--bad) 15%, transparent); }
-/* Wizard: the sub-options of a switch, ringed red with a note while the switch is off. */
-.atit { background:var(--b3); border-radius:var(--radius-row); padding:var(--space-8) var(--space-12); margin:8px 0; box-shadow:0 0 0 2px transparent; transition:box-shadow var(--dur) var(--ease); } .atit.off { box-shadow:0 0 0 2px var(--bad); }
-.atit input[type=checkbox].sw, nav a input[type=checkbox].sw { --sw-w:36px; --sw-h:20px; }
-.atit > i { display:block; font-size:var(--fs-ui); font-weight:600; margin-bottom:4px; }
+nav a input[type=checkbox].sw { --sw-w:36px; --sw-h:20px; }
 .chip.dot::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:#fff; margin-right:8px; vertical-align:middle; }
 /* A field that belongs to a switch slides open under it. */
 
@@ -721,9 +716,7 @@ header > * { flex:none; } header > a.ghost { white-space:nowrap; }
 .land .hero-brim { position:relative; justify-self:center; width:min(100%,560px); }
 .land .hero-brim img { display:block; width:100%; height:auto; }
 .land .land-rest { position:relative; z-index:1; margin-top:-140px; padding:0 var(--space-24) var(--space-24); text-align:center; }
-.land .land-rest .tb-picker { margin-top:0; }
 .land .land-rest .tb-tagline { margin:0 0 var(--space-32); }
-.land .land-rule { width:min(160px,40%); height:2px; margin:var(--space-48) auto var(--space-32); background:linear-gradient(90deg,#0000,var(--copper),#0000); }
 /* Version A (class "line" on .hero in landing.rs): one full-width copper line closes the section; the split runs into it and the hazard strip sits on it. */
 .land .hero.line { border-bottom:var(--stroke-2) solid var(--copper); }
 .land .hero.line .hero-fade { display:none; }
@@ -731,7 +724,6 @@ header > * { flex:none; } header > a.ghost { white-space:nowrap; }
 .land .hero.line .hero-body { padding-bottom:var(--space-48); }
 .land .hero.line .hero-stripes { bottom:0; }
 .land .hero.line + .land-rest { margin-top:0; padding-top:var(--space-32); }
-.land .hero.line + .land-rest .land-rule { display:none; }
 @media (max-width:760px) {
   .land .hero { min-height:auto; }
   .land .hero-body { grid-template-columns:1fr; gap:var(--space-8); padding-bottom:var(--hero-room-phone); }
@@ -826,7 +818,6 @@ header > * { flex:none; } header > a.ghost { white-space:nowrap; }
 .land .lacts { display:flex; gap:var(--space-8); flex:none; white-space:nowrap; }
 .land .pill { padding:var(--space-4) var(--space-12); border-radius:var(--radius-button); background:var(--page); font-weight:600; white-space:nowrap; }
 .land .pane { font-size:1.3em; }
-.land .gmark { color:var(--text-secondary); font-weight:700; } .land .gmark.al { color:var(--ok); } .land .gmark.de { color:var(--bad); }
 .land .pane .ph { font-size:1.1em; margin-bottom:var(--space-4); } .land .pane p { margin:0 0 var(--space-8); } .land .pane button { align-self:flex-start; } .land .pbar { height:var(--space-4); border-radius:var(--radius-button); background:var(--line); } .land .pbar i { display:block; width:60%; height:100%; border-radius:inherit; background:var(--accent); }
 .land .pane .tog { display:flex; align-items:center; gap:var(--space-8); } .land .pane .tog label { flex:1; }
 .land .pane, .land .tbl { padding:var(--space-12); display:flex; flex-direction:column; gap:var(--space-4); background:var(--surface); }
@@ -1016,7 +1007,6 @@ dl.facts { display:grid; grid-template-columns:max-content 1fr; gap:var(--space-
 .pose { display:block; height:var(--pose, 96px); width:auto; flex:none; pointer-events:none; user-select:none; }
 .pose-top { --pose:112px; margin:0 auto var(--space-12); }
 .pose-side { --pose:96px; float:right; margin:0 0 var(--space-8) var(--space-16); } .card:has(> .pose-side) { display:flow-root; }
-.pose-point { --pose:56px; align-self:center; }
 .head .pose-head { --pose:80px; position:absolute; left:0; top:0; }
 .card.empty.pointing { display:flex; align-items:center; justify-content:center; gap:var(--space-24); text-align:left; } .card.empty.pointing > .pose { --pose:104px; }
 .modal .card.ask > .pose { --pose:88px; margin:0 auto var(--space-8); }
@@ -1114,13 +1104,6 @@ button.card.hub.sub:not(.ib) { padding:var(--space-12) var(--space-16); margin:0
 .land .pane .tog .chip { text-transform:none; white-space:normal; }
 /* The choice cards of a new form are fixed size, so they sit on a real grid: each row starts and ends on one line (the shared .cards columns stack on their own and ignore rows). Same column steps as .cards: 1, 2 from 900 px, 3 from 2300 px, 4 from 3200 px. */
 .home-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-24); } @media (min-width:900px) { .home-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } } @media (min-width:2300px) { .home-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } } @media (min-width:3200px) { .home-grid { grid-template-columns:repeat(4,minmax(0,1fr)); } }
-
-.sec-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.sec-row .sec-text { flex: 1; }
-.sec-row .sw, .sec-row button, .sec-row .btn { flex: none; }
-@media (max-width:600px) { .sec-row:has(> .btn) { flex-wrap:wrap; } .sec-row:has(> .btn) > .sec-text { flex-basis:100%; } }
-/* Wizard part rows on a phone: the switch stays beside the text, the button goes on its own row under them. */
-@media (max-width:600px) { .part-row:has(> .sw):has(> .btn) > .sec-text { flex-basis:0; min-width:0; } .part-row:has(> .sw):has(> .btn) { row-gap:0; } .part-row:has(> .sw):has(> .btn)::after { content:""; order:2; flex-basis:100%; } .part-row:has(> .sw) > .btn { margin-top:16px; } .part-row > .sw { order:1; } .part-row > .btn { order:3; } }
 
 /* Forms: the editor's two columns (questions left, preview right), a question row and the previews. */
 .fsplit { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--space-16); align-items:start; } .fside, .fview { min-width:0; }
