@@ -2462,10 +2462,8 @@ pub(crate) fn works(config: &Value, at: &Picture, open: bool, guild: i64) -> Vec
             "logging" => one(sec, "fallback") && open_log(config, at, guild).is_none(),
             "appeals" => one(sec, "channel"),
             "lockdown" => {
-                one(sec, "main_roles.0")
-                    || config[*sec]["main_roles"]
-                        .as_array()
-                        .is_some_and(|l| l.iter().any(has))
+                let l = config[*sec]["main_roles"].as_array();
+                l.is_some_and(|l| l.iter().any(has))
             }
             _ => true,
         })
