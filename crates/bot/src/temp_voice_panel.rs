@@ -568,21 +568,19 @@ async fn change_access(
 ) -> Result<String> {
     let ch = Id::new(row.channel_id as u64);
     let c = row.channel_id;
-    let mut done = 0;
-    let mut skipped = vec![];
+    let (mut done, mut skipped, mut full) = (vec![], false, false);
     let owner = Id::new(row.owner_id as u64);
     for u in picked {
         let member = http_err::member(&app.http, gid, *u).await?;
-        if member.as_ref().is_none_or(|m| m.user.bot) || *u == owner || *u == app.me {
-            skipped.push(*u);
-            continue;
-        }
-        if what == "remove"
-            && app.level(gid, app.guild_info(gid).await?.owner, *u).await?
-                != brim_core::permits::Level::None
-        {
+        let mut skip = member.as_ref().is_none_or(|m| m.user.bot) || *u == owner || *u == app.me;
+        if what == "remove" {
             // A permit holder, Owner, Extra Owner or Trusted Admin is never removed.
-            skipped.push(*u);
+            skip = skip
+                || app.level(gid, app.guild_info(gid).await?.owner, *u).await?
+                    != brim_core::permits::Level::None;
+        }
+        if skip {
+            skipped = true;
             continue;
         }
         let kind = if what == "invite" {
@@ -592,32 +590,19 @@ async fn change_access(
         };
         if !store::set_access(&app.pool, c, u.get() as i64, kind).await? {
             // The ones saved before the cap still take effect.
-            if done > 0 {
-                if let Some(r) = store::get(&app.pool, c).await? {
-                    apply(app, gid, &r).await?;
-                }
-            }
-            return Ok(format!(
-                "A channel holds at most {MAX_ACCESS} invited and removed members."
-            ));
+            full = true;
+            break;
         }
-        done += 1;
+        done.push(*u);
     }
-    if done > 0 {
+    if !done.is_empty() {
         if let Some(r) = store::get(&app.pool, c).await? {
             apply(app, gid, &r).await?;
         }
     }
-    if what == "remove" {
-        let inside = app
-            .logger
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .voice_members(gid, ch);
-        for u in picked
-            .iter()
-            .filter(|u| inside.contains(u) && !skipped.contains(u))
-        {
+    if what == "remove" && !done.is_empty() {
+        let inside = engine::inside(app, gid, ch);
+        for u in done.iter().filter(|u| inside.contains(u)) {
             let r = app
                 .http
                 .update_guild_member(gid, *u)
@@ -636,7 +621,7 @@ async fn change_access(
                 "log.temp_voice.temporary_channel_member_removed",
                 by.get(),
                 ch.get(),
-                &picked
+                &done
                     .iter()
                     .map(|u| format!("<@{u}>"))
                     .collect::<Vec<_>>()
@@ -645,16 +630,28 @@ async fn change_access(
         )
         .await;
     }
-    let verb = if what == "invite" {
-        "Invited"
-    } else {
-        "Removed"
-    };
-    let mut text = format!("{verb} {done} member{}.", if done == 1 { "" } else { "s" });
-    if !skipped.is_empty() {
-        text.push_str(" Brim did not use bots, the owner, or members with a permit.");
+    let mut parts = vec![];
+    if !full || !done.is_empty() {
+        let verb = if what == "invite" {
+            "Invited"
+        } else {
+            "Removed"
+        };
+        let s = if done.len() == 1 { "" } else { "s" };
+        parts.push(format!("{verb} {} member{s}.", done.len()));
     }
-    Ok(text)
+    if full {
+        parts.push(format!(
+            "A channel holds at most {MAX_ACCESS} invited and removed members."
+        ));
+    }
+    if skipped {
+        parts.push(
+            "Brim did not use bots, the owner, or members with a permit."
+                .into(),
+        );
+    }
+    Ok(parts.join(" "))
 }
 
 /// `voice invite MEMBER...` and `voice remove MEMBER...` (up to five members), typed in the chat
@@ -1038,6 +1035,87 @@ mod tests {
         let open = store::of_guild(&t.app.pool, g).await.unwrap();
         assert_eq!(open.len(), 50);
         assert!(open.iter().all(|r| !r.locked), "every change landed once");
+        t.cleanup().await;
+    }
+
+    async fn say(t: &T, who: u64, words: &[&str]) -> String {
+        let here = Some(Id::new(first(t)));
+        let r = command(&t.app, t.g(0), Id::new(who), here, words).await;
+        serde_json::to_string(&r.unwrap()).unwrap()
+    }
+
+    fn inside(t: &T, u: u64) {
+        let ch = Some(Id::new(first(t)));
+        let mut l = t.app.logger.lock().unwrap();
+        l.voice_update(t.g(0), Id::new(u), ch);
+    }
+
+    /// The overwrites of the last write to the channel, by member or role id: (allow, deny).
+    fn written(t: &T) -> std::collections::HashMap<u64, (u64, u64)> {
+        let head = format!("PATCH /channels/{} ", first(t));
+        let m = t.mock.lock().unwrap();
+        let line = m.log.iter().rev().find_map(|l| {
+            let at = l.find(&head)?;
+            Some(l[at + head.len()..].to_string())
+        });
+        let v: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let n = |v: &Value| -> u64 { v.as_str().unwrap().parse().unwrap() };
+        v["permission_overwrites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| (n(&o["id"]), (n(&o["allow"]), n(&o["deny"]))))
+            .collect()
+    }
+
+    /// The log of `voice remove` names who was removed, not who was skipped, and nobody removed is
+    /// no log line. A removal that reaches the cap still disconnects and logs the ones before it.
+    #[tokio::test]
+    async fn a_removal_logs_and_disconnects_exactly_the_removed_members() {
+        let Some(t) = T::new(314).await else { return };
+        let (a, b, c) = setup(&t).await;
+        let ch = first(&t) as i64;
+        sqlx::query("UPDATE guild_config SET config = config || $2 WHERE guild_id = $1")
+            .bind(t.g(0).get() as i64)
+            .bind(json!({"logging": {"routes": {"voice": "88"}}}))
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        t.app.forget_cfg(t.g(0).get());
+        t.app
+            .log_public
+            .lock()
+            .unwrap()
+            .insert((t.g(0), Id::new(88)), (false, std::time::Instant::now()));
+        t.exec("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, $1 + 103)")
+            .await;
+        let (mb, mc) = (format!("<@{b}>"), format!("<@{c}>"));
+        assert!(say(&t, a, &["remove", &mc]).await.contains("Removed 0"));
+        assert_eq!(t.calls("POST /channels/88/messages"), 0, "nobody removed");
+        // One place is left: b takes it, the next one does not fit.
+        for i in 0..MAX_ACCESS - 1 {
+            store::set_access(&t.app.pool, ch, 9_000 + i, "blocked")
+                .await
+                .unwrap();
+        }
+        let d = t.base + 104;
+        t.set(|m| {
+            m.members.insert((t.g(0).get(), d), vec![]);
+        });
+        inside(&t, b);
+        let said = say(&t, a, &["remove", &mc, &mb, &format!("<@{d}>")]).await;
+        assert!(
+            said.contains("Removed 1 member.") && said.contains("at most 25"),
+            "{said}"
+        );
+        let kick = format!("PATCH /guilds/{}/members/{b} ", t.g(0).get());
+        assert_eq!(t.calls(&kick), 1);
+        let log = |who: &str| {
+            let m = t.mock.lock().unwrap();
+            let mut l = m.log.iter();
+            l.any(|l| l.starts_with("POST /channels/88/messages") && l.contains(who))
+        };
+        assert!(log(&mb) && !log(&mc), "only the removed member is named");
         t.cleanup().await;
     }
 }
