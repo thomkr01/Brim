@@ -12,6 +12,10 @@ Seen: dashboard server.
 
 Overview's switches guessed their own defaults and showed Anti Nuke and Join Raid on for a server that never saved them, while the bot, the security score and the pages read them as off. The settings pages ringed cards red only when `enabled` was literally `false`, so a never-switched-on system showed no "Not in use" ring. *Avoid:* read a missing switch as the bot does (the schema default, off for every system). Never keep a second copy of a default in the UI.
 
+### A NULL `issue` made a condition NULL.
+
+`issue like '%was deleted'` is NULL for a sticky or schedule that staff switched off. A restore then moved no sticky of the channel, and the paused schedules stayed off. *Avoid:* `coalesce(.. like .., false)` for a yes or no from a column that can be NULL. *Check:* `switched_off_rows_do_not_stop_the_move_to_a_remade_channel` (msgrules.rs).
+
 ### A number field without a schema default must be optional in the config struct.
 
 The form saves an emptied field as its default, or `null` without one. Join Raid's `id_margin_ms` is a plain `i64`, so emptying it made every save fail. `schema::tests::number_fields_without_default_accept_null` checks every field, and `one_field_alone_deserializes` checks every section loads with one field set. Stepping an optional field back to 0 empties it: Join Raid's ID flag at 0 would flag every joiner in a raid. *Avoid:* give a page whose main action is a write `need(level)` in `access::page`, or disable the button with `Access::rank`.

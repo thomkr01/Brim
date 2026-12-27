@@ -523,7 +523,7 @@ pub async fn relink(app: &App, guild: Id<GuildMarker>, map: &HashMap<u64, u64>) 
         // Stickies the delete paused go on in the new channel, posted at once.
         let r = sqlx::query(
             "with s as (update sticky_msgs set channel_id = $3, posted_id = null, send_id = null,
-                            enabled = enabled or issue like '%was deleted',
+                            enabled = enabled or coalesce(issue like '%was deleted', false),
                             issue = case when issue like '%was deleted' then null else issue end
                         where guild_id = $1 and channel_id = $2 returning enabled),
                   q as (insert into sticky_runs (channel_id, guild_id, bots_only)
@@ -541,7 +541,7 @@ pub async fn relink(app: &App, guild: Id<GuildMarker>, map: &HashMap<u64, u64>) 
         }
         let r = sqlx::query_as::<_, (i64, serde_json::Value, bool)>(
             "update message_rules set channel_id = $3 where guild_id = $1 and channel_id = $2
-             returning id, spec, issue like '%was deleted'",
+             returning id, spec, coalesce(issue like '%was deleted', false)",
         )
         .bind(guild.get() as i64)
         .bind(*old as i64)
@@ -570,5 +570,65 @@ pub async fn relink(app: &App, guild: Id<GuildMarker>, map: &HashMap<u64, u64>) 
                 tracing::warn!(?e, paused, "switching a message schedule back on failed");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::T;
+
+    /// A sticky or schedule that staff switched off has no reason on it: it moves to the remade
+    /// channel as it is, and the schedule the delete paused goes on again.
+    #[tokio::test]
+    async fn switched_off_rows_do_not_stop_the_move_to_a_remade_channel() {
+        let Some(t) = T::new(522).await else { return };
+        let g = t.g(0).get() as i64;
+        let (old, new) = (g + 4, g + 5);
+        let e: i64 = sqlx::query_scalar(
+            "insert into embeds (guild_id, name, message, updated_by, updated_at)
+             values ($1, 'Daily', '{}', 1, now()) returning id",
+        )
+        .bind(g)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "insert into sticky_msgs (embed_id, guild_id, channel_id, enabled, created_by, updated_by)
+             values ($1, $2, $3, false, 1, 1)",
+        )
+        .bind(e)
+        .bind(g)
+        .bind(old)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "insert into message_rules (embed_id, guild_id, kind, channel_id, spec, enabled, issue, created_by, updated_by)
+             values ($1, $2, 'schedule', $3, '{}', false, null, 1, 1),
+                    ($1, $2, 'schedule', $3, '{}', false, 'The channel was deleted', 1, 1)",
+        )
+        .bind(e)
+        .bind(g)
+        .bind(old)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        relink(&t.app, t.g(0), &HashMap::from([(old as u64, new as u64)])).await;
+        let sticky: i64 =
+            sqlx::query_scalar("select channel_id from sticky_msgs where embed_id = $1")
+                .bind(e)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        assert_eq!(sticky, new);
+        let on: Vec<bool> =
+            sqlx::query_scalar("select enabled from message_rules where embed_id = $1 order by id")
+                .bind(e)
+                .fetch_all(&t.app.pool)
+                .await
+                .unwrap();
+        assert_eq!(on, [false, true]);
+        t.cleanup().await;
     }
 }
