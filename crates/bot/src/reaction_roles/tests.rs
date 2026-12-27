@@ -273,6 +273,9 @@ async fn the_catch_up_gives_the_role_to_reactions_made_while_brim_was_down() {
     t.set(|m| m.reacted = vec![]);
     catchup_job(&t.app, t.g(0), &row(json!({}))).await.unwrap();
     assert!(seen(&t, &del(&t, USER, 11)).await);
+    // The reaction is not there, so none is taken off.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(t.calls("DELETE /channels/5/messages/700/reactions"), 0);
     t.cleanup().await;
 }
 

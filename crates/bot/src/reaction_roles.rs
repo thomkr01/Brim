@@ -1025,7 +1025,8 @@ pub async fn catchup_job(app: &Arc<App>, gid: Id<GuildMarker>, row: &jobs::Job) 
                         want: want.clone(),
                         have: None,
                         answer: Answer::Quiet,
-                        reaction: Some((channel, message)),
+                        // Only an Add has a reaction on the message to take back.
+                        reaction: matches!(want, Want::Add(_)).then_some((channel, message)),
                     };
                     // Wait for room: the queue is the one place that paces the role calls.
                     let mut job = job;
