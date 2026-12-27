@@ -125,6 +125,9 @@ fn inline_part(s: &str, marks: &mut Marks, kept: &mut Vec<String>) -> String {
     emph(&(out + rest), Some(marks))
 }
 
+/// The marks that start a line, with the class of the line: the editor and the preview read the same.
+const LINE_MARKS: [(&str, &str); 7] = [("# ", "h1"), ("## ", "h2"), ("### ", "h3"), ("-# ", "sub"), ("&gt; ", "q"), ("- ", "li"), ("* ", "li")];
+
 /// A text box's text as it is drawn while it is edited: the same pairs as `inline` finds, the line
 /// starts (`#`, `-#`, `>`, `-`) and code blocks as `md` finds them, with the marks kept
 /// (`<span class="mk">`, which the style collapses unless the caret is in the part). `s` must
@@ -147,7 +150,7 @@ pub fn styled(s: &str) -> String {
                 out.push('\n');
             }
             // The stretch after a code block continues the line of its closing marks.
-            let start = [("# ", "h1"), ("## ", "h2"), ("### ", "h3"), ("-# ", "sub"), ("&gt; ", "q"), ("- ", "li"), ("* ", "li")]
+            let start = LINE_MARKS
                 .iter()
                 .find(|(p, _)| (n > 0 || line_start) && line.starts_with(p));
             match start {
@@ -297,18 +300,10 @@ fn md_only(s: &str) -> String {
             }
             part.split('\n')
                 .map(|l| {
-                    let (cls, l) = [
-                        ("# ", "h1"),
-                        ("## ", "h2"),
-                        ("### ", "h3"),
-                        ("-# ", "sub"),
-                        ("&gt; ", "q"),
-                        ("- ", "li"),
-                        ("* ", "li"),
-                    ]
-                    .iter()
-                    .find_map(|(p, c)| l.strip_prefix(p).map(|r| (*c, r)))
-                    .unwrap_or(("", l));
+                    let (cls, l) = LINE_MARKS
+                        .iter()
+                        .find_map(|(p, c)| l.strip_prefix(p).map(|r| (*c, r)))
+                        .unwrap_or(("", l));
                     format!(
                         "<div class=\"{cls}\">{}</div>",
                         if l.is_empty() {
