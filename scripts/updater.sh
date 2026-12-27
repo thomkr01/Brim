@@ -497,6 +497,8 @@ done
 q -c "update update_runs set status = 'failed', error = 'The updater restarted during the update. Check the server and try again.', finished_at = now() where status = 'running'"
 backup_folders
 backup_restarted
+# A dump before an update cut off by a restart: plain text, and keep-three would count it as a dump.
+rm -f /backups/pre-update-*.tmp
 n=0
 while :; do
   # The heartbeat carries this updater's commit: the dashboard warns when it lags behind.

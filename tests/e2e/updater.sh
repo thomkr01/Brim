@@ -155,11 +155,14 @@ dc up -d --wait --pull always postgres bot dashboard mcp attest > /dev/null 2>&1
 # The first start ran migrate for the dependencies; the checks below count the updater's runs only.
 rm -f "$dir/m/migrated"
 # The updater starts before the migrations, as on a deploy where the bot migrates as it starts.
+# A dump that a restart cut off: the updater removes it when it starts.
+mkdir -p "$dir/b" && echo half > "$dir/b/pre-update-0.sql.gz.tmp"
 dc up -d --pull always updater > /dev/null 2>&1
 sleep 5
 dc exec -T postgres psql -U postgres -q < "$dir/schema.sql"
 for _ in $(seq 30); do [ -n "$(sql 'select at from updater_seen')" ] && break; sleep 1; done
 [ -n "$(sql 'select at from updater_seen')" ] || fail "no heartbeat"
+[ ! -e "$dir/b/pre-update-0.sql.gz.tmp" ] || fail "a half dump from before the start was kept"
 dc logs updater 2>&1 | grep -q ERROR && fail "the updater wrote before the migrations ran"
 
 # The daily backup: the timer starts backup.sh once that day, the files stay the folder owner's, and
