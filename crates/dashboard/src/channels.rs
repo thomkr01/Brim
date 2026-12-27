@@ -304,7 +304,7 @@ pub(crate) async fn overview_check(
 }
 
 /// The tree with its issues, as every route answers.
-fn view(w: &World, draft: &Draft, level: Level, version: &str) -> (Vec<Node>, Vec<Issue>, Value) {
+fn view(w: &World, draft: &Draft, level: Level, version: &str) -> Value {
     let mut tree = desired(&w.channels, draft, &w.ctx);
     for n in &mut tree {
         n.fixed = fixed_of(w, &n.id);
@@ -336,7 +336,7 @@ fn view(w: &World, draft: &Draft, level: Level, version: &str) -> (Vec<Node>, Ve
     let roles = crate::roles::desired(&w.ctx.roles, draft, &w.rc());
     let server = draft.server.clone().unwrap_or_default();
     let server_changed = crate::roles::server_body(&w.settings, &server).is_some();
-    let reply = json!({
+    json!({
         "draft": draft,
         "version": version,
         "tree": tree,
@@ -356,8 +356,7 @@ fn view(w: &World, draft: &Draft, level: Level, version: &str) -> (Vec<Node>, Ve
         "verified": !w.ctx.setup.main_roles.is_empty(),
         // A lock, panic or nuke revert is on: the Advanced switches wait for its end.
         "locked": w.ctx.locked,
-    });
-    (tree, issues, reply)
+    })
 }
 
 /// The answer of every route: the tree with its issues and the push state.
@@ -369,7 +368,7 @@ async fn reply(
     level: Level,
     version: &str,
 ) -> Res {
-    let mut r = view(w, draft, level, version).2;
+    let mut r = view(w, draft, level, version);
     r["push"] = push_queue::page(&st.db, guild, draft).await?;
     Ok(Json(r))
 }
