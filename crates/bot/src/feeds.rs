@@ -536,14 +536,8 @@ async fn server_rules(
     if f.links.enabled && filters::any_on_domains(found, &f.blacklisted_domains) {
         return Some("a blacklisted site (the server's link filter)");
     }
-    if f.words.filter.enabled {
-        let forms = filters::word_forms(&text);
-        if filters::word_hits(&forms, &crate::automod::blacklist_words(f))
-            + f.words.regex.hits(&forms)
-            > 0
-        {
-            return Some("a blacklisted word (the server's word filter)");
-        }
+    if f.words.filter.enabled && crate::automod::word_count(f, &text) > 0 {
+        return Some("a blacklisted word (the server's word filter)");
     }
     None
 }

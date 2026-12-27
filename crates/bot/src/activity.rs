@@ -1,6 +1,6 @@
 //! Automod for what members do besides writing messages: reaction spam and new threads.
 use anyhow::Result;
-use brim_automod::{filters, heat::Breakdown, store, strike::strike, window::Window};
+use brim_automod::{heat::Breakdown, store, strike::strike, window::Window};
 use brim_core::sections::FiltersCfg;
 use brim_logging::{
     embed::{channel, duration, ORANGE, RED},
@@ -20,8 +20,8 @@ use twilight_model::{
 use crate::{
     app::{App, GuildCfg},
     automod::{
-        action_failed, auto_case, blacklist_words, enabled_weights, note_test_mode, now_ms,
-        strike_cap_lock, would, would_strike, Would,
+        action_failed, auto_case, enabled_weights, note_test_mode, now_ms, strike_cap_lock,
+        word_count, would, would_strike, Would,
     },
     commands::timeout,
     events::send_log,
@@ -36,11 +36,8 @@ fn reaction_burst(w: &mut Window, now: i64) -> bool {
     w.push(now, REACTION_SPAN_MS) > REACTION_LIMIT
 }
 
-/// Cured like message text, so lookalike letters and hidden characters do not get a word past.
 fn word_hit(f: &FiltersCfg, text: &str) -> bool {
-    let forms = filters::word_forms(text);
-    f.words.filter.enabled
-        && filters::word_hits(&forms, &blacklist_words(f)) + f.words.regex.hits(&forms) > 0
+    f.words.filter.enabled && word_count(f, text) > 0
 }
 
 /// Word-whitelisted. The automod permit is no word exemption: it skips spam heat only (owner

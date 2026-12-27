@@ -398,11 +398,7 @@ pub(crate) fn filtered(app: &App, cfg: &crate::app::GuildCfg, text: &str) -> boo
     }
     let f = &am.filters;
     let hosts = filters::hosts(text);
-    let words = f.words.filter.enabled && {
-        let forms = filters::word_forms(text);
-        filters::word_hits(&forms, &crate::automod::blacklist_words(f)) + f.words.regex.hits(&forms)
-            > 0
-    };
+    let words = f.words.filter.enabled && crate::automod::word_count(f, text) > 0;
     words
         || f.scam_links.enabled && filters::is_nitro_steam_scam(text)
         || f.bad_sites.enabled && app.sites.phishing(&hosts)

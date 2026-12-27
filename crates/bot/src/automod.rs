@@ -457,8 +457,7 @@ async fn check_message(
         blacklisted_words: if f.words.filter.enabled {
             // A message that reached the bot was not blocked by Discord's rule (webhooks, apps,
             // forwards, polls, exempt members, a tampered rule): every word counts here.
-            let forms = filters::word_forms(&linked);
-            filters::word_hits(&forms, &blacklist_words(f)) + f.words.regex.hits(&forms)
+            word_count(f, &linked)
         } else {
             0
         },
@@ -1324,6 +1323,13 @@ fn filter_text(m: &Message) -> String {
         .join("\n")
 }
 
+/// How many words of the word filter `text` has, cured so lookalike letters and hidden characters
+/// do not get a word past. The caller asks whether the filter is on.
+pub(crate) fn word_count(f: &FiltersCfg, text: &str) -> usize {
+    let forms = filters::word_forms(text);
+    filters::word_hits(&forms, &blacklist_words(f)) + f.words.regex.hits(&forms)
+}
+
 /// Strict words as written, wildcard words wrapped in `*`, plus the toggled premade lists.
 /// Discord's native keyword rules use the same syntax.
 pub fn blacklist_words(f: &FiltersCfg) -> Vec<String> {
@@ -1494,10 +1500,7 @@ pub(crate) fn name_refused<'a>(
 pub(crate) fn name_hits<'a>(am: &'a AutomodCfg, text: &str) -> Vec<(&'a FilterCfg, &'static str)> {
     let f = &am.filters;
     let mut hits = vec![];
-    let forms = filters::word_forms(text);
-    if f.words.filter.enabled
-        && filters::word_hits(&forms, &blacklist_words(f)) + f.words.regex.hits(&forms) > 0
-    {
+    if f.words.filter.enabled && word_count(f, text) > 0 {
         hits.push((&f.words.filter, "Use of blacklisted words"));
     }
     if f.links.enabled && filters::any_on_domains(&filters::hosts(text), &f.blacklisted_domains) {
