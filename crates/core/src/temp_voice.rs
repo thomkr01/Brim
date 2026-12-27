@@ -14,9 +14,8 @@ pub const COOLDOWN_SECS: i64 = 60;
 pub const MAX_CREATORS: usize = 10;
 /// Invited and removed members of one channel together.
 pub const MAX_ACCESS: i64 = 25;
-/// Discord: channels in a category, and channels in a server (kept 10 below its 500).
+/// Discord: channels in a category.
 pub const CATEGORY_CAP: usize = 50;
-pub const SERVER_CAP: usize = 490;
 /// The cap of open temporary channels, and its range.
 pub const MAX_OPEN: (i64, i64) = (1, 200);
 /// Name of a new channel when the template gives none.
@@ -342,7 +341,6 @@ pub async fn set_owner(pool: &PgPool, channel: i64, from: i64, to: i64) -> sqlx:
     }
 }
 
-/// Channels of a server whose owner left or who stayed empty: for the start-up pass.
 pub async fn access(pool: &PgPool, channel: i64) -> sqlx::Result<Vec<(i64, String)>> {
     sqlx::query_as("SELECT user_id, kind FROM temp_voice_access WHERE channel_id = $1")
         .bind(channel)
@@ -387,18 +385,6 @@ pub async fn set_access(pool: &PgPool, channel: i64, user: i64, kind: &str) -> R
     .await?;
     tx.commit().await?;
     Ok(true)
-}
-
-/// The channel ids among `ids` that are open temporary channels of the server (for Layout Guard,
-/// Channel Setup and the backup, which never touch them).
-pub async fn among(pool: &PgPool, guild: i64, ids: &[i64]) -> sqlx::Result<Vec<i64>> {
-    sqlx::query_scalar(
-        "SELECT channel_id FROM temp_voice_channels WHERE guild_id = $1 AND channel_id = ANY($2)",
-    )
-    .bind(guild)
-    .bind(ids)
-    .fetch_all(pool)
-    .await
 }
 
 /// Custom ids of the panel's buttons start with this; the action follows.
