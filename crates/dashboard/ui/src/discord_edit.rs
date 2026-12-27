@@ -74,16 +74,21 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
             h.clear()
         }
     });
+    // A save takes a while: a second press would be refused and show an error around the save that worked.
+    let busy = RwSignal::new(false);
     let post = move |to: &'static str, body: Value| {
         let p = if to.is_empty() {
             path()
         } else {
             format!("{}/{to}", path())
         };
+        if busy.get_untracked() {
+            return;
+        }
         run_resumable(
             move || {
                 let (p, b) = (p.clone(), body.clone());
-                async move { api("POST", &p, Some(b)).await }
+                crate::common::guard(busy, async move { api("POST", &p, Some(b)).await })
             },
             msg,
             need,
@@ -285,7 +290,7 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
                 <div class="de-list">{list.into_iter().map(row).collect_view()}</div>
                 <div class="row end">
                     <button class="ghost" on:click=move |_| saving.set(false)>"Cancel"</button>
-                    <button class="go" disabled=move || !can() on:click=save>"Save"</button>
+                    <button class="go" disabled=move || !can() || busy.get() on:click=save>"Save"</button>
                 </div>
             </div></crate::common::Modal>
         }
