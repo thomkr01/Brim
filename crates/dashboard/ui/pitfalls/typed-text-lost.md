@@ -51,6 +51,10 @@ The setup keeps its choices as a draft in the browser and applies them on the ne
 Cancel restored name, body and channel but not Pings and "Send as", although `snapshot` and the dirty check hold all five, so a picked "@everyone" stayed and was saved later. In the JSON view a text that did not parse kept the last valid body: Save said "Saved." and leaving gave no prompt. A plain Save did not set `busy`, so a double click on a new message inserted it twice.
 *Avoid:* Cancel restores every part `snapshot` holds. Save and leaving check the JSON view's error first. Every save sets `busy`, and the bar's Save is disabled while it runs.
 
+### Text typed during a save counted as saved
+
+Custom messages and feed messages took the stored copy from what was on screen when the answer came, so keys typed during the request were not "unsaved" and leaving dropped them. *Avoid:* keep what was sent and set the saved copy from that (`saved` in `embeds.rs`). Test: `text_typed_during_a_save_stays_unsaved`.
+
 ### Typed text was cleared before the server took it
 
 "Add note" and Lockdown "Send an update" cleared the box in the click handler, so a refusal lost the text. The appeal reply box was never cleared, so a reply for one member went out with the next decision on another.

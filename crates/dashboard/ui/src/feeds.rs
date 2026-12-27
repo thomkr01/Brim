@@ -499,6 +499,8 @@ pub fn Feeds(guild: String) -> impl IntoView {
         busy.set(true);
         doing.set("save".into());
         let event = open_event.get_untracked();
+        // What this save sends: text typed while it runs stays unsaved.
+        let sent = cur.with_untracked(|c| c["body"].clone());
         spawn_local(async move {
             let r = api(
                 "POST",
@@ -516,7 +518,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                             o.0 = v
                         }
                     });
-                    orig.set(cur.with_untracked(|c| c["body"].clone()));
+                    orig.set(sent);
                     msg.done(done)
                 }
                 Err(e) => msg.err(e),

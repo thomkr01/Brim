@@ -189,6 +189,24 @@ fn snapshot(c: &Value) -> Value {
     json!([c["name"], c["body"], c["channel"], c["pings"], c["webhook"]])
 }
 
+/// Takes a save's answer into the message on screen and returns what is now stored: the message as it was sent. What
+/// was typed while the save ran stays, and counts as unsaved.
+fn saved(now: &mut Value, sent: &Value, answer: &Value) -> Value {
+    for k in ["id", "missing", "missing_answer", "version"] {
+        now[k] = answer[k].clone();
+    }
+    let mut stored = sent.clone();
+    // The buttons as stored: an answer taken from a saved message carries its copy.
+    let buttons = &answer["components"];
+    if buttons.is_array() && sent["body"].is_object() {
+        stored["body"]["components"] = buttons.clone();
+        if now["body"].is_object() && now["body"]["components"] == sent["body"]["components"] {
+            now["body"]["components"] = buttons.clone();
+        }
+    }
+    snapshot(&stored)
+}
+
 fn https(u: &str) -> bool {
     u.strip_prefix("https://")
         .is_some_and(|r| !r.trim().is_empty())
@@ -2264,10 +2282,9 @@ pub fn Embeds(
             let r = async {
                 let v = api("POST", &base(), Some(json!({"id": c["id"], "name": c["name"], "body": body_to_save(&c), "channel": c["channel"], "pings": c["pings"].as_str().unwrap_or("none"), "webhook": c["webhook"]}))).await?;
                 if same() {
-                    cur.update(|c| { c["id"] = v["id"].clone(); c["missing"] = v["missing"].clone(); c["missing_answer"] = v["missing_answer"].clone(); c["version"] = v["version"].clone();
-                        // The buttons as stored: an answer taken from a saved message carries its copy.
-                        if v["components"].is_array() && c["body"].is_object() { c["body"]["components"] = v["components"].clone(); } });
-                    orig.set(snapshot(&cur.get_untracked()));
+                    let mut stored = Value::Null;
+                    cur.update(|now| stored = saved(now, &c, &v));
+                    orig.set(stored);
                 }
                 let id = v["id"].clone();
                 // Discord answers 0 x 0 for a picture it could not load: said as an error, since
@@ -2896,6 +2913,17 @@ fn channel_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A save stores what was sent: text typed while it ran stays on screen and counts as unsaved.
+    #[test]
+    fn text_typed_during_a_save_stays_unsaved() {
+        let sent = json!({"name": "a", "body": {"content": "one", "components": [1]}});
+        let mut now = json!({"name": "a", "body": {"content": "one two", "components": [1]}});
+        let stored = saved(&mut now, &sent, &json!({"id": 7, "components": [2]}));
+        assert_eq!(stored[1], json!({"content": "one", "components": [2]}));
+        assert_eq!(now["body"], json!({"content": "one two", "components": [2]}));
+        assert_eq!(now["id"], 7);
+    }
 
     /// The preview follows `botmsg::as_sent`: a log is its first embed, any other message is whole.
     #[test]
