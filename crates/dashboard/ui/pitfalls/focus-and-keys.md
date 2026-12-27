@@ -13,6 +13,12 @@ Seen: web app.
 The shared 2FA prompt used `document.activeElement` to pick the control to click again. Safari (macOS and iOS) does not focus a button on click, so the retry could press a different button with its confirm dialog skipped.
 *Avoid:* use `common::clicked` (a capture-phase click listener records the control and clears it after the click). Read it synchronously in the handler; after an `.await` it is gone, so capture it first and pass it on (`need_step_up(need, trigger)`).
 
+### A field reached with Shift+Tab ended under the top bar
+
+The top bar is sticky. A browser scrolls a field that gets focus only until it is in the window, so Shift+Tab put a field at the top edge, under the bar. On Filters › Mentions, 10 of 31 fields were covered.
+*Avoid:* the page keeps `scroll-padding-top` at the top bar height plus a gap (`:root` in `style.css`). The top bar height is one size, `--header-h`, which the bar and every sticky part and scroll stop read. Do not write the number again.
+*Check:* part "Tab under the top bar" of `tests/e2e/dashboard.js` steps back through Filters › Text messages and fails when a field gets focus under the bar.
+
 ### A select that acts on `change` fires on every arrow key
 
 In Chrome on Windows and Linux an arrow key on a closed `<select>` changes its value and fires `change`. The "+ Role" picker added every role arrowed past.

@@ -1352,6 +1352,24 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await settle(page);
     if (/num\(\)/i.test(await page.innerText('body'))) failed.push('automod: number field shows source code');
   });
+  await part('Tab under the top bar', async () => {
+    // Shift+Tab from the bottom of a long page scrolls each field in at the top: the sticky top bar must not cover it.
+    await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1filters/spam_text')}`);
+    await page.waitForSelector('main .step input', { timeout: 5000 });
+    await settle(page);
+    await page.locator('main input, main select, main button').last().focus();
+    await settle(page);
+    for (let i = 0, hid = 0; i < 40 && !hid; i++) {
+      await page.keyboard.press('Shift+Tab');
+      await settle(page);
+      const r = await page.evaluate(() => {
+        const e = document.activeElement;
+        if (!e || !e.closest('main')) return null;
+        return { top: e.getBoundingClientRect().top, bar: document.querySelector('header').getBoundingClientRect().bottom, what: `${e.tagName} ${e.getAttribute('aria-label') || ''}` };
+      });
+      if (r && r.top < r.bar) { hid = 1; failed.push(`tab: ${r.what} got focus under the top bar (top ${Math.round(r.top)}, bar ends ${Math.round(r.bar)})`); }
+    }
+  });
   await part('Tickets', async () => {
     // Tickets: the button card shows a preview, the panel editor adds a panel, and the Publish panels, list and stats cards show.
     await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1tickets')}`);
