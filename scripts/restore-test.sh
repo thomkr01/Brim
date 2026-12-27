@@ -4,6 +4,9 @@
 # before encrypting it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Read as text, as scripts/backup.sh does: a run by hand must look in the folder .env names.
+env_val() { [ -f .env ] && grep -E "^$1=" .env | tail -n 1 | cut -d= -f2- | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/" || true; }
+BACKUP_DIR=${BACKUP_DIR:-$(env_val BACKUP_DIR)}
 dir=${BACKUP_DIR:-$HOME/brim-backups}
 file=${1:-$(ls -1 "$dir"/*.sql.gz "$dir"/*.sql.gz.age 2>/dev/null | sort | tail -n1 || true)}
 [ -n "$file" ] || { echo "no dump in $dir" >&2; exit 1; }
