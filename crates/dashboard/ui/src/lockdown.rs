@@ -2,7 +2,6 @@ use crate::common::*;
 use crate::form::{Field, Section};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
-use wasm_bindgen::JsCast;
 
 fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
@@ -66,16 +65,6 @@ fn has_fix(p: &Value) -> bool {
     p["fixes"].as_array().is_some_and(|f| !f.is_empty()) && p["own"] != true
 }
 
-fn later(ms: i32, f: impl Fn() + 'static) {
-    let cb = wasm_bindgen::closure::Closure::<dyn Fn()>::new(f);
-    if let Some(w) = web_sys::window() {
-        let _ = w
-            // replay: none, the line that calls `later` has the name
-            .set_timeout_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), ms);
-    }
-    cb.forget();
-}
-
 /// The lines of the page: title, what it does and the kind the server knows it by.
 const LOCKS: [(&str, &str, &str); 4] = [
     (
@@ -119,32 +108,20 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
         if g.is_disposed() {
             return;
         }
+        let url = format!("/api/guilds/{}/lockdown", g.get_value());
         spawn_local(async move {
-            match api(
-                "GET",
-                &format!("/api/guilds/{}/lockdown", g.get_value()),
-                None,
-            )
-            .await
-            {
+            match api("GET", &url, None).await {
                 Ok(v) => status.set(v),
                 Err(e) => msg.err(e),
+            }
+            // Read with the locks: the picker hides the channels that are locked now.
+            match api("GET", &format!("{url}/channels"), None).await {
+                Ok(v) => chans.set(v.as_array().cloned().unwrap_or_default()),
+                Err(e) => msg.err(format!("The channel list could not be loaded. Reload the page: {e}")),
             }
         })
     };
     load();
-    spawn_local(async move {
-        match api(
-            "GET",
-            &format!("/api/guilds/{}/lockdown/channels", g.get_value()),
-            None,
-        )
-        .await
-        {
-            Ok(v) => chans.set(v.as_array().cloned().unwrap_or_default()),
-            Err(e) => msg.err(format!("The channel list could not be loaded. Reload the page: {e}")),
-        }
-    });
     let (hide, note, update) = (
         RwSignal::new(false),
         RwSignal::new(false),
@@ -169,7 +146,7 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                     }
                     load();
                     // replay: the locks after a press
-                    later(6000, load);
+                    set_timeout(load, std::time::Duration::from_secs(6));
                 }
                 Err(e) => msg.err(e),
             }
@@ -277,40 +254,22 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
     let g = StoredValue::new(guild.clone());
     let dc = RwSignal::new(Value::Null);
     let check = move || {
+        // Read before any await: the tab can be gone when an answer lands.
+        let gid = g.get_value();
         spawn_local(async move {
             // The names first, so the list never shows bare ids.
-            if dc.get_untracked().is_null() {
-                match api(
-                    "GET",
-                    &format!("/api/guilds/{}/discord", g.get_value()),
-                    None,
-                )
-                .await
-                {
+            if dc.try_with_untracked(|d| d["roles"].is_null()) == Some(true) {
+                match api("GET", &format!("/api/guilds/{gid}/discord"), None).await {
                     Ok(d) => dc.set(d),
-                    // Left null, so Check again tries the names again.
+                    // No roles are stored, so Check again tries the names again.
                     Err(e) => {
                         msg.err(format!("The role names could not be loaded, so the list says unknown: {e}"));
                     }
                 }
             }
-            match api(
-                "GET",
-                &format!("/api/guilds/{}/lockdown/check", g.get_value()),
-                None,
-            )
-            .await
-            {
+            match api("GET", &format!("/api/guilds/{gid}/lockdown/check"), None).await {
                 Ok(v) => {
-                    // Members by name, through the member lookup the member pickers use.
-                    // The lookup names at most 25 members a call.
-                    let mut found = vec![];
-                    for ids in members_in(&v).chunks(25) {
-                        let url = format!("/api/guilds/{}/members?ids={}", g.get_value(), ids.join(","));
-                        if let Ok(m) = api("GET", &url, None).await {
-                            found.extend(m.as_array().cloned().unwrap_or_default());
-                        }
-                    }
+                    let found = crate::records::find_members(&gid, &members_in(&v)).await;
                     dc.update(|d| d["members"] = json!(found));
                     problems.set(v.as_array().cloned())
                 }

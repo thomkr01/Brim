@@ -143,34 +143,38 @@ pub fn pager(
 
 type Names = RwSignal<std::collections::HashMap<String, String>>;
 
-/// Looks up member names for `ids` (25 per request, the API's cap) and ends when all are in `names`; members who left
+/// The members with `ids` that the server has, in no order. The requests (25 ids each, the API's cap) run side by
+/// side; a member who left, or a request that failed, is just not in the answer.
+pub(crate) async fn find_members(guild: &str, ids: &[String]) -> Vec<Value> {
+    let found = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let all = js_sys::Array::new();
+    for chunk in ids.chunks(25) {
+        let path = format!("/api/guilds/{guild}/members?ids={}", chunk.join(","));
+        let found = found.clone();
+        all.push(&wasm_bindgen_futures::future_to_promise(async move {
+            if let Ok(Value::Array(m)) = api("GET", &path, None).await {
+                found.borrow_mut().extend(m);
+            }
+            Ok(wasm_bindgen::JsValue::UNDEFINED)
+        }));
+    }
+    let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::all(&all)).await;
+    found.take()
+}
+
+/// Looks up member names for `ids` and ends when all are in `names`; members who left
 /// keep their ID. A page sets its new data after this (or shows it through [`named`]), never before: a name that comes
 /// into rows already in view changes the width of their columns.
 pub(crate) async fn learn_names(guild: String, mut ids: Vec<String>, names: Names) {
     ids.sort();
     ids.dedup();
     ids.retain(|i| asked(i) && names.try_with_untracked(|n| !n.contains_key(i)).unwrap_or(false));
-    let all = js_sys::Array::new();
-    for chunk in ids.chunks(25) {
-        let chunk = chunk.to_vec();
-        let path = format!("/api/guilds/{guild}/members?ids={}", chunk.join(","));
-        all.push(&wasm_bindgen_futures::future_to_promise(async move {
-            let found = api("GET", &path, None).await.unwrap_or_default();
-            // A member who is not found (left, or the lookup failed) is stored as "" and shows the ID.
-            let _ = names.try_update(|n| {
-                n.extend(chunk.into_iter().map(|i| (i, String::new())));
-                n.extend(
-                    found
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|m| (s(&m["id"]), s(&m["name"]))),
-                )
-            });
-            Ok(wasm_bindgen::JsValue::UNDEFINED)
-        }));
-    }
-    let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::all(&all)).await;
+    let found = find_members(&guild, &ids).await;
+    // A member who is not found (left, or the lookup failed) is stored as "" and shows the ID.
+    let _ = names.try_update(|n| {
+        n.extend(ids.into_iter().map(|i| (i, String::new())));
+        n.extend(found.iter().map(|m| (s(&m["id"]), s(&m["name"]))))
+    });
 }
 
 /// `data` as the page shows it: a new value shows once the names of its members (`ids`) are known, and the one before

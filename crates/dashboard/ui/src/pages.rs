@@ -322,14 +322,7 @@ pub fn Score(guild: String) -> impl IntoView {
                 let list = v["rows"].as_array().cloned().unwrap_or_default();
                 // The members the rows name come with the rows: a row never shows an ID that turns into a name.
                 let ids = crate::lockdown::members_in(&json!(list));
-                // Members a row names, by the member lookup the pickers use (25 a call).
-                let mut found = vec![];
-                for ids in ids.chunks(25) {
-                    let url = format!("/api/guilds/{g}/members?ids={}", ids.join(","));
-                    if let Ok(m) = api("GET", &url, None).await {
-                        found.extend(m.as_array().cloned().unwrap_or_default());
-                    }
-                }
+                let found = crate::records::find_members(&g, &ids).await;
                 if dc.is_disposed() {
                     return;
                 }

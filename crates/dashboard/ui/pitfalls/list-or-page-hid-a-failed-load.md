@@ -16,6 +16,10 @@ Seen: web app.
 
 (#151). The toast closes itself after 3 s, so "Running" and "Done" vanished and the steps never stayed green. *Avoid:* keep a run's state in its own signal and show the result in the page. The toast only announces it.
 
+### The lockdown check never read the role names again after a failed read
+
+The names stayed `null` for a retry, then the member lookup wrote `d["members"]` into the `null`, which made it an object. Every later check said "an unknown role". *Avoid:* test for the field you need (`d["roles"]`), not for `null`, when other code writes into the same `Value`.
+
 ### The MCP tokens page said "No tokens yet." when the list did not load.
 
 The owner could decide there was nothing to revoke while live tokens existed. *Avoid:* a list keeps a `failed` signal from its load. The empty fallback shows "Could not load ..." with Retry when it is set.
