@@ -218,27 +218,7 @@ async fn delete(
     s: Sess,
     Path((guild, id, rule)): Path<(i64, i64, i64)>,
 ) -> Res {
-    api::require(&st, &s, guild, Level::Admin, false).await?;
-    let gone = sqlx::query(
-        "delete from message_rules where id = $1 and embed_id = $2 and guild_id = $3 and kind = 'trigger'",
-    )
-    .bind(rule)
-    .bind(id)
-    .bind(guild)
-    .execute(&st.db)
-    .await?
-    .rows_affected();
-    if gone == 0 {
-        return Err(ApiError::NotFound);
-    }
-    audit(
-        &st,
-        &s,
-        guild,
-        format!("deleted a trigger of message #{id}"),
-    )
-    .await?;
-    Ok(Json(json!({"ok": true})))
+    msgrules::delete_rule(&st, &s, (guild, id, rule), "trigger").await
 }
 
 #[cfg(test)]
@@ -288,6 +268,50 @@ mod tests {
         schedule.commit().await.unwrap();
         let _ = trigger.await.unwrap().unwrap();
         for t in ["message_rules", "embeds", "dashboard_audit"] {
+            let q = sqlx::AssertSqlSafe(format!("delete from {t} where guild_id = $1"));
+            sqlx::query(q).bind(g).execute(&st.db).await.unwrap();
+        }
+    }
+
+    /// Each delete route takes only rules of its own kind, and says which kind in the audit line.
+    #[tokio::test]
+    async fn a_delete_takes_only_its_own_kind_of_rule() {
+        let base = 9_100_000_800_000;
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(base).await else {
+            return;
+        };
+        let id: i64 = sqlx::query_scalar(
+            "insert into embeds (guild_id, name, message, updated_by) values ($1, 'a', '{}', 7) returning id",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        let rule: i64 = sqlx::query_scalar(
+            "insert into message_rules (embed_id, guild_id, kind, enabled, spec, created_by, updated_by)
+             values ($1, $2, 'trigger', false, '{}', 7, 7) returning id",
+        )
+        .bind(id)
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        let other = msgrules::delete_rule(&st, &s, (g, id, rule), "schedule").await;
+        assert!(matches!(other, Err(ApiError::NotFound)), "{other:?}");
+        let _ = delete(State(st.clone()), s, Path((g, id, rule)))
+            .await
+            .unwrap();
+        let line: String =
+            sqlx::query_scalar("select text from dashboard_audit where guild_id = $1")
+                .bind(g)
+                .fetch_one(&st.db)
+                .await
+                .unwrap();
+        assert!(
+            line.contains(&format!("deleted a trigger of message #{id}")),
+            "{line}"
+        );
+        for t in ["embeds", "dashboard_audit"] {
             let q = sqlx::AssertSqlSafe(format!("delete from {t} where guild_id = $1"));
             sqlx::query(q).bind(g).execute(&st.db).await.unwrap();
         }

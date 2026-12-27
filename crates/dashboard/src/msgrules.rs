@@ -308,25 +308,30 @@ async fn delete(
     s: Sess,
     Path((guild, id, rule)): Path<(i64, i64, i64)>,
 ) -> Res {
-    api::require(&st, &s, guild, Level::Admin, false).await?;
+    delete_rule(&st, &s, (guild, id, rule), "schedule").await
+}
+
+/// Deletes one rule of a message; `kind` is `schedule` or `trigger`, as stored and as audited.
+pub(crate) async fn delete_rule(
+    st: &AppState,
+    s: &Sess,
+    (guild, id, rule): (i64, i64, i64),
+    kind: &str,
+) -> Res {
+    api::require(st, s, guild, Level::Admin, false).await?;
     let gone = sqlx::query(
-        "delete from message_rules where id = $1 and embed_id = $2 and guild_id = $3 and kind = 'schedule'",
+        "delete from message_rules where id = $1 and embed_id = $2 and guild_id = $3 and kind = $4",
     )
     .bind(rule)
     .bind(id)
     .bind(guild)
+    .bind(kind)
     .execute(&st.db)
     .await?
     .rows_affected();
     if gone == 0 {
         return Err(ApiError::NotFound);
     }
-    audit(
-        &st,
-        &s,
-        guild,
-        format!("deleted a schedule of message #{id}"),
-    )
-    .await?;
+    audit(st, s, guild, format!("deleted a {kind} of message #{id}")).await?;
     Ok(Json(json!({"ok": true})))
 }
