@@ -331,7 +331,7 @@ impl Api {
         self
     }
 
-    /// Sends [`Self::raw`] and pause calls to `base` (ending in `/api/v10`) instead of Discord: for tests.
+    /// Sends every call to `base` (ending in `/api/v10`) instead of Discord: for tests.
     pub fn with_base(mut self, base: &str) -> Self {
         self.base = base.into();
         self
@@ -475,7 +475,11 @@ impl Api {
     /// One try, no wait on a 429: the verify button has to answer within 3 seconds.
     pub async fn public_flags(&self, user: u64) -> Result<u64> {
         let v = self
-            .send_tries(self.http.get(format!("{API}/users/{user}")), None, 1)
+            .send_tries(
+                self.http.get(format!("{}/users/{user}", self.base)),
+                None,
+                1,
+            )
             .await?;
         Ok(v["public_flags"].as_u64().unwrap_or(0))
     }
@@ -514,7 +518,7 @@ impl Api {
     }
 
     pub async fn set_rule_enabled(&self, guild: u64, rule: &str, enabled: bool) -> Result<()> {
-        let url = format!("{API}/guilds/{guild}/auto-moderation/rules/{rule}");
+        let url = format!("{}/guilds/{guild}/auto-moderation/rules/{rule}", self.base);
         self.send(self.http.patch(url), Some(json!({ "enabled": enabled })))
             .await?;
         Ok(())
@@ -522,8 +526,10 @@ impl Api {
 
     pub async fn delete_rule(&self, guild: u64, rule: &str) -> Result<()> {
         self.send(
-            self.http
-                .delete(format!("{API}/guilds/{guild}/auto-moderation/rules/{rule}")),
+            self.http.delete(format!(
+                "{}/guilds/{guild}/auto-moderation/rules/{rule}",
+                self.base
+            )),
             None,
         )
         .await?;
