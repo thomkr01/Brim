@@ -1,6 +1,6 @@
 # A walk or a one-time pass stopped early, or began again
 
-When: A job pages through servers, members or rows, or runs once per server.
+When: A job or Fix walks servers, members, channels or rows, or runs once per server.
 Do: Page until the page is short. Keep the place in the database (`scheduler::Walk`). Read first, then claim the once-row. A refused row moves to the end. Check the switch on each page.
 Why: It was tried with one page and no failure.
 Check: none for the whole kind, because each test covers one case. The cases name their tests.
@@ -20,6 +20,10 @@ Sticky roles and the name logs read the whole member list of each server once a 
 
 The pass that shows staff roles separately runs at GuildCreate. On every start it would undo an owner who turned the grouping off; marked done before its reads, one failed read skips the server forever.
 *Avoid:* read what the pass needs first, then claim the server's row (`INSERT ... ON CONFLICT DO NOTHING RETURNING`), then edit. A server with no staff roles yet is not claimed; the row is released when every edit was refused, so the next start retries.
+
+### A refused write was counted for the whole loop, so later channels were skipped.
+
+The Staff role removal skipped a channel when `failed > 0`, and `failed` counted all channels. After one refusal no later channel that staff see lost the role. *Avoid:* compare with the count from before this item. Test: `a_refused_write_keeps_the_staff_role_on_its_channel_only`.
 
 ### A runner that looks at few plans per pass, and marks a plan late by the clock, loses runs under load.
 

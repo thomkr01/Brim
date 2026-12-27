@@ -261,6 +261,7 @@ pub(crate) async fn strip_role(
             continue;
         };
         if o.allow & VIEW != 0 {
+            let before = failed;
             for o in keep.iter().filter_map(|&r| with_allow(&c, r, VIEW)) {
                 if let Err(e) = put(st, c.id, &o).await {
                     tracing::warn!(?e, guild, channel = c.id, "letting a staff role in failed");
@@ -270,7 +271,7 @@ pub(crate) async fn strip_role(
                     }
                 }
             }
-            if failed > 0 {
+            if failed > before {
                 continue;
             }
         }
@@ -2113,6 +2114,27 @@ mod tests {
             vpn_logged: Default::default(),
         };
         (st, seen)
+    }
+
+    /// One refused write keeps the Staff role on that channel only: the next channel loses it.
+    #[tokio::test]
+    async fn a_refused_write_keeps_the_staff_role_on_its_channel_only() {
+        let staff = json!({"id": "30", "type": 0, "allow": VIEW.to_string(), "deny": "0"});
+        let in_already = json!({"id": "59", "type": 0, "allow": VIEW.to_string(), "deny": "0"});
+        let (st, seen) = mock(json!([
+            {"id": "7411020", "type": 0, "name": "a", "position": 0, "permission_overwrites": [staff]},
+            {"id": "7411021", "type": 0, "name": "b", "position": 1, "permission_overwrites": [staff, in_already]},
+        ]))
+        .await;
+        assert!(strip_role(&st, 1, 30, &[59]).await.is_err());
+        let calls: Vec<String> = seen.lock().unwrap().iter().map(|w| w.0.clone()).collect();
+        assert_eq!(
+            calls,
+            [
+                "PUT /channels/7411020/permissions/59",
+                "DELETE /channels/7411021/permissions/30"
+            ]
+        );
     }
 
     /// Information: members read, staff write; the two channels take its overwrites; the catch
