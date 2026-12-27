@@ -595,10 +595,9 @@ fn Questions(
     let gm = StoredValue::new(guild.clone());
     let way = move |key: &'static str,
                     label: &'static str,
-                    line: Signal<String>,
-                    locked: Signal<bool>| {
+                    line: Signal<String>| {
         view! {
-            <button class="chip" class:on=move || pv.get() == key disabled=move || locked.get()
+            <button class="chip" class:on=move || pv.get() == key
                 title=move || line.get() on:click=move |_| pv.set(key)>{label}</button>
         }
     };
@@ -623,9 +622,9 @@ fn Questions(
                 <div class="card">
                     <h2>"Ways to answer"</h2>
                     <div class="chipset" role="group" aria-label="ways to answer">
-                        {way("popup", "Pop-up", pop_line, Signal::derive(|| false))}
-                        {way("dm", "DM", dm_line, Signal::derive(|| false))}
-                        {way("web", "Website", Signal::derive(|| "A page with a Discord login.".to_string()), Signal::derive(|| false))}
+                        {way("popup", "Pop-up", pop_line)}
+                        {way("dm", "DM", dm_line)}
+                        {way("web", "Website", Signal::derive(|| "A page with a Discord login.".to_string()))}
                     </div>
                     <div class="row"><div class="tog"><label for="fm-way">"Use this way"</label>
                         <input id="fm-way" type="checkbox" class="sw" role="switch" disabled=move || pv.get() == "dm" && pickers()
@@ -665,9 +664,7 @@ fn Questions(
                     list.into_iter().enumerate().map(|(i, id)| view! { <QRow i n id d open fresh sorter limits /> }).collect_view().into_any()
                 }}
                 <div class="row">
-                    <select aria-label="kind to add" on:change=move |e| to_add.set(match event_target_value(&e).as_str() {
-                        k if KINDS.iter().any(|x| x.0 == k) => KINDS.iter().find(|x| x.0 == k).map_or("short", |x| x.0),
-                        _ => "short" })>
+                    <select aria-label="kind to add" on:change=move |e| { let k = event_target_value(&e); to_add.set(KINDS.iter().find(|x| x.0 == k).map_or("short", |x| x.0)) }>
                         {["Text", "Choose", "Pick from the server", "Show text"].into_iter().map(|grp| view! {
                             <optgroup label=grp>{KINDS.iter().filter(|x| x.2 == grp).map(|x| view! { <option value=x.0 selected=x.0 == "short">{x.1}</option> }).collect_view()}</optgroup>
                         }).collect_view()}

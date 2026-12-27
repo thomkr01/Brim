@@ -561,7 +561,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                         <button class="ghost" disabled=move || busy.get() on:click=move |_| duplicate(x3.clone())>"Duplicate"</button>
                         <button class="ghost" on:click=move |_| open_people(id, 0)>"Entrants"</button>
                         {running.then(|| view! {
-                            <button class="ghost" disabled=move || busy.get() on:click=move |_| { let mut v = x2.clone(); v["req"] = x2["req"].clone(); open_form(v) }>"Edit"</button>
+                            <button class="ghost" disabled=move || busy.get() on:click=move |_| open_form(x2.clone())>"Edit"</button>
                             <button class="ghost" disabled=move || busy.get() on:click=move |_| ask(Ask::new("Change the end time").text("Type + or - and a time, for example +1h or -30m.").input("+1h").yes("Change"), move |t| {
                                 let t = t.trim().to_string();
                                 let (sign, rest) = if let Some(r) = t.strip_prefix('-') { (-1, r.to_string()) } else { (1, t.trim_start_matches('+').to_string()) };
