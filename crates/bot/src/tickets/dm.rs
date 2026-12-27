@@ -416,7 +416,6 @@ async fn create(
     kind: &str,
 ) -> Result<Option<Id<ChannelMarker>>> {
     let (gid, user, dm) = (s.id, &m.author, m.channel_id);
-    let g = gid.get() as i64;
     let number = match claim_number(&app.pool, gid, user.id, None).await? {
         Claim::Number(n) => n,
         refused => {
@@ -442,11 +441,7 @@ async fn create(
     let ch = match made {
         Ok(ch) => ch,
         Err(e) => {
-            sqlx::query("DELETE FROM tickets WHERE guild_id = $1 AND number = $2")
-                .bind(g)
-                .bind(number)
-                .execute(&app.pool)
-                .await?;
+            release_number(app, gid, number).await?;
             let why = http_err::why(&e);
             match http_err::code(&e) {
                 Some(30013) => say_key(app, gid, dm, "reply.ticket.max_active", &[]).await?,
@@ -455,21 +450,7 @@ async fn create(
             return Ok(None);
         }
     };
-    let bound = sqlx::query(
-        "UPDATE tickets SET channel_id = $3, status = 'open', kind = NULLIF($5, '')
-         WHERE guild_id = $1 AND number = $2 AND user_id = $4 AND status = 'creating'",
-    )
-    .bind(g)
-    .bind(number)
-    .bind(ch.get() as i64)
-    .bind(user.id.get() as i64)
-    .bind(kind)
-    .execute(&app.pool)
-    .await?
-    .rows_affected();
-    // The row was dropped as stale while this ran (over 10 minutes): no ticket owns the channel.
-    if bound == 0 {
-        best_effort(app.http.delete_channel(ch).await, "unbound ticket channel");
+    if !bind(app, gid, number, ch, user.id, kind).await? {
         say_key(app, gid, dm, "reply.ticket.dm_open_failed", &[]).await?;
         return Ok(None);
     }

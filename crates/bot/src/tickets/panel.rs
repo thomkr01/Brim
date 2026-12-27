@@ -341,7 +341,6 @@ pub(crate) async fn open(
         Claim::Open => return Ok(Err("reply.ticket.panel_cap")),
         other => return Ok(Err(refusal(&other))),
     };
-    let g = gid.get() as i64;
     let mut ows = overwrites(gid, app.me.get(), &staff_roles(app, gid).await?);
     ows.push(PermissionOverwrite {
         allow: MEMBER,
@@ -362,28 +361,11 @@ pub(crate) async fn open(
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(?e, %gid, "making a panel ticket channel failed");
-            sqlx::query("DELETE FROM tickets WHERE guild_id = $1 AND number = $2")
-                .bind(g)
-                .bind(number)
-                .execute(&app.pool)
-                .await?;
+            release_number(app, gid, number).await?;
             return Ok(Err("reply.ticket.channel_failed_panel"));
         }
     };
-    let bound = sqlx::query(
-        "UPDATE tickets SET channel_id = $3, status = 'open', kind = NULLIF($5, '')
-         WHERE guild_id = $1 AND number = $2 AND user_id = $4 AND status = 'creating'",
-    )
-    .bind(g)
-    .bind(number)
-    .bind(ch.get() as i64)
-    .bind(user.id.get() as i64)
-    .bind(kind)
-    .execute(&app.pool)
-    .await?
-    .rows_affected();
-    if bound == 0 {
-        best_effort(app.http.delete_channel(ch).await, "unbound ticket channel");
+    if !bind(app, gid, number, ch, user.id, kind).await? {
         return Ok(Err("reply.ticket.open_failed_panel"));
     }
     let details = json!({"source": "panel", "panel": p.id, "fields": answers.len(), "type": kind});

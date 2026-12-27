@@ -762,6 +762,44 @@ enum Claim {
     ServerCap,
 }
 
+/// Frees the number of a new ticket whose channel could not be made.
+async fn release_number(app: &App, gid: Id<GuildMarker>, number: i32) -> Result<()> {
+    sqlx::query("DELETE FROM tickets WHERE guild_id = $1 AND number = $2")
+        .bind(gid.get() as i64)
+        .bind(number)
+        .execute(&app.pool)
+        .await?;
+    Ok(())
+}
+
+/// Puts the new ticket's channel `ch` on its row and opens it. False: the row was dropped as stale
+/// while this ran (over 10 minutes), so no ticket owns the channel, and it is deleted.
+async fn bind(
+    app: &App,
+    gid: Id<GuildMarker>,
+    number: i32,
+    ch: Id<ChannelMarker>,
+    user: Id<UserMarker>,
+    kind: &str,
+) -> Result<bool> {
+    let bound = sqlx::query(
+        "UPDATE tickets SET channel_id = $3, status = 'open', kind = NULLIF($5, '')
+         WHERE guild_id = $1 AND number = $2 AND user_id = $4 AND status = 'creating'",
+    )
+    .bind(gid.get() as i64)
+    .bind(number)
+    .bind(ch.get() as i64)
+    .bind(user.get() as i64)
+    .bind(kind)
+    .execute(&app.pool)
+    .await?
+    .rows_affected();
+    if bound == 0 {
+        best_effort(app.http.delete_channel(ch).await, "unbound ticket channel");
+    }
+    Ok(bound > 0)
+}
+
 /// Takes the next ticket number in a server for a new ticket, DM (`panel` None) or panel (its id
 /// and how many of it a member may have open). The hourly caps and the free slot are read under the
 /// same per-server lock as the insert, so parallel opens cannot pass a cap together.
