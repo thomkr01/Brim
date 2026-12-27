@@ -1589,8 +1589,18 @@ pub(crate) async fn hand_over(
             }
         }
     }
+    // No `?` here: the caller records what was opened, also when the golden channel is refused.
     let mut moves = vec![];
-    move_catch(st, guild, config, &mut moves).await?;
+    if let Err(e) = move_catch(st, guild, config, &mut moves).await {
+        tracing::warn!(?e, guild, "moving the golden channel failed");
+        failed += 1;
+        if let ApiError::Wait(w) = e {
+            wait = Some(w);
+        }
+    }
+    if !send_moves(st, guild, moves).await {
+        failed += 1;
+    }
     Ok((failed, open, wait))
 }
 
@@ -2135,6 +2145,20 @@ mod tests {
                 "DELETE /channels/7411021/permissions/30"
             ]
         );
+    }
+
+    /// A refused write in the golden channel does not end the hand-over with an error, which
+    /// would lose the record of what it opened.
+    #[tokio::test]
+    async fn a_refused_golden_channel_does_not_end_the_hand_over() {
+        let (st, _) = mock(json!([
+            {"id": "7411070", "type": 0, "name": "golden-channel", "position": 0, "permission_overwrites": []},
+            {"id": "7411900", "type": 4, "name": "Information", "position": 1, "permission_overwrites": []},
+        ]))
+        .await;
+        let config = json!({"lockdown": {"main_roles": ["59"]}, "catch": {"channel": "7411070", "category": "7411900"}, "verification": {"enabled": true, "roles": ["59"]}});
+        let (failed, _, _) = hand_over(&st, 1, &config).await.unwrap();
+        assert_eq!(failed, 1);
     }
 
     /// Information: members read, staff write; the two channels take its overwrites; the catch

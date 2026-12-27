@@ -30,6 +30,10 @@ The Fix for the standard access answered with the number of refused changes. Sta
 
 *Check:* the test `a_fix_says_what_it_made_when_a_later_part_is_refused` (crates/dashboard/src/auto_setup/runs.rs).
 
+### A late refusal lost the record of what the Fix opened
+
+The verification hand-over ended with `?` on the golden channel, after it had opened other channels. The caller got an error and never stored what was opened. *Avoid:* after the first write of a step, count a later refusal and still return what was done. Test: `a_refused_golden_channel_does_not_end_the_hand_over`.
+
 ### Some change lines showed only in a Discord channel
 
 The History page listed only the change lines that belong to a settings version. A deleted backup, a changed feed or a claimed rescue key has no version, so nobody saw its line on the dashboard. Setup made `#config-logs` on every server to show them, and without it all of them went to `#brim-logs`, between the logs that matter. A new rescue key and a new owner had no line at all.
