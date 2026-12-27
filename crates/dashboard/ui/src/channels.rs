@@ -4,6 +4,7 @@ use crate::common::*;
 use crate::icons::icon;
 use leptos::{html, prelude::*};
 use serde_json::{json, Value};
+use std::{collections::HashMap, sync::Arc};
 
 /// Icon for a Discord channel type. Kept in one place so #164's `ChannelTree` mapping can replace it.
 /// Also the Backups tree icons.
@@ -69,24 +70,40 @@ fn parent(t: &[Value], n: &Value) -> Option<String> {
         .then(|| p.to_string())
 }
 
+/// The tree's categories by id: whether the draft deletes each one.
+fn categories(t: &[Value]) -> HashMap<&str, bool> {
+    t.iter()
+        .filter(|n| is_cat(n))
+        .filter_map(|n| Some((n["id"].as_str()?, n["deleted"] == true)))
+        .collect()
+}
+
+/// Every list of [`siblings`] in one pass, by (category, holds categories).
+fn lists(t: &[Value]) -> HashMap<(Option<&str>, bool), Vec<String>> {
+    let cats = categories(t);
+    let mut out: HashMap<_, Vec<String>> = HashMap::new();
+    // Voice ones last. A temporary channel (open ticket, lockdown) keeps its place: a drag never renumbers it.
+    for voice in [false, true] {
+        for n in t.iter().filter(|n| n["temp"].is_null() && is_voice(n) == voice) {
+            let cat = is_cat(n);
+            let parent = n["parent"].as_str().filter(|p| !cat && cats.contains_key(p));
+            out.entry((parent, cat)).or_default().push(s(&n["id"]));
+        }
+    }
+    out
+}
+
 /// Voice and stage channels: Discord always lists them below the text channels of a category.
-fn is_voice(t: &[Value], id: &str) -> bool {
-    find(t, id).is_some_and(|n| matches!(n["kind"].as_u64(), Some(2 | 13)))
+fn is_voice(n: &Value) -> bool {
+    matches!(n["kind"].as_u64(), Some(2 | 13))
 }
 
 /// Ids in tree order (the server sends Discord's order): the categories (`cat`), or the channels in
 /// `parent` (None: no category), voice ones last.
 fn siblings(t: &[Value], parent_id: Option<&str>, cat: bool) -> Vec<String> {
-    let mut list: Vec<String> = t
-        .iter()
-        // A temporary channel (open ticket, lockdown) keeps its place: a drag never renumbers it.
-        .filter(|n| {
-            is_cat(n) == cat && (cat || parent(t, n).as_deref() == parent_id) && n["temp"].is_null()
-        })
-        .map(|n| s(&n["id"]))
-        .collect();
-    list.sort_by_key(|x| is_voice(t, x));
-    list
+    lists(t)
+        .remove(&(parent_id.filter(|_| !cat), cat))
+        .unwrap_or_default()
 }
 
 /// A category the draft deletes: nothing new goes into it.
@@ -142,7 +159,7 @@ fn place(d: &mut Value, t: &[Value], id: &str, parent_id: Option<String>, at: us
     let mut list = siblings(t, parent_id.as_deref(), cat);
     list.retain(|x| x != id);
     list.insert(at.min(list.len()), id.to_string());
-    list.sort_by_key(|x| is_voice(t, x));
+    list.sort_by_key(|x| find(t, x).is_some_and(is_voice));
     if !cat && parent(t, n) != parent_id {
         item(d, id)["parent"] = json!(parent_id);
     }
@@ -931,8 +948,13 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
 
     // `up`: the menu opens upwards, so on the last rows it is not cut off by the page end or the push bar.
     // `place`: the row's place in the tree; `block`: for a category, how many rows follow it in the tree.
-    let row = move |n: Value, up: bool, place: usize, block: Option<usize>| {
-        let t = tree.get_untracked();
+    let row = move |n: Value,
+                    up: bool,
+                    place: usize,
+                    block: Option<usize>,
+                    cats: &HashMap<&str, bool>,
+                    lists: &HashMap<(Option<&str>, bool), Vec<String>>,
+                    opts: Arc<Vec<(String, String)>>| {
         let id = s(&n["id"]);
         let (cat, deleted) = (is_cat(&n), n["deleted"] == true);
         let ed = editing.get().is_some_and(|(e, p)| e == id && !p);
@@ -944,10 +966,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             .join(" ");
         let (i1, i5, i6) = (id.clone(), id.clone(), id.clone());
         // Order inside its list, for Alt+Up / Alt+Down and the ⋮ menu.
-        let (pv, list) = {
-            let p = if cat { None } else { parent(&t, &n) };
-            (p.clone(), siblings(&t, p.as_deref(), cat))
-        };
+        let under = n["parent"].as_str().filter(|p| cats.contains_key(p));
+        let pv = under.filter(|_| !cat).map(String::from);
+        let list: &[String] = lists.get(&(pv.as_deref(), cat)).map_or(&[], Vec::as_slice);
         let at = list.iter().position(|x| *x == id).unwrap_or(0);
         let last = list.len().saturating_sub(1);
         let (k1, pv2) = (id.clone(), pv.clone());
@@ -963,8 +984,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             }
         };
         let drag_ok = !ed && !ticket;
-        let nodrop =
-            ticket || deleted || parent(&t, &n).is_some_and(|c| gone(&t, &c)) || gone(&t, &id);
+        let gone = |c: &str| cats.get(c) == Some(&true);
+        let nodrop = ticket || deleted || under.is_some_and(gone) || gone(&id);
+        let child = !cat && under.is_some();
         let menu = (!deleted && !ticket).then(|| {
             let (m1, m2, m3, m4, m5) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
             let (p1, p2) = (pv.clone(), pv.clone());
@@ -982,9 +1004,8 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 // A picker in the menu itself: focusing the panel's picker from here did nothing on iOS
                 // (no focus outside a tap) and the panel sits under the whole list on a phone.
                 {(!cat).then(|| {
-                    let opts: Vec<(String, String)> = t.iter().filter(|c| is_cat(c) && c["deleted"] != true).map(|c| (s(&c["id"]), s(&c["name"]))).collect();
                     let cur = pv.clone().unwrap_or_default();
-                    view! { <label class="mv">"Move to category"<crate::form::ListPick items=Signal::derive(move || opts.clone()) get=Signal::derive(move || cur.clone()) none="No category" label="move to category"
+                    view! { <label class="mv">"Move to category"<crate::form::ListPick items=Signal::derive(move || opts.to_vec()) get=Signal::derive(move || cur.clone()) none="No category" label="move to category"
                         set=Callback::new(move |v: String| {
                             // A cancelled move does not rebuild the row, so the box shows the current category again; a done one does.
                             if v == pv.clone().unwrap_or_default() { return }
@@ -1002,7 +1023,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             view! { <button class="link nm">{s(&n["name"])}</button> }.into_any()
         };
         view! {
-            <div class="tr" class:cat=cat class:child={!cat && parent(&t, &n).is_some()} class:sel=move || sel.get().as_deref() == Some(i6.as_str()) class:del=deleted class:risk={!issues.is_empty()}
+            <div class="tr" class:cat=cat class:child=child class:sel=move || sel.get().as_deref() == Some(i6.as_str()) class:del=deleted class:risk={!issues.is_empty()}
                 data-key=id.clone() data-i=place.to_string() data-b=block.map(|b| b.to_string()) data-nodrop=nodrop.then_some("")
                 on:click=move |_| sel.set(Some(i1.clone()))
                 on:pointerdown=move |e| { if drag_ok { if let Some(r) = row_start(&e) { sorter.down(&e, &r, 6) } } }
@@ -1042,9 +1063,17 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         let blocks: Vec<Option<usize>> = (0..len)
             .map(|i| is_cat(&t[i]).then(|| t[i + 1..].iter().take_while(|x| !is_cat(x)).count()))
             .collect();
-        t.into_iter()
+        // What every row asks of the whole tree, made once.
+        let (cats, lists) = (categories(&t), lists(&t));
+        let opts: Arc<Vec<(String, String)>> = Arc::new(
+            t.iter()
+                .filter(|c| is_cat(c) && c["deleted"] != true)
+                .map(|c| (s(&c["id"]), s(&c["name"])))
+                .collect(),
+        );
+        t.iter()
             .enumerate()
-            .map(|(i, n)| row(n, len > 4 && i + 3 >= len, i, blocks[i]).into_any())
+            .map(|(i, n)| row(n.clone(), len > 4 && i + 3 >= len, i, blocks[i], &cats, &lists, opts.clone()).into_any())
             .collect_view()
     };
 
