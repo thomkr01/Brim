@@ -443,15 +443,7 @@ pub fn panel_message(
     if m["embeds"].as_array().is_none_or(Vec::is_empty) {
         m = brim_logging::botmsg::render("form.panel", None, &vars);
     }
-    for e in m["embeds"].as_array_mut().into_iter().flatten() {
-        for p in ["/title", "/description", "/footer/text"] {
-            if let Some(v) = e.pointer_mut(p) {
-                if let Some(t) = v.as_str() {
-                    *v = json!(brim_logging::emoji::fill(t).trim());
-                }
-            }
-        }
-    }
+    brim_logging::emoji::fill_embeds(&mut m);
     // Form buttons come first: website buttons use only the room the form buttons leave.
     let shown = buttons.len().min(forms.len()).min(MAX_BUTTONS);
     let mut room = MAX_BUTTONS - shown;

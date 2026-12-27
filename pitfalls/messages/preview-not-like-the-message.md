@@ -20,6 +20,10 @@ The preview of "You were timed out" read "You were timed out by automodThe open 
 
 The CONGRATS word is eight tags in a row (`{e:congrats_1}{e:congrats_2}`). The dashboard preview read the underscores between two tags as an emphasis pair, so the word showed as raw text with slanted parts, because `md::inline` set emphasis before `icons::fill_tags` drew the tags. *Avoid:* `inline` keeps a `{e:name}` tag whole, like a code span. A name a default uses must also be in the `icons!` list in `icons.rs`, or the preview shows the tag as text. A default that opens a text with an emoji word has an empty first line when the emojis are not uploaded (`emoji::fill` drops the tags); Discord trims it.
 
+### The posted panel showed `{e:name}` in embed fields
+
+The ticket and form panels filled title, description and footer, and the preview filled the fields too. Each place had its own copy of the fill. *Avoid:* `brim_logging::emoji::fill_embeds`. The test `the_default_panel_message_is_the_text_and_one_button`.
+
 ### The preview of a default message missed the buttons Brim adds
 
 Default messages can carry buttons that code adds (`giveaway.running`, `ticket.confirm`, link buttons under logs). The editor and preview drew only the stored message. The bot now saves the real button rows with its samples (`previews.rs`, `added_buttons`, key to rows); `added_buttons_belong_to_real_messages` fails when a key is not a message. Label and emoji come from the same builders and constants the bot posts with (`enter_row`, `claim_row`, `link_row`, `GO_MESSAGE`, `GO_POLL`, `GO_CHANNEL`).

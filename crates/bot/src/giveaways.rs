@@ -164,16 +164,6 @@ fn requirements(g: &Giveaway) -> String {
     lines.join("\n")
 }
 
-/// Fills `{e:name}` tags in every text of a rendered message.
-fn fill_tags(v: &mut Value) {
-    match v {
-        Value::String(s) => *s = brim_logging::emoji::fill(s),
-        Value::Array(a) => a.iter_mut().for_each(fill_tags),
-        Value::Object(o) => o.values_mut().for_each(fill_tags),
-        _ => {}
-    }
-}
-
 /// The server's copy of `key` or its default, filled, with Brim emoji tags.
 pub(crate) async fn rendered(
     app: &App,
@@ -198,7 +188,7 @@ pub(crate) async fn rendered(
         })
         .collect();
     let mut m = botmsg::render(key, stored.as_ref(), &vars);
-    fill_tags(&mut m);
+    brim_logging::emoji::fill_all(&mut m);
     parts(&m)
 }
 

@@ -2,6 +2,7 @@
 //! `assets/icons`; the bot uploads them as application emojis at start (`app_emojis.rs`) and
 //! calls [`load`] with their ids. An emoji that was not uploaded shows its Unicode fallback, so a
 //! fresh or self-hosted bot still works.
+use serde_json::Value;
 use std::{
     collections::HashMap,
     fmt,
@@ -118,6 +119,47 @@ pub fn fill(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// [`fill`] in every text of `v`.
+pub fn fill_all(v: &mut Value) {
+    match v {
+        Value::String(s) => *s = fill(s),
+        Value::Array(a) => a.iter_mut().for_each(fill_all),
+        Value::Object(o) => o.values_mut().for_each(fill_all),
+        _ => {}
+    }
+}
+
+/// [`fill`], then trim, when `v` is a text.
+pub fn fill_text(v: &mut Value) {
+    if let Some(t) = v.as_str() {
+        *v = Value::String(fill(t).trim().into());
+    }
+}
+
+/// [`fill_text`] on the title, description, footer and fields of each embed of `m`.
+pub fn fill_embeds(m: &mut Value) {
+    // `get_mut`: `["key"]` on a mutable value adds the missing key as null, which Discord refuses.
+    for e in m
+        .get_mut("embeds")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        for p in ["/title", "/description", "/footer/text"] {
+            e.pointer_mut(p).map(fill_text);
+        }
+        for f in e
+            .get_mut("fields")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            f.get_mut("name").map(fill_text);
+            f.get_mut("value").map(fill_text);
+        }
+    }
 }
 
 const fn e(name: &'static str, fallback: &'static str) -> Emoji {

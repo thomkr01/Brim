@@ -927,15 +927,7 @@ pub fn panel_message(
     }
     // Brim emoji tags (`{e:name}`) work in the entry and in panel descriptions; an empty `{tk_panels}`
     // leaves blank lines at the end.
-    for e in m["embeds"].as_array_mut().into_iter().flatten() {
-        for p in ["/title", "/description", "/footer/text"] {
-            if let Some(v) = e.pointer_mut(p) {
-                if let Some(t) = v.as_str() {
-                    *v = json!(emoji::fill(t).trim());
-                }
-            }
-        }
-    }
+    emoji::fill_embeds(&mut m);
     // (panel, type or "") per button; the type is part of the id and the label.
     let items: Vec<(&TicketPanel, &str)> = panels
         .iter()
@@ -2594,11 +2586,14 @@ mod tests {
         let mut with = ps.clone();
         with[0].description = "Questions {e:ticket}".into();
         let refs: Vec<&TicketPanel> = with.iter().collect();
-        let own = json!({"embeds": [{"title": "Help", "description": "{tk_panels}"}]});
+        let own = json!({"embeds": [{"title": "Help", "description": "{tk_panels}",
+            "fields": [{"name": "{e:ticket} Open", "value": "{e:lock} Private"}]}]});
         let m = panel_message(&refs, false, Some(&own), &types, false);
         assert_eq!(m["embeds"][0]["title"], "Help");
         let d = m["embeds"][0]["description"].as_str().unwrap();
         assert!(d.starts_with("**Create ticket**\nQuestions") && !d.contains("{e:"));
+        assert_eq!(m["embeds"][0]["fields"][0]["name"], "Open");
+        assert_eq!(m["embeds"][0]["fields"][0]["value"], "Private");
         // Migration 4033 wrote the same text (with the old name) and panels; 4049 moves that
         // untouched text to this one.
         let old = DEFAULT_PANEL_TEXT.replace("Brim", "TommyBot");

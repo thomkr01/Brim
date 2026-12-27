@@ -279,42 +279,13 @@ async fn shown(
     let vars: Vec<(&str, &str)> = ex.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let mut m = botmsg::render(&key, stored.as_ref(), &vars);
     botmsg::as_sent(&key, &mut m);
-    fill_emoji(&mut m);
+    brim_logging::emoji::fill_embeds(&mut m);
     let tickets: brim_core::sections::TicketsCfg =
         serde_json::from_value(cfg["tickets"].clone()).unwrap_or_default();
     let added = added_buttons(&st, guild, &tickets).await?;
     Ok(Json(
         json!({"message": m, "added": added.get(key.as_str())}),
     ))
-}
-
-/// Brim emoji tags (`{e:name}`) in the texts and fields, as `panel_message` fills them.
-fn fill_emoji(m: &mut Value) {
-    let fill = |v: &mut Value| {
-        if let Some(t) = v.as_str() {
-            *v = json!(brim_logging::emoji::fill(t).trim());
-        }
-    };
-    for e in m["embeds"].as_array_mut().into_iter().flatten() {
-        for p in ["/title", "/description", "/footer/text"] {
-            e.pointer_mut(p).map(fill);
-        }
-        for f in e["fields"].as_array_mut().into_iter().flatten() {
-            fill(&mut f["name"]);
-            fill(&mut f["value"]);
-        }
-    }
-}
-
-/// Every text of a message with its Brim emoji tags filled, as the bot's own post does it (also the
-/// text above the embeds, which `fill_emoji` leaves).
-fn fill_all(v: &mut Value) {
-    match v {
-        Value::String(s) => *s = brim_logging::emoji::fill(s),
-        Value::Array(a) => a.iter_mut().for_each(fill_all),
-        Value::Object(o) => o.values_mut().for_each(fill_all),
-        _ => {}
-    }
 }
 
 /// The outside-server keys, for SQL.
@@ -905,7 +876,7 @@ async fn test(
     let vars: Vec<(&str, &str)> = ex.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let mut m = botmsg::render(&key, stored.as_ref(), &vars);
     botmsg::as_sent(&key, &mut m);
-    fill_all(&mut m);
+    brim_logging::emoji::fill_all(&mut m);
     let content = format!(
         "-# Test of “{}” from the dashboard, with example values.\n{}",
         d.name,
@@ -959,7 +930,7 @@ mod tests {
     #[test]
     fn a_test_send_fills_emoji_tags_in_every_text() {
         let mut m = json!({"content": "{e:trophy} {e:congrats_1}\nHi", "embeds": [{"title": "{e:star} T", "fields": [{"name": "{e:clock} N", "value": "v"}]}]});
-        fill_all(&mut m);
+        brim_logging::emoji::fill_all(&mut m);
         assert!(!m.to_string().contains("{e:"), "{m}");
     }
 

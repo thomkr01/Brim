@@ -835,21 +835,8 @@ pub fn post_message(look: Option<&Value>, menus: &[Menu]) -> Value {
     {
         m = brim_logging::botmsg::render("rr.post", None, &vars);
     }
-    let fill = |v: &mut Value| {
-        if let Some(t) = v.as_str() {
-            *v = json!(brim_logging::emoji::fill(t).trim());
-        }
-    };
-    fill(&mut m["content"]);
-    for e in m["embeds"].as_array_mut().into_iter().flatten() {
-        for p in ["/title", "/description", "/footer/text"] {
-            e.pointer_mut(p).map(fill);
-        }
-        for f in e["fields"].as_array_mut().into_iter().flatten() {
-            fill(&mut f["name"]);
-            fill(&mut f["value"]);
-        }
-    }
+    brim_logging::emoji::fill_text(&mut m["content"]);
+    brim_logging::emoji::fill_embeds(&mut m);
     let none = HashSet::new();
     let rows: Vec<Value> = menus
         .iter()
