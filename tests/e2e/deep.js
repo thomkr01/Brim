@@ -290,6 +290,17 @@ const PAGES = process.env.DEEP_PAGES ? process.env.DEEP_PAGES.split(',') : ALL_P
 // Routes that read with POST (the body is too large for an address) at the Viewer level and store
 // nothing: a captcha or ticket panel preview, the stats cards of one page (sections.rs, tickets.rs, stats.rs).
 const READ_POSTS = /\/api\/guilds\/\d+\/(verification\/captcha-preview|tickets\/preview|stats\/batch)$/;
+// A click on a switch scrolls it to the middle of the window first. An element that is already "in view"
+// is not scrolled by the click itself, so it can sit under the sticky top bar, and the click hits the bar.
+// A click that something else catches is a fail of `area`, not a silent miss.
+const press = async (loc, area, what) => {
+  try {
+    await loc.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+    await loc.click({ timeout: 5000 });
+  } catch (e) {
+    fail(area, `${what}: could not be pressed: ${String(e.message).split('\n')[0]}`);
+  }
+};
 // The dashboard asks in its own dialog before some changes: say yes.
 const yesToAsk = async (page) => {
   await settle(page);
@@ -420,7 +431,7 @@ async function owner(browser) {
     if (nsw && p !== 'overview') {
       const t = sw.first();
       const was = await t.isChecked();
-      await t.click({ force: true });
+      await press(t, 'owner', `${p}: first switch`);
       await yesToAsk(page);
       const bar = page.locator('.bar', { hasText: 'Unsaved changes' });
       if (!(await until(() => bar.isVisible().catch(() => false), Boolean))) { fail('owner', `${p}: toggle gave no "Unsaved changes" bar`); }
@@ -436,7 +447,7 @@ async function owner(browser) {
           const now = await sw.first().isChecked().catch(() => null);
           if (now === was) fail('owner', `${p}: toggle change was not kept after reload`);
           // put it back
-          await sw.first().click({ force: true });
+          await press(sw.first(), 'owner', `${p}: first switch, put back`);
           await settle(page);
           const b2 = page.locator('.bar', { hasText: 'Unsaved changes' });
           if (await b2.isVisible().catch(() => false)) { await b2.locator('button', { hasText: 'Save' }).click(); await settle(page); }
@@ -446,7 +457,7 @@ async function owner(browser) {
       const all = await sw.evaluateAll((es) => es.map((e) => e.checked));
       // A switch that removes something asks first ("Turn this off?" on Tickets): say yes, so its change
       // waits in the save bar like the others. An open dialog covers the bar.
-      for (let i = 0; i < Math.min(nsw, 6); i++) { await sw.nth(i).click({ force: true }).catch(() => {}); await yesToAsk(page); }
+      for (let i = 0; i < Math.min(nsw, 6); i++) { await press(sw.nth(i), 'owner', `${p}: switch #${i}`); await yesToAsk(page); }
       await settle(page);
       const bar2 = page.locator('.bar', { hasText: 'Unsaved changes' });
       if (await bar2.isVisible().catch(() => false)) {
@@ -558,7 +569,7 @@ async function extras(browser) {
     await settle(page);
     const t = page.locator('main input.sw:enabled').first();
     if (await t.count()) {
-      await t.click({ force: true });
+      await press(t, '2fa', 'antinuke first switch');
       await page.locator('.bar button', { hasText: 'Save' }).click().catch(() => {});
       await settle(page);
       const dlg = await page.getByText("Confirm it's you").count();

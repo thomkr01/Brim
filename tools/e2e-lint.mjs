@@ -17,6 +17,8 @@
 //     in replay.js, the page that replay.js follows by itself (its own `// replay:` line), or `none, <reason>` for a timer that reads no data.
 //  7. A read of the setup page that tests/e2e/setup.js has no answer for (LIVE, SAVED or a line of its own). Such a read gets
 //     what an earlier test left in the database, so the test passes alone and fails after the others.
+//  8. A forced click (`force: true`). It skips the check of what lies under the pointer, so a click that a
+//     sticky bar catches is lost with no error. Use `press` in tests/e2e/deep.js, or give the reason on the line.
 // A line can carry `e2e-lint: <reason>` when a read must see the page as it moves.
 // Usage: node tools/e2e-lint.mjs [files...]   (default: every .js file in tests/e2e)
 import fs from 'node:fs';
@@ -125,6 +127,9 @@ for (const file of files) {
     if (/^(const|let|function|async function)\b/.test(code)) moved = unseen = null;
     if (/\.newContext\(/.test(code)) {
       faults.push(`${name}:${i + 1}: makes a window with newContext(); use context() from tests/e2e/settle.js, which counts its requests for settle()`);
+    }
+    if (/\bforce:\s*true\b/.test(code)) {
+      faults.push(`${name}:${i + 1}: forces a click, so a bar over the target catches it with no error; scroll it to the middle first (press in deep.js), or give the reason with e2e-lint: on the line`);
     }
     if (!FRAMES_OK.has(name) && /requestAnimationFrame/.test(code)) {
       faults.push(`${name}:${i + 1}: records frames itself; use tests/e2e/motion.js (speeds per second, end states)`);
