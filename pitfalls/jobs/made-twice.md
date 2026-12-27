@@ -24,6 +24,10 @@ A create whose answer was lost (a crash, a Stop or a timeout after Discord made 
 
 The webhook was looked up, then made, with no lock, so two sends at once each made one and the row kept only the last. *Avoid:* "find or make" of an outside resource runs under a lock on its key (here `pg_advisory_xact_lock` per channel), and the made-again path names the stale id so a racing caller reuses the fresh one.
 
+### Two presses at once made the log channels twice.
+
+Log channel setup and the log channel Fixes took no lock, so two admins made both sets and one kept a Conflict. *Avoid:* `sections::log_lock` from before the first Discord call until the commit, with the version read again under it. Test: `a_second_log_setup_waits_for_the_first`.
+
 ### Two tickets at once made two ticket categories.
 
 `tickets::ensure_category` looked for the category and created it when missing, with nothing between. *Avoid:* a per-server `tokio::sync::Mutex` holds look and create together (one bot process per database); per server, because it is held across Discord calls.

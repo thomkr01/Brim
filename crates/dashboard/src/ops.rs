@@ -1969,15 +1969,22 @@ async fn setup_fix(
                     .and_then(|x| x.parse::<u64>().ok())
                     .is_some_and(|id| l.image.channels.iter().any(|c| c.id == id))
             };
-            let made = crate::sections::remake_gone(st, guild, cur, &mut config, &alive).await?;
-            if made.is_empty() {
-                return done(json!({"ok": true}));
+            let held = crate::sections::log_lock(st, guild, cur).await?;
+            let saved = async {
+                let made =
+                    crate::sections::remake_gone(st, guild, cur, &mut config, &alive).await?;
+                if made.is_empty() {
+                    return done(json!({"ok": true}));
+                }
+                let made = made.join(", ");
+                let what = format!("made {made} again from the security score");
+                let version = save_fix(st, s, guild, cur, &config, &what).await?;
+                staff_in_new(st, guild, &config, &made).await?;
+                done(json!({"ok": true, "version": version}))
             }
-            let made = made.join(", ");
-            let what = format!("made {made} again from the security score");
-            let version = save_fix(st, s, guild, cur, &config, &what).await?;
-            staff_in_new(st, guild, &config, &made).await?;
-            done(json!({"ok": true, "version": version}))
+            .await;
+            held.done().await;
+            saved
         }
         MOD_LOG | LOG_FALLBACK | crate::overview_on::REPORT_LOG => {
             let path: &[&str] = match setting {
@@ -1985,14 +1992,20 @@ async fn setup_fix(
                 crate::overview_on::REPORT_LOG => &["logging", "routes", "report"],
                 _ => &["logging", "fallback"],
             };
-            let made = crate::sections::log_channel(st, guild, &mut config, path).await?;
-            let Some(name) = made.first() else {
-                return done(json!({"ok": true}));
-            };
-            let what = format!("created the log channel #{name}");
-            let version = save_fix(st, s, guild, cur, &config, &what).await?;
-            staff_in_new(st, guild, &config, &format!("#{name}")).await?;
-            done(json!({"ok": true, "version": version}))
+            let held = crate::sections::log_lock(st, guild, cur).await?;
+            let saved = async {
+                let made = crate::sections::log_channel(st, guild, &mut config, path).await?;
+                let Some(name) = made.first() else {
+                    return done(json!({"ok": true}));
+                };
+                let what = format!("created the log channel #{name}");
+                let version = save_fix(st, s, guild, cur, &config, &what).await?;
+                staff_in_new(st, guild, &config, &format!("#{name}")).await?;
+                done(json!({"ok": true, "version": version}))
+            }
+            .await;
+            held.done().await;
+            saved
         }
         EVERYONE_TO_MAIN => {
             // A lock's snapshot holds the roles' permissions and puts them back on unlock.

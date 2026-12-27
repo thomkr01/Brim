@@ -1743,6 +1743,23 @@ async fn hold(
     held.or_done(locked).await
 }
 
+/// One log channel setup at a time per server: two at once made each channel twice. The version is
+/// read again under the lock, before any Discord call. Held until the caller's commit, then ended
+/// with [`Held::done`].
+pub(crate) async fn log_lock(st: &AppState, guild: i64, expected: i32) -> Result<Held, ApiError> {
+    let mut held = Held(Some(st.db.begin().await?));
+    let locked = async {
+        let busy = "the log channels are being made already; reload in a moment";
+        held.alone(format!("log_setup:{guild}"), busy).await?;
+        match store::current(&st.db, guild).await?.0 {
+            cur if cur == expected => Ok(()),
+            cur => Err(ApiError::Conflict(cur)),
+        }
+    }
+    .await;
+    held.or_done(locked).await
+}
+
 async fn try_lock(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     sql: &'static str,
@@ -2226,21 +2243,25 @@ async fn log_setup(
 ) -> Res {
     api::require(&st, &s, guild, Level::Admin, true).await?;
     crate::sections::not_protecting(&st, guild).await?;
-    let (cur, mut config) = store::current(&st.db, guild).await?;
-    if cur != b.expected_version {
-        return Err(ApiError::Conflict(cur)); // before any Discord side effect
+    let held = log_lock(&st, guild, b.expected_version).await?;
+    let made = async {
+        let (_, mut config) = store::current(&st.db, guild).await?;
+        let (created, touched) =
+            crate::discord::recording(setup_logs(&st, guild, &mut config, b.logs)).await;
+        let created = created?;
+        if created.is_empty() {
+            return Err(ApiError::BadRequest(
+                "every log type already has a channel".into(),
+            ));
+        }
+        let mut tx = st.db.begin().await?;
+        let version = store::commit(&mut tx, guild, b.expected_version, &config, s.user_id).await?;
+        tx.commit().await?;
+        Ok((version, created, config, touched))
     }
-    let (created, touched) =
-        crate::discord::recording(setup_logs(&st, guild, &mut config, b.logs)).await;
-    let created = created?;
-    if created.is_empty() {
-        return Err(ApiError::BadRequest(
-            "every log type already has a channel".into(),
-        ));
-    }
-    let mut tx = st.db.begin().await?;
-    let version = store::commit(&mut tx, guild, b.expected_version, &config, s.user_id).await?;
-    tx.commit().await?;
+    .await;
+    held.done().await;
+    let (version, created, config, touched) = made?;
     api::log_by(
         &st,
         &s,
@@ -2793,6 +2814,22 @@ mod tests {
             ips: Default::default(),
             vpn_logged: Default::default(),
         }
+    }
+
+    /// While one request makes log channels, a second one is refused before any Discord call.
+    #[tokio::test]
+    async fn a_second_log_setup_waits_for_the_first() {
+        let base = 9_100_000_900_000;
+        let Some((st, mut s, g)) = crate::api::g3_handler_tests::setup(base).await else {
+            return;
+        };
+        (s.stepped_up, s.step_up_guild) = (true, Some(g));
+        let version = store::current(&st.db, g).await.unwrap().0;
+        let first = log_lock(&st, g, version).await.unwrap();
+        let b = serde_json::from_value(json!({"expected_version": version})).unwrap();
+        let second = log_setup(State(st.clone()), s, Path(g), Json(b)).await;
+        first.done().await;
+        assert!(matches!(second, Err(ApiError::Busy(_))), "{second:?}");
     }
 
     #[tokio::test]
