@@ -20,6 +20,10 @@ The UI left the quarantine and main roles out of the role picker, but the server
 
 Import cleared an id from the file only when it was 17-20 plain digits, but the bot's id parse (`u64`) also reads `"+<id>"` and `"000<id>"`. Import also skipped the save's checks that ask Discord (`check_ids`, `check_held_roles`, `users_only`, `commands_known`), and it took `voice.category` and `voice.made` from the file. A file with `made: true` and a real category of the server made the next Voice off delete that category. Root cause: import had its own copy of the save rules, and an id test that did not match how the bot reads ids. *Avoid:* `is_id` uses the bot's parse; a save and an import run the same `section_ok` and `keep_server_keys` (test `import_clears_ids_in_every_form_and_keeps_server_keys`). A new check of a section save goes into those, not into one route.
 
+### The dashboard told a held member that the roles were on their way.
+
+The bot takes `alt_ban_action` for a match with a banned member; the verify page looked at `alt_action` alone. *Avoid:* a page that tells what the bot will do reads every key the bot reads for it. Test: `a_ban_match_is_held_by_its_own_action`.
+
 ### The dashboard validated a section with a smaller type than the bot reads.
 
 `verification` was checked as `VerifyCfg`, but the bot parses `VerificationCfg` (also `channel`, `roles`), so a bad role id was saved and the bot read the whole section as default (off). *Avoid:* a section type both sides parse lives in `brim_core::sections` and the dashboard validates with that exact type.

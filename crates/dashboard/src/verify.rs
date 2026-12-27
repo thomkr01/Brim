@@ -229,25 +229,27 @@ async fn submit(
                 b.iter().map(|b| format!("{b:02x}")).collect()
             })
     });
-    let same_device = match device_code(b.device.as_deref()).filter(|_| finder.device) {
-        Some(code) => matches(&st, guild, s.user_id, Signal::Device, code).await?,
-        None => vec![],
-    };
-    let (same_ip, same_browser) = match finder.on {
+    let none = || (vec![], false);
+    let (same_device, device_banned) =
+        match device_code(b.device.as_deref()).filter(|_| finder.device) {
+            Some(code) => matches(&st, guild, s.user_id, Signal::Device, code).await?,
+            None => none(),
+        };
+    let ((same_ip, ip_banned), (same_browser, browser_banned)) = match finder.on {
         true => (
             match ip {
                 Some(ip) => {
                     let net = network(ip);
                     matches(&st, guild, s.user_id, Signal::Net, &net).await?
                 }
-                None => vec![],
+                None => none(),
             },
             match &browser {
                 Some(id) => matches(&st, guild, s.user_id, Signal::Browser, id).await?,
-                None => vec![],
+                None => none(),
             },
         ),
-        false => (vec![], vec![]),
+        false => (none(), none()),
     };
     brim_core::jobs::enqueue(
         &st.db,
@@ -267,7 +269,8 @@ async fn submit(
         (true, Some(id)) => jar.add(browser_cookie(id, st.secure)),
         _ => jar,
     };
-    let held = finder.acts && !(same_ip.is_empty() && same_browser.is_empty());
+    let strong = !(same_ip.is_empty() && same_browser.is_empty());
+    let held = finder.holds(strong, ip_banned || browser_banned || device_banned);
     Ok((jar, Json(json!({"ok": true, "held": held}))))
 }
 
@@ -295,9 +298,10 @@ struct Finder {
     /// The device check: the page makes a code from this device's screen, time zone, language and
     /// graphics, hashed in the browser. The member can verify without it.
     device: bool,
-    /// A match does more than a log line. The page then says staff check new accounts first,
-    /// and never what the finder found.
+    /// A match does more than a log line (`alt_action`).
     acts: bool,
+    /// The same for a match with a banned member (`alt_ban_action`, else `alt_action`).
+    acts_banned: bool,
 }
 
 impl Finder {
@@ -306,6 +310,8 @@ impl Finder {
         let on = v["alt_finder"]
             .as_bool()
             .unwrap_or(brim_automod::join::VerifyCfg::default().alt_finder);
+        let action = |k: &str| v[k].as_str().filter(|a| !a.is_empty());
+        let acts = |a: Option<&str>| on && a.is_some_and(|a| a != "Log");
         Self {
             on,
             browser: on
@@ -313,8 +319,16 @@ impl Finder {
                     .as_bool()
                     .unwrap_or(brim_automod::join::VerifyCfg::default().alt_browser),
             device: on && v["alt_device"] == true,
-            acts: on && !matches!(v["alt_action"].as_str(), None | Some("" | "Log")),
+            acts: acts(action("alt_action")),
+            acts_banned: acts(action("alt_ban_action").or(action("alt_action"))),
         }
+    }
+
+    /// Whether the bot does more than log this pass, as `web_grant` picks the action: `strong` is
+    /// a network or browser match. The page then says staff check new accounts first, and never
+    /// what the finder found.
+    fn holds(&self, strong: bool, banned: bool) -> bool {
+        strong && if banned { self.acts_banned } else { self.acts }
     }
 }
 
@@ -425,10 +439,10 @@ async fn matches(
     user: i64,
     signal: Signal,
     value: &str,
-) -> Result<Vec<String>, ApiError> {
+) -> Result<(Vec<String>, bool), ApiError> {
     let hash = signal_hash(guild, signal, value);
-    let others: Vec<i64> = sqlx::query_scalar(
-        "select user_id from verify_ips v where guild_id = $1 and ip_hash = $2 and kind = $3
+    let others: Vec<(i64, bool)> = sqlx::query_as(
+        "select user_id, banned from verify_ips v where guild_id = $1 and ip_hash = $2 and kind = $3
            and user_id <> $4 and (left_at is null or banned)
            and not exists (select 1 from alt_allowed a where a.guild_id = $1
                            and a.user_id = least(v.user_id, $4) and a.other_id = greatest(v.user_id, $4))",
@@ -449,12 +463,26 @@ async fn matches(
     .bind(signal.kind())
     .execute(&st.db)
     .await?;
-    Ok(others.iter().map(i64::to_string).collect())
+    let banned = others.iter().any(|o| o.1);
+    Ok((others.iter().map(|o| o.0.to_string()).collect(), banned))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The page says staff look first exactly when the bot holds or punishes the pass.
+    #[test]
+    fn a_ban_match_is_held_by_its_own_action() {
+        let of = |v: Value| Finder::of(&json!({"verification": v}));
+        let f = of(json!({"alt_finder": true, "alt_action": "Log", "alt_ban_action": "Hold"}));
+        assert!(f.holds(true, true));
+        assert!(!f.holds(true, false) && !f.holds(false, true));
+        let f = of(json!({"alt_finder": true, "alt_action": "Hold", "alt_ban_action": "Log"}));
+        assert!(f.holds(true, false) && !f.holds(true, true));
+        let f = of(json!({"alt_finder": true, "alt_action": "Kick", "alt_ban_action": ""}));
+        assert!(f.holds(true, true));
+    }
 
     #[test]
     fn gate_follows_mode_roles_and_keys() {
@@ -550,7 +578,10 @@ mod tests {
             return;
         };
         let (a, b) = (g * 10 + 1, g * 10 + 2);
-        let net = |u| matches(&st, g, u, Signal::Net, "203.0.113.7");
+        let net = async |u| {
+            let found = matches(&st, g, u, Signal::Net, "203.0.113.7").await;
+            found.map(|f| f.0)
+        };
         assert!(net(a).await.unwrap().is_empty());
         // Weeks later: still a match.
         sqlx::query("update verify_ips set at = now() - interval '60 days' where guild_id = $1")
@@ -563,6 +594,7 @@ mod tests {
             matches(&st, g, b, Signal::Browser, "203.0.113.7")
                 .await
                 .unwrap()
+                .0
                 .is_empty(),
             "a browser id never matches a network"
         );
@@ -570,6 +602,7 @@ mod tests {
             matches(&st, g + 1, b, Signal::Net, "203.0.113.7")
                 .await
                 .unwrap()
+                .0
                 .is_empty(),
             "another server never matches"
         );
@@ -591,6 +624,14 @@ mod tests {
             2,
             "a third member still matches both"
         );
+        sqlx::query("update verify_ips set banned = true where guild_id = $1 and user_id = $2")
+            .bind(g)
+            .bind(a)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let found = matches(&st, g, c, Signal::Net, "203.0.113.7").await;
+        assert!(found.unwrap().1, "one of the matches is banned");
         for t in ["verify_ips", "alt_allowed"] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "delete from {t} where guild_id in ($1, $2)"
