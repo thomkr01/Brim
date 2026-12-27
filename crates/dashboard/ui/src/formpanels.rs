@@ -218,6 +218,8 @@ pub fn Panels(
             return view! { <p><Working /></p> }.into_any();
         };
         let all = v["panels"].as_array().cloned().unwrap_or_default();
+        // Channel names can arrive after the panels: redraw then.
+        dc.track();
         let can_add = all.len() < v["limit"].as_u64().unwrap_or(25) as usize && !forms().is_empty();
         let none = all.is_empty();
         view! {

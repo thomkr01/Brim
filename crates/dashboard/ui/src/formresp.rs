@@ -157,6 +157,8 @@ pub fn Responses(
         }
     };
     let detail = move || {
+        // Channel and role names can arrive after the response opened: draw it again then.
+        dc.track();
         read.get().map(|(x, questions)| {
         let (rid, st) = (x["id"].as_i64().unwrap_or(0), s(&x["status"]));
         let close = move || read.set(None);

@@ -92,6 +92,8 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
     // The message as Discord gets it, drawn by the server.
     Effect::new(move |_| {
         let m = menus();
+        // The role names can arrive after the menus: draw again then.
+        dc.track();
         if draft.with(Value::is_null) || m.is_empty() || m.iter().any(|x| x["items"].as_array().is_none_or(Vec::is_empty)) {
             preview.set(Value::Null);
             return;
