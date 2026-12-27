@@ -219,16 +219,30 @@ async fn read_failed(
 ) -> Result<()> {
     match rate_wait(&e) {
         Some(t) if t > WAIT_MAX => {
-            let why = format!(
-                "Discord asked Brim to wait {} hours; push again later",
-                (t / 3600.0).ceil()
-            );
-            stop(app, gid, by, "stopped", &why).await;
+            stop_too_long(app, gid, by, t).await;
             Ok(())
         }
         Some(t) => hold(app, job, (t.ceil() as i32).max(1)).await,
         None => Err(e),
     }
+}
+
+/// Stops a push that Discord holds back for longer than [`WAIT_MAX`].
+async fn stop_too_long(app: &App, gid: Id<GuildMarker>, by: &[u64], secs: f64) {
+    let hours = (secs / 3600.0).ceil();
+    let why = format!("Discord asked Brim to wait {hours} hours; push again later");
+    stop(app, gid, by, "stopped", &why).await;
+}
+
+/// Shows the push as paused and gives the job back (an `Err` of [`Held`]) while [`paused`] says
+/// it must wait.
+async fn pause_if_protected(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
+    let Some(why) = paused(app, gid).await? else {
+        return Ok(());
+    };
+    let state = json!({"phase": "paused", "why": why});
+    run::set_state(&app.pool, gid.get() as i64, state).await?;
+    hold(app, job, PAUSE_SECS).await
 }
 
 /// The bot has no page titles: a text that names a setting says "a Brim setting", never its key.
@@ -425,11 +439,7 @@ async fn push(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
             // Cancelled or stopped on the dashboard: nothing to send.
             return Ok(());
         };
-        if let Some(why) = paused(app, gid).await? {
-            let state = json!({"phase": "paused", "why": why});
-            run::set_state(&app.pool, guild, state).await?;
-            return hold(app, job, PAUSE_SECS).await;
-        }
+        pause_if_protected(app, gid, job).await?;
         let started = s.state["started"] == true;
         // The 2FA of the people who pressed is good for starting within the hour; a started push
         // may finish.
@@ -538,11 +548,7 @@ async fn push(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
             if begun.elapsed() > SLICE {
                 return hold(app, job, 1).await;
             }
-            if let Some(why) = paused(app, gid).await? {
-                let state = json!({"phase": "paused", "why": why});
-                run::set_state(&app.pool, guild, state).await?;
-                return hold(app, job, PAUSE_SECS).await;
-            }
+            pause_if_protected(app, gid, job).await?;
             // Stop on the dashboard (it logs who stopped it): nothing more goes out, every change
             // not sent stays.
             if !run::pushing(&app.pool, guild).await? {
@@ -583,21 +589,13 @@ async fn push(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
                             tokio::time::sleep(Duration::from_secs_f64(t)).await;
                             // Protection that started during the wait goes first: the step was
                             // planned on the read before it.
-                            if let Some(why) = paused(app, gid).await? {
-                                let state = json!({"phase": "paused", "why": why});
-                                run::set_state(&app.pool, guild, state).await?;
-                                return hold(app, job, PAUSE_SECS).await;
-                            }
+                            pause_if_protected(app, gid, job).await?;
                             if begun.elapsed() > SLICE || !run::pushing(&app.pool, guild).await? {
                                 return hold(app, job, 1).await;
                             }
                         }
                         Some(t) if t > WAIT_MAX => {
-                            let why = format!(
-                                "Discord asked Brim to wait {} hours; push again later",
-                                (t / 3600.0).ceil()
-                            );
-                            stop(app, gid, &by, "stopped", &why).await;
+                            stop_too_long(app, gid, &by, t).await;
                             return Ok(());
                         }
                         Some(t) => {
