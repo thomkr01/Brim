@@ -582,7 +582,7 @@ pub fn Commands() -> impl IntoView {
         <div class="stack cmds">
             {move || guild.get().map(|_| view! { <p class="muted">{format!("Commands your permit does not include on {} are greyed out.", server())}</p> })}
             <Show when=move || can_edit.get()>
-                <p class="muted">{move || format!("The ⋮ on a command opens its settings for {}. Tick commands to change one setting for all of them.", server())}</p>
+                <p class="muted">{move || format!("The ⋮ on a command opens its settings for {}.{}", server(), if BULK_SELECT { " Tick commands to change one setting for all of them." } else { "" })}</p>
             </Show>
             <input placeholder="Search by name, alias or word" aria-label="filter commands" prop:value=q on:input=move |e| { picked.set(vec![]); set_q.set(event_target_value(&e)) } />
             <p class="muted">{move || format!("Default prefix {}. Add -h after any command for its help in Discord.", s(&data.get()["prefix"]))}</p>
