@@ -70,7 +70,7 @@ pub fn triggers(
         locked,
         ..
     } = l;
-    let (open_editing, url, load) = (move |v| l.open(v), move || l.url(), move || l.load());
+    let (open_editing, url) = (move |v| l.open(v), move || l.url());
     let roles = use_context::<crate::msgparts::Parts>().map(|p| p.roles);
     let role_name = move |id: &str| {
         roles
@@ -78,23 +78,8 @@ pub fn triggers(
             .unwrap_or_else(|| id.to_string())
     };
     let save = move |r: Value| {
-        let Some(u) = url() else { return };
-        busy.set(true);
-        spawn_local(async move {
-            let body = json!({"rule": r["id"], "spec": r["spec"], "enabled": r["enabled"], "seen": cur.with_untracked(|c| c["version"].clone())});
-            let res = api("POST", &u, Some(body)).await;
-            busy.set(false);
-            match res {
-                Ok(v) => {
-                    // Turning a trigger on vouches for the message, which moves its version on.
-                    cur.update(|c| c["version"] = v["version"].clone());
-                    editing.set(None);
-                    msg.ok("Trigger saved.");
-                    load()
-                }
-                Err(e) => msg.err(e),
-            }
-        })
+        let body = json!({"rule": r["id"], "spec": r["spec"], "enabled": r["enabled"]});
+        l.save(body, "Trigger saved.")
     };
     // Out of the editor, so leaving sees a word that is typed but not added.
     let typed = RwSignal::new(String::new());
@@ -119,39 +104,19 @@ pub fn triggers(
         })
     };
     l.guarded(
-        move || typed.try_with(|t| !t.trim().is_empty()) == Some(true),
         move || {
-            if typed.try_with_untracked(|t| !t.trim().is_empty()) == Some(true) {
-                return Some("Add the typed word or pattern first, or clear its box.".to_string());
-            }
-            editing
-                .try_get_untracked()
-                .flatten()
-                .and_then(why_of)
-                .map(|w| format!("{}.", w.trim_end_matches('.')))
+            (typed.try_with(|t| !t.trim().is_empty()) == Some(true))
+                .then_some("Add the typed word or pattern first, or clear its box.")
         },
+        why_of,
         save,
     );
     let remove = move |id: i64| {
-        let Some(u) = url() else { return };
-        ask(
-            Ask::new("Delete this trigger?")
-                .text("Brim stops answering it. Answers it sent stay in the Sent log.")
-                .yes("Delete")
-                .danger(),
-            move |_| {
-                let u = u.clone();
-                spawn_local(async move {
-                    match api("POST", &format!("{u}/{id}/delete"), Some(json!({}))).await {
-                        Ok(_) => {
-                            msg.ok("Trigger deleted.");
-                            load()
-                        }
-                        Err(e) => msg.err(e),
-                    }
-                })
-            },
-        )
+        let question = Ask::new("Delete this trigger?")
+            .text("Brim stops answering it. Answers it sent stay in the Sent log.")
+            .yes("Delete")
+            .danger();
+        l.remove(id, question, "Trigger deleted.")
     };
     let editor = move |r: RwSignal<Value>| {
         // The channel picker writes "channel" here; it is then added to the watched list.
@@ -371,17 +336,12 @@ pub fn triggers(
                         let list = rules.get();
                         (!list.is_empty()).then(|| view! { <ul>{list.into_iter().map(card).collect_view()}</ul> })
                     }}
-                    {move || {
-                        let new = move || open_editing(blank());
-                        let busy = Signal::derive(move || editing.with(Option::is_some));
-                        if locked.get() {
-                            view! { <p class="muted small">"Only the Owner, Extra Owners and Trusted Admins make or change triggers."</p> }.into_any()
-                        } else if rules.with(Vec::is_empty) {
-                            view! { <Empty title="No triggers yet" hint="Pick the words that make Brim answer with this message, and the channels it listens in." label="Add new trigger" add=new disabled=busy /> }.into_any()
-                        } else {
-                            view! { <div class="row"><AddButton label="Add new trigger" attr:disabled=move || busy.get() || !rules.with(|l| room(l.len(), "per_message")) on:click=move |_| new() /><Count n=Signal::derive(move || rules.with(Vec::len)) key="per_message" /></div> }.into_any()
-                        }
-                    }}
+                    {move || l.footer(
+                        move || open_editing(blank()),
+                        "Only the Owner, Extra Owners and Trusted Admins make or change triggers.",
+                        ("No triggers yet", "Pick the words that make Brim answer with this message, and the channels it listens in."),
+                        "Add new trigger",
+                    )}
                 }.into_any(),
             }}
         </div>

@@ -309,7 +309,7 @@ pub fn automate_tab(
         locked,
         ..
     } = l;
-    let (open_editing, url, load) = (move |v| l.open(v), move || l.url(), move || l.load());
+    let (open_editing, url) = (move |v| l.open(v), move || l.url());
     let next = RwSignal::new(json!({}));
     // The next runs of the rule being edited, asked again when its times or zone change.
     // `seq` drops an older answer that lands last; another rule starts with no times shown.
@@ -333,23 +333,8 @@ pub fn automate_tab(
         open
     });
     let save = move |r: Value| {
-        let Some(u) = url() else { return };
-        busy.set(true);
-        spawn_local(async move {
-            let body = json!({"rule": r["id"], "channel": r["channel"], "spec": r["spec"], "enabled": r["enabled"], "seen": cur.with_untracked(|c| c["version"].clone())});
-            let res = api("POST", &u, Some(body)).await;
-            busy.set(false);
-            match res {
-                Ok(v) => {
-                    // Turning a schedule on vouches for the message, which moves its version on.
-                    cur.update(|c| c["version"] = v["version"].clone());
-                    editing.set(None);
-                    msg.ok("Schedule saved.");
-                    load()
-                }
-                Err(e) => msg.err(e),
-            }
-        })
+        let body = json!({"rule": r["id"], "channel": r["channel"], "spec": r["spec"], "enabled": r["enabled"]});
+        l.save(body, "Schedule saved.")
     };
     let why_of = move |r: RwSignal<Value>| {
         r.with(|v| {
@@ -360,46 +345,22 @@ pub fn automate_tab(
                     .get()
                     .map(|w| format!("The message is not ready: {w}"))
             } else {
-        let count = Memo::new(move |_| r.with(|v| v["spec"]["lines"].as_array().map_or(0, Vec::len)));
                 None
             }
         })
     };
-    l.guarded(
-        || false,
-        move || {
-            editing
-                .try_get_untracked()
-                .flatten()
-                .and_then(why_of)
-                .map(|w| format!("{}.", w.trim_end_matches('.')))
-        },
-        save,
-    );
+    l.guarded(|| None, why_of, save);
     let remove = move |id: i64| {
-        let Some(u) = url() else { return };
-        ask(
-            Ask::new("Delete this schedule?")
-                .text("It stops sending. Copies it sent stay in the Sent log.")
-                .yes("Delete")
-                .danger(),
-            move |_| {
-                let u = u.clone();
-                spawn_local(async move {
-                    match api("POST", &format!("{u}/{id}/delete"), Some(json!({}))).await {
-                        Ok(_) => {
-                            msg.ok("Schedule deleted.");
-                            load()
-                        }
-                        Err(e) => msg.err(e),
-                    }
-                })
-            },
-        )
+        let question = Ask::new("Delete this schedule?")
+            .text("It stops sending. Copies it sent stay in the Sent log.")
+            .yes("Delete")
+            .danger();
+        l.remove(id, question, "Schedule deleted.")
     };
     let zone_list = StoredValue::new(zones());
     let editor = move |r: RwSignal<Value>| {
         let why = move || why_of(r);
+        let count = Memo::new(move |_| r.with(|v| v["spec"]["lines"].as_array().map_or(0, Vec::len)));
         view! {
             <div class="card send rule">
                 <h2>{move || if r.with(|v| v["id"].is_null()) { "New schedule" } else { "Change schedule" }}</h2>
@@ -486,17 +447,12 @@ pub fn automate_tab(
                         let list = rules.get();
                         (!list.is_empty()).then(|| view! { <ul>{list.into_iter().map(card).collect_view()}</ul> })
                     }}
-                    {move || {
-                        let new = move || open_editing(blank_rule());
-                        let busy = Signal::derive(move || editing.with(Option::is_some));
-                        if locked.get() {
-                            view! { <p class="muted small">"Only the Owner, Extra Owners and Trusted Admins make or change schedules."</p> }.into_any()
-                        } else if rules.with(Vec::is_empty) {
-                            view! { <Empty title="No schedules yet" hint="Pick when Brim sends this message: a date, a repeat or every so many member messages." label="Add new schedule" add=new disabled=busy /> }.into_any()
-                        } else {
-                            view! { <div class="row"><AddButton label="Add new schedule" attr:disabled=move || busy.get() || !rules.with(|l| room(l.len(), "per_message")) on:click=move |_| new() /><Count n=Signal::derive(move || rules.with(Vec::len)) key="per_message" /></div> }.into_any()
-                        }
-                    }}
+                    {move || l.footer(
+                        move || open_editing(blank_rule()),
+                        "Only the Owner, Extra Owners and Trusted Admins make or change schedules.",
+                        ("No schedules yet", "Pick when Brim sends this message: a date, a repeat or every so many member messages."),
+                        "Add new schedule",
+                    )}
                 }.into_any(),
             }}
         </div>

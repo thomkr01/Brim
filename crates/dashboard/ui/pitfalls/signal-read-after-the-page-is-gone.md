@@ -12,6 +12,10 @@ Seen: web app.
 
 `ListPick`'s follow loop read a signal that was already disposed (panic after a row was removed or swapped); it must use `try_get_untracked`. Move/remove handlers on a list must check the index (a click can land on the row that replaced it). The dashboard binary caches `index.html`: restart it after each `trunk build`, or it serves old hashed file names.
 
+### A shared URL helper read signals after a delete answered
+
+`RuleList::url` used `get_untracked`, and the reload after a delete called it when the tab could be gone. The Lockdown check also read its `StoredValue` between two requests. *Avoid:* a helper that runs after an await uses `try_get_untracked` and `try_get_value`; a component reads what it needs before the first await.
+
 ### A signal made in a click handler belongs to the view that drew the button.
 
 When that view draws again (names arrive, a list reloads) the signal is gone while a dialog still reads it: panic. *Avoid:* make the dialog's draft signal once in the component and set its value on open (`feeds.rs` `open_dialog`, `open_editing` of Sticky, Auto Responder and Triggers).

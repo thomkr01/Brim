@@ -1164,6 +1164,7 @@ impl RuleList {
         cur: RwSignal<Value>,
         dirty: Memo<bool>,
         rank: Signal<u8>,
+    cur: RwSignal<Value>,
         msg: Msg,
     ) -> Self {
         let embed = Signal::derive(move || cur.with(|c| c["id"].as_i64()));
@@ -1197,6 +1198,7 @@ impl RuleList {
 
     /// Opens the editor on `v`; a changed one that is open asks first.
     pub fn open(self, v: Value) {
+            cur,
         // The open row again: a save before it would be undone by the row as it was.
         let same = !v["id"].is_null()
             && self.editing.with_untracked(Option::is_some)
@@ -1222,22 +1224,32 @@ impl RuleList {
         }
     }
 
-    /// Guards the open editor. `typed`: text in it that is not in the draft yet.
+    /// Guards the open editor. `typed`: what to do about text in it that is not in the draft yet.
+    /// `why`: what stops a save of the draft.
     pub fn guarded(
         self,
-        typed: impl Fn() -> bool + 'static,
-        problem: impl Fn() -> Option<String> + 'static,
+        typed: impl Fn() -> Option<&'static str> + Copy + 'static,
+        why: impl Fn(RwSignal<Value>) -> Option<String> + 'static,
         save: impl Fn(Value) + 'static,
     ) {
         let editor = crate::guard::guard(
             move || {
                 self.editing.try_with(Option::is_some) == Some(true)
-                    && (typed()
+                    && (typed().is_some()
                         || self.draft.try_with(|d| self.start.try_with_value(|s| !crate::same::same_draft(d, s)))
                             == Some(Some(true)))
             },
             move || self.busy.try_get_untracked() == Some(true),
-            problem,
+            move || {
+                if let Some(t) = typed() {
+                    return Some(t.to_string());
+                }
+                self.editing
+                    .try_get_untracked()
+                    .flatten()
+                    .and_then(&why)
+                    .map(|w| format!("{}.", w.trim_end_matches('.')))
+            },
             move || save(self.draft.get_untracked()),
         )
         .discard(move || {
@@ -1248,9 +1260,66 @@ impl RuleList {
     }
 
     pub fn url(self) -> Option<String> {
-        self.embed
-            .get_untracked()
-            .map(|id| format!("{}/{id}/{}", self.base.get_value(), self.path))
+        let id = self.embed.try_get_untracked().flatten()?;
+        Some(format!("{}/{id}/{}", self.base.try_get_value()?, self.path))
+    }
+
+    /// Sends the draft `body` with the message version it was made on; a good save closes the
+    /// editor, says `done` and reads the list again.
+    pub fn save(self, mut body: Value, done: &'static str) {
+        let Some(u) = self.url() else { return };
+        self.busy.set(true);
+        body["seen"] = self.cur.with_untracked(|c| c["version"].clone());
+        spawn_local(async move {
+            let res = api("POST", &u, Some(body)).await;
+            self.busy.try_set(false);
+            match res {
+                Ok(v) => {
+                    // Turning a rule on vouches for the message, which moves its version on.
+                    self.cur.try_update(|c| c["version"] = v["version"].clone());
+                    self.editing.try_set(None);
+                    self.msg.ok(done);
+                    self.load()
+                }
+                Err(e) => self.msg.err(e),
+            }
+        })
+    }
+
+    /// Asks with `question`, then deletes the row `id`.
+    pub fn remove(self, id: i64, question: Ask, done: &'static str) {
+        let Some(u) = self.url() else { return };
+        ask(question, move |_| {
+            spawn_local(async move {
+                match api("POST", &format!("{u}/{id}/delete"), Some(json!({}))).await {
+                    Ok(_) => {
+                        self.msg.ok(done);
+                        self.load()
+                    }
+                    Err(e) => self.msg.err(e),
+                }
+            })
+        })
+    }
+
+    /// Under the list: who may add a row, the empty state (`title`, `hint`) or the add button with
+    /// its count.
+    pub fn footer(
+        self,
+        new: impl Fn() + Copy + Send + Sync + 'static,
+        locked: &'static str,
+        (title, hint): (&'static str, &'static str),
+        label: &'static str,
+    ) -> AnyView {
+        let (rows, editing) = (self.rows, self.editing);
+        let busy = Signal::derive(move || editing.with(Option::is_some));
+        if self.locked.get() {
+            view! { <p class="muted small">{locked}</p> }.into_any()
+        } else if rows.with(Vec::is_empty) {
+            view! { <Empty title hint label add=new disabled=busy /> }.into_any()
+        } else {
+            view! { <div class="row"><AddButton label attr:disabled=move || busy.get() || !rows.with(|l| room(l.len(), "per_message")) on:click=move |_| new() /><Count n=Signal::derive(move || rows.with(Vec::len)) key="per_message" /></div> }.into_any()
+        }
     }
 
     pub fn load(self) {
@@ -1258,6 +1327,7 @@ impl RuleList {
             return self.rows.set(vec![]);
         };
         let asked = self.embed.get_untracked();
+    /// The list's route for the open message; `None` when it has none or the page is gone.
         spawn_local(async move {
             let r = api("GET", &u, None).await;
             // Another message was opened meanwhile, or the page left.

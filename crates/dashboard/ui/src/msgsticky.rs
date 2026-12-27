@@ -2,7 +2,7 @@
 //! message: its order (with more than one sticky in a channel) and "Also after other bots".
 use crate::common::*;
 use crate::msgparts::RuleList;
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 use serde_json::{json, Value};
 
 fn blank(position: i64) -> Value {
@@ -30,30 +30,16 @@ pub fn sticky_tab(
         locked,
         ..
     } = l;
-    let (open_editing, url, load) = (move |v| l.open(v), move || l.url(), move || l.load());
+    let open_editing = move |v| l.open(v);
     let save = move |r: Value| {
-        let Some(u) = url() else { return };
-        busy.set(true);
-        spawn_local(async move {
-            let body = json!({"sticky": r["id"], "channel": r["channel"], "position": r["position"], "bots": r["bots"],
-                "enabled": r["enabled"], "seen": cur.with_untracked(|c| c["version"].clone())});
-            let res = api("POST", &u, Some(body)).await;
-            busy.set(false);
-            match res {
-                Ok(v) => {
-                    // Turning a sticky on vouches for the message, which moves its version on.
-                    cur.update(|c| c["version"] = v["version"].clone());
-                    editing.set(None);
-                    msg.ok(if r["enabled"] == true {
-                        "Sticky message saved. Brim posts it now."
-                    } else {
-                        "Sticky message saved, off."
-                    });
-                    load()
-                }
-                Err(e) => msg.err(e),
-            }
-        })
+        let body = json!({"sticky": r["id"], "channel": r["channel"], "position": r["position"], "bots": r["bots"],
+            "enabled": r["enabled"]});
+        let done = if r["enabled"] == true {
+            "Sticky message saved. Brim posts it now."
+        } else {
+            "Sticky message saved, off."
+        };
+        l.save(body, done)
     };
     let why_of = move |r: RwSignal<Value>| {
         r.with(|v| {
@@ -68,37 +54,13 @@ pub fn sticky_tab(
             }
         })
     };
-    l.guarded(
-        || false,
-        move || {
-            editing
-                .try_get_untracked()
-                .flatten()
-                .and_then(why_of)
-                .map(|w| format!("{}.", w.trim_end_matches('.')))
-        },
-        save,
-    );
+    l.guarded(|| None, why_of, save);
     let remove = move |id: i64| {
-        let Some(u) = url() else { return };
-        ask(
-            Ask::new("Stop keeping this message at the bottom?")
-                .text("Brim deletes its sticky copy in that channel.")
-                .yes("Remove")
-                .danger(),
-            move |_| {
-                let u = u.clone();
-                spawn_local(async move {
-                    match api("POST", &format!("{u}/{id}/delete"), Some(json!({}))).await {
-                        Ok(_) => {
-                            msg.ok("Sticky message removed.");
-                            load()
-                        }
-                        Err(e) => msg.err(e),
-                    }
-                })
-            },
-        )
+        let question = Ask::new("Stop keeping this message at the bottom?")
+            .text("Brim deletes its sticky copy in that channel.")
+            .yes("Remove")
+            .danger();
+        l.remove(id, question, "Sticky message removed.")
     };
     let editor = move |r: RwSignal<Value>| {
         let why = move || why_of(r);
@@ -177,17 +139,12 @@ pub fn sticky_tab(
                         let list = rows.get();
                         (!list.is_empty()).then(|| view! { <ul>{list.into_iter().map(card).collect_view()}</ul> })
                     }}
-                    {move || {
-                        let new = move || open_editing(blank(1));
-                        let busy = Signal::derive(move || editing.with(Option::is_some));
-                        if locked.get() {
-                            view! { <p class="muted small">"Only the Owner, Extra Owners and Trusted Admins make messages sticky."</p> }.into_any()
-                        } else if rows.with(Vec::is_empty) {
-                            view! { <Empty title="Not sticky anywhere yet" hint="Pick a channel, and this message stays the last one there." label="Add channel" add=new disabled=busy /> }.into_any()
-                        } else {
-                            view! { <div class="row"><AddButton label="Add channel" attr:disabled=move || busy.get() || !rows.with(|l| room(l.len(), "per_message")) on:click=move |_| new() /><Count n=Signal::derive(move || rows.with(Vec::len)) key="per_message" /></div> }.into_any()
-                        }
-                    }}
+                    {move || l.footer(
+                        move || open_editing(blank(1)),
+                        "Only the Owner, Extra Owners and Trusted Admins make messages sticky.",
+                        ("Not sticky anywhere yet", "Pick a channel, and this message stays the last one there."),
+                        "Add channel",
+                    )}
                 }.into_any(),
             }}
         </div>
