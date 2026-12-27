@@ -1331,7 +1331,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             let same = old == Some(&r.role.permissions.bits());
             antinuke::role_moved(app, r.guild_id, was);
             app.invalidate_object(r.guild_id, r.role.id.get());
-            app.log_public.lock().unwrap().clear();
+            app.log_public
+                .lock()
+                .unwrap()
+                .retain(|(g, _), _| *g != r.guild_id);
             verify::panel::role_changed(app, r.guild_id, r.role.id, same).await?;
         }
         Event::RoleDelete(r) => {
