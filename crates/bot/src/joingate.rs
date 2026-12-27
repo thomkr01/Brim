@@ -1057,15 +1057,27 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<bool> {
     };
     // Owner, Extra Owners and Trusted Admins are immune to every bot action, here too.
     let test = only_logs(g, action);
-    if skip || app.is_immune(m.guild_id, m.user.id).await? {
+    if skip {
         return Ok(!test);
+    }
+    match app.is_immune(m.guild_id, m.user.id).await {
+        Ok(false) => {}
+        Ok(true) => return Ok(!test),
+        Err(e) => {
+            // The next update looks at this name again.
+            app.punished_names.lock().unwrap().remove(&key);
+            if !test {
+                hold_back(app, m.guild_id, m.user.id.get(), action, NAME_WHY).await;
+            }
+            return Err(e);
+        }
     }
     let (user, d) = (m.user.id.get(), Detail::default());
     if test {
         test_only(app, m.guild_id, user, action, NAME_WHY, d).await;
         return Ok(false);
     }
-    punish(app, &cfg, m.guild_id, user, action, NAME_WHY, d).await?;
+    punish_or_retry(app, &cfg, m.guild_id, user, action, NAME_WHY, d).await;
     Ok(true)
 }
 

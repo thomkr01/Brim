@@ -8,6 +8,10 @@ Seen: joins and verification.
 
 ## Cases
 
+### A bad new name stayed after an outage.
+
+The username filter remembers a name it acts on, so that it acts once. It remembered the name before the punishment, and a failed kick was never tried again. *Avoid:* use `punish_or_retry` there too, and forget the name when the immunity read fails. Test: `a_bad_new_name_is_punished_again_after_an_outage`.
+
 ### A Join Gate retry sent the punishment DM again.
 
 `punish` sends the DM before the action, and each `raid_punish` retry called `punish` (six DMs). *Avoid:* `punish` is `tell` then `act`; `punish_job` calls `act` only. The first try still DMs before a kick or ban Discord may refuse (not changed).

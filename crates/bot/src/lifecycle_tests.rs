@@ -434,6 +434,32 @@ async fn the_join_gate_test_mode_punishes_nobody() {
     t.cleanup().await;
 }
 
+/// A rename that the username filter punishes during a Discord outage is tried again by a job.
+#[tokio::test]
+async fn a_bad_new_name_is_punished_again_after_an_outage() {
+    let Some(t) = T::new(459).await else { return };
+    let gid = t.g(0);
+    let user = t.base + 5;
+    let gate = json!({"enabled": true, "username_post_join": true, "username_terms": ["raid"],
+        "username_filter": {"enabled": true, "action": "Kick"}});
+    t.server_config(0, t.owner(), json!({"joingate": gate}))
+        .await;
+    let update: twilight_model::gateway::payload::incoming::MemberUpdate =
+        serde_json::from_value(json!({
+            "guild_id": gid.to_string(), "roles": [], "pending": false, "deaf": false, "mute": false,
+            "joined_at": "2026-01-01T00:00:00.000000+00:00", "nick": "raid2",
+            "user": {"id": user.to_string(), "username": "bob", "discriminator": "0", "avatar": null},
+        }))
+        .unwrap();
+    let kick = format!("DELETE /guilds/{gid}/members/{user}");
+    t.set(|m| m.fail_at = Some(kick));
+    assert!(crate::joingate::on_member_update(&t.app, &update)
+        .await
+        .unwrap());
+    assert_eq!(t.take("raid_punish").await.len(), 1);
+    t.cleanup().await;
+}
+
 /// A renamed member that test mode only logged still gets the join check Brim missed while offline.
 #[tokio::test]
 async fn a_name_logged_in_test_mode_is_no_handled_join() {
