@@ -86,7 +86,7 @@ FROM docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a5
 
 # psql and the libraries it loads, copied out of the official Postgres image (the same pinned image the
 # updater used to be built on), so the updater is plain Alpine plus these files and no package is installed.
-FROM postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f AS pgclient
+FROM postgres:19-alpine3.25@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8 AS pgclient
 
 # The GitHub CLI, which checks the Sigstore signature of a build record (scripts/attest.sh). Pinned by
 # the checksum in scripts/verifier.pin: the download fails the build when it differs.
@@ -108,9 +108,10 @@ RUN CGO_ENABLED=0 GOFLAGS=-trimpath GOBIN=/out go install filippo.io/age/cmd/age
 # psql from the Postgres image, the Docker CLI and compose plugin from Docker's. git and bash are the two
 # packages, from Alpine's signed repository at build time: git moves the server folder to a release,
 # bash runs the daily backup scripts (scripts/backup.sh).
-# Same Alpine release as the Postgres image, so the copied libraries match the C library.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS updater
-RUN apk add --no-cache 'git~2.54' 'bash~5.3'
+# Same Alpine release as the Postgres image, so the copied libraries match the C library. The pgclient
+# tag names that release, and tests/updater-images.sh compares the two.
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS updater
+RUN apk add --no-cache 'git~2.56' 'bash~5.3'
 COPY --from=pgclient /usr/local/bin/psql /usr/local/bin/psql
 COPY --from=pgclient /usr/local/lib/libpq.so.5* /usr/local/lib/
 COPY --from=pgclient /usr/lib/libedit.so.0* /usr/lib/libncursesw.so.6* /usr/lib/libgssapi_krb5.so.2* \

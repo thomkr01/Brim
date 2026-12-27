@@ -160,7 +160,7 @@ Postgres runs with `shared_buffers=32MB` and `max_connections=40` (set in `docke
 
 Each service is only on the networks it needs (`docker-compose.yml`, `networks:`): Postgres is on an internal network with no way out, the dashboard and the MCP server meet the tunnel on a second one (which also lets them reach Discord for logins), and the bot and the updater reach the internet on a third. Each service also has a memory and a process limit (`mem_limit`, `pids_limit`), so one service with a fault cannot take the whole server down. The bot, the dashboard and the MCP server run as a plain user (uid 10001), not as root, and the MCP server's file system is read-only. Postgres and the tunnel are pinned by digest: a new version comes with a release, and `scripts/verify-release.sh` downloads it.
 
-The updater image is plain Alpine with `psql` and the libraries it loads copied out of the pinned `postgres:19-alpine` image (see the `pgclient` stage in the `Dockerfile`), plus the Docker CLI and compose plugin, and `git` from Alpine's signed package repository at build time. It is about 400 MB smaller on disk than building on the whole Postgres image.
+The updater image is plain Alpine with `psql` and the libraries it loads copied out of the pinned `postgres:19-alpine3.25` image (see the `pgclient` stage in the `Dockerfile`), plus the Docker CLI and compose plugin, and `git` from Alpine's signed package repository at build time. It is about 400 MB smaller on disk than building on the whole Postgres image.
 
 ### From the dashboard
 

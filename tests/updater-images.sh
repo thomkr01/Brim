@@ -10,6 +10,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+# The updater copies psql and its libraries out of the Postgres image, so both use one Alpine release.
+pg=$(sed -n 's/^FROM postgres:[0-9]*-alpine\([0-9.]*\)@.* AS pgclient$/\1/p' Dockerfile)
+up=$(sed -n 's/^FROM alpine:\([0-9.]*\)@.* AS updater$/\1/p' Dockerfile)
+[ -n "$pg" ] && [ "$pg" = "$up" ] || fail "Dockerfile: the pgclient image is on Alpine '$pg', the updater on '$up'"
+
 # The newest release tag; a shallow CI checkout has no tags yet.
 [ -n "$(git tag -l 'v*')" ] || git fetch -q --depth=1 origin '+refs/tags/v*:refs/tags/v*'
 last=$(git tag -l 'v*' --sort=-v:refname | head -1)

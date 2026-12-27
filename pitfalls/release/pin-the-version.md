@@ -3,7 +3,7 @@
 When: You add an image, action, tool or dependency to CI, the Dockerfile or a compose file.
 Do: Name an exact version at least two weeks old, an action by full commit SHA, a build with `--locked`. Postgres keeps its major tag, and a new major is planned work. Fix an advisory with `cargo update -p <crate>`.
 Why: A moving tag changes the build with no commit.
-Check: `tools/rust-check.mjs` in CI job `check` (Rust version), `scripts/check-vendor.sh` in the supply-chain job (vendored crate), `audit` job (advisories). The other pins have no check.
+Check: `tools/rust-check.mjs` in CI job `check` (Rust version), `tests/updater-images.sh` there (Alpine release of the updater), `scripts/check-vendor.sh` in the supply-chain job (vendored crate), `audit` job (advisories). The other pins have no check.
 Seen: CI and release.
 
 ## Cases
@@ -43,6 +43,10 @@ A `uses:` tag (`@v7`, `@stable`) can be moved by its owner to other code; `image
 ### The UI build took new dependency versions without a commit.
 
 The UI crate's `Cargo.lock` was gitignored and the Dockerfile ran `cargo generate-lockfile`, so a bad upstream patch release could change or break the dashboard. `cloudflared:latest` had the same problem. *Avoid:* `crates/dashboard/ui/Cargo.lock` is committed; the Dockerfile runs `cargo fetch --locked`, CI runs the UI checks `--locked`, and the release build is `--locked`. Third-party images in compose name a version. After a UI dependency change, commit the new lockfile.
+
+### The updater and the image it copies from could move apart
+
+`postgres:19-alpine` does not name its Alpine release, and a new digest of it moved to a newer Alpine while the updater stayed on the old one. The copied libraries then meet another C library. *Avoid:* the `pgclient` tag names the Alpine release (`postgres:19-alpine3.25`), and the `updater` stage uses the same one; move both together. *Check:* `tests/updater-images.sh`.
 
 ### Trunk's prebuilt wasm-bindgen needs a newer glibc.
 
