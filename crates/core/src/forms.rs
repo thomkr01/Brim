@@ -939,6 +939,7 @@ pub async fn submit(pool: &PgPool, s: &Submission<'_>) -> Result<Result<Sent, No
 
 /// What the checks before the answers read.
 struct Gate {
+    name: String,
     kind: String,
     body: Body,
     next: i32,
@@ -957,6 +958,7 @@ async fn gate(
 ) -> Result<Result<Gate, NotSent>> {
     type Row = (
         String,
+        String,
         bool,
         Json<Body>,
         Option<DateTime<Utc>>,
@@ -966,7 +968,7 @@ async fn gate(
     );
     // The Community module's switch closes every form (a missing switch is on).
     let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT kind, open, body, opens_at, closes_at, next_number,
+        "SELECT name, kind, open, body, opens_at, closes_at, next_number,
                 coalesce((SELECT c.config->'modules'->>'community' FROM guild_config c
                           WHERE c.guild_id = forms.guild_id ORDER BY c.version DESC LIMIT 1), 'true') <> 'false'
          FROM forms WHERE id = $1 AND guild_id = $2 {}",
@@ -976,7 +978,7 @@ async fn gate(
     .bind(guild)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((kind, open, Json(body), opens_at, closes_at, next, module_on)) = row else {
+    let Some((name, kind, open, Json(body), opens_at, closes_at, next, module_on)) = row else {
         return Ok(Err(NotSent::Gone));
     };
     if !module_on {
@@ -1017,7 +1019,12 @@ async fn gate(
     if let Some(r) = refusal(&body.who, None, None, facts) {
         return Ok(Err(NotSent::Refused(r)));
     }
-    Ok(Ok(Gate { kind, body, next }))
+    Ok(Ok(Gate {
+        name,
+        kind,
+        body,
+        next,
+    }))
 }
 
 /// A member's latest response of a form: id, number, status and send time.
@@ -1065,6 +1072,7 @@ fn blocked(body: &Body, last: &Option<Last>, now: DateTime<Utc>) -> Option<NotSe
 }
 
 /// Whether the member may start answering now: the checks of [`submit`] that need no answers.
+/// Gives the form's name and questions.
 /// Nothing is written. A pop-up opens only after this passes, so nobody fills in a long form to
 /// be refused at the end.
 pub async fn can_start(
@@ -1072,7 +1080,7 @@ pub async fn can_start(
     (guild, form): (i64, i64),
     facts: &Facts<'_>,
     via: Via,
-) -> Result<Result<Body, NotSent>> {
+) -> Result<Result<(String, Body), NotSent>> {
     let mut c = pool.acquire().await?;
     let g = match gate(&mut c, (guild, form), facts, via, None, false).await? {
         Ok(g) => g,
@@ -1081,7 +1089,7 @@ pub async fn can_start(
     let (_, _, last) = standing(&mut c, form, &g.body, facts.user).await?;
     Ok(match blocked(&g.body, &last, Utc::now()) {
         Some(e) => Err(e),
-        None => Ok(g.body),
+        None => Ok((g.name, g.body)),
     })
 }
 
@@ -1093,7 +1101,9 @@ async fn submit_in(
         Ok(g) => g,
         Err(e) => return Ok(Err(e)),
     };
-    let Gate { kind, body, next } = g;
+    let Gate {
+        kind, body, next, ..
+    } = g;
     let now = Utc::now();
     let answers = match body.answers(s.answers) {
         Ok(a) => a,

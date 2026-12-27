@@ -575,7 +575,7 @@ async fn start(
         who.member.communication_disabled_until,
     )
     .await?;
-    let body = match store::can_start(&app.pool, (g, form), &f, Via::Popup).await? {
+    let (name, body) = match store::can_start(&app.pool, (g, form), &f, Via::Popup).await? {
         Ok(b) => b,
         Err(e) => {
             let mut r = not_sent(app, gid, &e).await;
@@ -600,9 +600,6 @@ async fn start(
         (None, Some(d)) => d.step.max(0) as usize,
         _ => 0,
     };
-    let name = store::get(&app.pool, g, form)
-        .await?
-        .map_or(String::new(), |f| f.name);
     let given = draft.map(|d| d.answers).unwrap_or_default();
     Ok(modal((form, &name), &body, page, &given))
 }
@@ -659,7 +656,7 @@ async fn send_page(
     )
     .await?;
     // The same checks as at the start, at each page: a member who got timed out half way stops here.
-    let body = match store::can_start(&app.pool, (g, form), &f, Via::Popup).await? {
+    let (name, body) = match store::can_start(&app.pool, (g, form), &f, Via::Popup).await? {
         Ok(b) => b,
         Err(e) => return Ok(not_sent(app, gid, &e).await),
     };
@@ -672,9 +669,6 @@ async fn send_page(
     let Some(questions) = pages.get(page) else {
         return Ok(not_sent(app, gid, &NotSent::Changed).await);
     };
-    let name = store::get(&app.pool, g, form)
-        .await?
-        .map_or(String::new(), |f| f.name);
     let mut d = match store::draft(&app.pool, form, user).await? {
         Some(d) if d.seen == hash => d,
         _ => Draft {

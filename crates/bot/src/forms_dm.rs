@@ -272,7 +272,7 @@ async fn begin(app: &App, who: &Who<'_>, form: i64) -> Result<InteractionRespons
         who.member.communication_disabled_until,
     )
     .await?;
-    let body = match store::can_start(&app.pool, (g, form), &f, Via::Dm).await? {
+    let (name, body) = match store::can_start(&app.pool, (g, form), &f, Via::Dm).await? {
         Ok(b) => b,
         Err(e) => {
             let mut r = not_sent(app, gid, &e).await;
@@ -282,9 +282,6 @@ async fn begin(app: &App, who: &Who<'_>, form: i64) -> Result<InteractionRespons
             return Ok(r);
         }
     };
-    let name = store::get(&app.pool, g, form)
-        .await?
-        .map_or(String::new(), |f| f.name);
     store::dm_begin(&app.pool, form, user, &body.hash(), 0).await?;
     let first = question(app, gid, form, &name, &body, 0).await;
     let sent = async {

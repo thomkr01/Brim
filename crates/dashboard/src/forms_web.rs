@@ -349,7 +349,7 @@ async fn page(State(st): State<AppState>, s: Sess, Path((guild, form)): Path<(i6
         "waits": waiting.is_some(), "sent": sent});
     let mut out = match store::can_start(&st.db, (guild, form), &facts, Via::Web).await? {
         Err(e) => json!({"state": "refused", "text": e.text()}),
-        Ok(body) => {
+        Ok((_, body)) => {
             let block = if facts.quarantined {
                 outcast_block(&st, guild, form, s.user_id).await?
             } else {
