@@ -86,7 +86,7 @@ async fn standing(st: &AppState, guild: i64, user: i64, body: &Body) -> Result<S
                     .is_some_and(|t| t > chrono::Utc::now()),
             })
         }
-        Err(e) if !gone(&e) => Err(e.into()),
+        Err(e) if !crate::discord::not_found(&e) => Err(e.into()),
         Err(_) if !body.outcasts => Ok(Standing::Outside),
         Err(_) => match st
             .discord
@@ -94,15 +94,10 @@ async fn standing(st: &AppState, guild: i64, user: i64, body: &Body) -> Result<S
             .await
         {
             Ok(_) => Ok(Standing::Banned),
-            Err(e) if gone(&e) => Ok(Standing::Outside),
+            Err(e) if crate::discord::not_found(&e) => Ok(Standing::Outside),
             Err(e) => Err(e.into()),
         },
     }
-}
-
-fn gone(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<reqwest::Error>().and_then(|e| e.status())
-        == Some(reqwest::StatusCode::NOT_FOUND)
 }
 
 /// The facts the form's rules read, with Brim's own records. A banned person counts as quarantined:

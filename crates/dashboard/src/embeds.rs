@@ -1601,21 +1601,23 @@ async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
         .map(|(c, m)| (c, m, None));
     let mut left = 0;
     for (c, m, hook) in copies.into_iter().chain(newest) {
+        // The webhook way answers Ok for a copy that is gone already.
         let r = match hook {
             Some(h) => crate::msghooks::delete(&st, guild, h, c, m)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e:?}")),
-            None => st
+            None => match st
                 .discord
                 .call(Method::DELETE, &format!("/channels/{c}/messages/{m}"), None)
                 .await
-                .map(|_| ()),
+            {
+                Err(e) if !crate::discord::not_found(&e) => Err(e),
+                _ => Ok(()),
+            },
         };
         if let Err(e) = r {
-            if !format!("{e:#}").contains("404") {
-                left += 1;
-                tracing::warn!("message builder: copy {m} in {c} not deleted: {e:#}");
-            }
+            left += 1;
+            tracing::warn!("message builder: copy {m} in {c} not deleted: {e:#}");
         }
     }
     // Its webhooks and pictures go too once no other message uses them.
@@ -1647,6 +1649,47 @@ mod tests {
 
     fn one(e: serde_json::Value) -> serde_json::Value {
         json!({"content": "", "embeds": [e]})
+    }
+
+    /// A refused delete of a copy counts as left, also when its channel or message id holds "404".
+    #[tokio::test]
+    async fn a_refused_copy_delete_counts_as_left() {
+        let base = 9_100_000_600_000;
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(base).await else {
+            return;
+        };
+        let app = axum::Router::new().fallback(|| async { axum::http::StatusCode::FORBIDDEN });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let id: i64 = sqlx::query_scalar(
+            "insert into embeds (guild_id, name, message, updated_by) values ($1, 'a', '{}', 7) returning id",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "insert into message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail)
+             values ($1, $2, 1404000000000000001, 2, '{}', 7, '')",
+        )
+        .bind(id)
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let r = super::delete(
+            axum::extract::State(st.clone()),
+            s,
+            axum::extract::Path((g, id)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.0["left"], 1);
+        for t in ["message_sends", "dashboard_audit"] {
+            let q = sqlx::AssertSqlSafe(format!("delete from {t} where guild_id = $1"));
+            sqlx::query(q).bind(g).execute(&st.db).await.unwrap();
+        }
     }
 
     #[test]

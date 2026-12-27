@@ -101,11 +101,6 @@ async fn cfg(st: &AppState, guild: i64) -> Result<AppealsCfg, ApiError> {
         .unwrap_or_default())
 }
 
-fn not_found(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<reqwest::Error>().and_then(|e| e.status())
-        == Some(reqwest::StatusCode::NOT_FOUND)
-}
-
 /// What the user can appeal in this server: "ban", "timeout" or None, and a timeout's end.
 async fn punishment(
     st: &AppState,
@@ -118,7 +113,7 @@ async fn punishment(
         .await
     {
         Ok(_) => return Ok(Some(("ban", None))),
-        Err(e) if not_found(&e) => {}
+        Err(e) if crate::discord::not_found(&e) => {}
         Err(e) => return Err(e.into()),
     }
     match st
@@ -137,7 +132,7 @@ async fn punishment(
                 .is_some_and(|t| t > chrono::Utc::now());
             Ok(on.then(|| ("timeout", until.map(String::from))))
         }
-        Err(e) if not_found(&e) => Ok(None),
+        Err(e) if crate::discord::not_found(&e) => Ok(None),
         Err(e) => Err(e.into()),
     }
 }

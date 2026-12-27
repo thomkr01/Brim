@@ -310,6 +310,13 @@ pub(crate) async fn mark_known(req: Request, next: Next) -> Response {
     res
 }
 
+/// Discord answered 404: what the call named is not there. Asked of the status, never of the
+/// text, which holds the URL with its ids.
+pub(crate) fn not_found(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<reqwest::Error>().and_then(|e| e.status())
+        == Some(reqwest::StatusCode::NOT_FOUND)
+}
+
 /// How long Discord asks Brim to wait, when that is what `e` says.
 pub(crate) fn asked_to_wait(e: &anyhow::Error) -> Option<Duration> {
     e.chain()

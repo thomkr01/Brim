@@ -1806,7 +1806,7 @@ pub(crate) async fn voice_cleanup(st: &AppState, guild: i64, stored: &Value, con
             .call(Method::DELETE, &format!("/channels/{id}"), None)
             .await
         {
-            if !not_found(&e) {
+            if !crate::discord::not_found(&e) {
                 tracing::warn!(?e, guild, "removing a voice create channel failed");
                 return;
             }
@@ -2054,11 +2054,6 @@ fn at<'a>(config: &'a Value, path: &[&str]) -> &'a Value {
     path.iter().fold(config, |v, k| &v[*k])
 }
 
-fn not_found(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<reqwest::Error>().and_then(|e| e.status())
-        == Some(reqwest::StatusCode::NOT_FOUND)
-}
-
 pub(crate) fn own(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(String::from)
 }
@@ -2132,7 +2127,7 @@ pub(crate) async fn quarantine_role(
         // A saved role someone deleted in Discord is made again below instead of failing the setup.
         match r {
             Ok(_) => return Ok(id),
-            Err(e) if !not_found(&e) => return Err(e.into()),
+            Err(e) if !crate::discord::not_found(&e) => return Err(e.into()),
             Err(_) => {}
         }
     }
@@ -2159,7 +2154,7 @@ pub(crate) async fn lives(
     };
     match st.discord.call(Method::GET, &at, None).await {
         Ok(_) => Ok(true),
-        Err(e) if !not_found(&e) => Err(e.into()),
+        Err(e) if !crate::discord::not_found(&e) => Err(e.into()),
         Err(_) => Ok(false),
     }
 }

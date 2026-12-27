@@ -60,3 +60,7 @@ A member's reaction stays on a message after they leave. `rr_picks` was deleted 
 
 `.await.ok` dropped real failures, so a punishment Discord refused left no trace.
 *Avoid:* use `http_err::best_effort`. It stays quiet only for 404 and closed DMs (50007) and logs everything else. Failed automod actions go to the log with `action_failed`.
+
+### The text of an error was searched for 404.
+
+Deleting a custom message took an error as "already gone" when its text held "404". The text holds the URL, so a 403 for a channel or message id with 404 in it counted as deleted. *Avoid:* ask the status (`discord::not_found`). Test: `a_refused_copy_delete_counts_as_left`.
