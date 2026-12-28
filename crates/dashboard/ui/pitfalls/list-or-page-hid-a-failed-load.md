@@ -8,6 +8,10 @@ Seen: web app.
 
 ## Cases
 
+### A later page of a list was empty after its last row went
+
+The last row of page 3 was handled, the list read page 3 again and said that there was nothing. Three lists had their own step back and the others had none. *Avoid:* a list with a `pager` loads through `records::fetch_page`, or `records::read_page` when its answer holds more than the rows. Test: `an_empty_later_page_shows_the_page_before_it`.
+
 ### A refused save vanished with the toast
 
 (8d72d50). *Avoid:* an error the user must fix stays up until it is fixed or clicked away.

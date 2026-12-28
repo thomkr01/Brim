@@ -578,10 +578,15 @@ fn History(guild: String) -> impl IntoView {
     let load = {
         let g = StoredValue::new(guild.clone());
         move || {
-            let at = page.get_untracked();
+            let (g, list) = (g.get_value(), format!("{}?page=", base.get_value()));
             spawn_local(async move {
-                let g = g.get_value();
-                match api("GET", &format!("{}?page={at}", base.get_value()), None).await {
+                let read = |at| {
+                    let path = format!("{list}{at}");
+                    async move { api("GET", &path, None).await }
+                };
+                let Some(r) = records::read_page(page, read).await else { return };
+                let at = page.get_untracked();
+                match r {
                     Ok(v) => {
                         let ids = v
                             .as_array()
@@ -600,10 +605,7 @@ fn History(guild: String) -> impl IntoView {
                         }
                         set_rows.set(v.as_array().cloned().unwrap_or_default());
                     }
-                    Err(e) if !version.is_disposed() => {
-                        msg.err(format!("The history could not be loaded: {e}"))
-                    }
-                    Err(_) => {}
+                    Err(e) => msg.err(format!("The history could not be loaded: {e}")),
                 }
             })
         }
@@ -625,10 +627,15 @@ fn History(guild: String) -> impl IntoView {
     let load_actions = {
         let g = StoredValue::new(guild.clone());
         move || {
-            let at = action_page.get_untracked();
+            let (g, list) = (g.get_value(), format!("{}/actions?page=", base.get_value()));
             spawn_local(async move {
-            let g = g.get_value();
-            match api("GET", &format!("{}/actions?page={at}", base.get_value()), None).await {
+            let read = |at| {
+                let path = format!("{list}{at}");
+                async move { api("GET", &path, None).await }
+            };
+            let Some(r) = records::read_page(action_page, read).await else { return };
+            let at = action_page.get_untracked();
+            match r {
                 Ok(v) => {
                     let mut ids = lockdown::members_in(&v);
                     let rows = v.as_array().cloned().unwrap_or_default();
@@ -638,10 +645,7 @@ fn History(guild: String) -> impl IntoView {
                         actions.set(rows);
                     }
                 }
-                Err(e) if !actions.is_disposed() => {
-                    msg.err(format!("The other changes could not be loaded: {e}"))
-                }
-                Err(_) => {}
+                Err(e) => msg.err(format!("The other changes could not be loaded: {e}")),
             }
             })
         }

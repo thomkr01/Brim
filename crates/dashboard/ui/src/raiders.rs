@@ -2,7 +2,7 @@
 //! user's own appeal page (#/raider-appeal). All text from users is shown as plain text.
 use crate::common::*;
 use crate::datareq::when;
-use crate::records::{export_csv, fetch, named, pager};
+use crate::records::{export_csv, fetch_page, named, pager};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
@@ -27,12 +27,7 @@ pub fn RaiderMatches(guild: String) -> impl IntoView {
         if page.is_disposed() {
             return;
         }
-        fetch(
-            format!("{}{}", list.get_value(), page.get_untracked()),
-            set_rows,
-            msg,
-            loaded,
-        )
+        fetch_page(list.get_value(), page, set_rows, msg, loaded)
     };
     load();
     let rows = named(StoredValue::new(guild), rows, names, |rows: &Vec<Value>| rows.iter().map(|r| s(&r["user_id"])).collect());
@@ -145,12 +140,7 @@ fn Queue(msg: Msg, need: RwSignal<bool>) -> impl IntoView {
         if page.is_disposed() {
             return;
         }
-        fetch(
-            format!("/api/raiders/queue?page={}", page.get_untracked()),
-            set_rows,
-            msg,
-            loaded,
-        )
+        fetch_page("/api/raiders/queue?page=".into(), page, set_rows, msg, loaded)
     };
     load();
     view! {
@@ -196,12 +186,7 @@ fn Listed(msg: Msg, need: RwSignal<bool>) -> impl IntoView {
         if page.is_disposed() {
             return;
         }
-        fetch(
-            format!("{}{}", list(), page.get_untracked()),
-            set_rows,
-            msg,
-            loaded,
-        )
+        fetch_page(list(), page, set_rows, msg, loaded)
     };
     let first = move || {
         page.set(0);
@@ -242,12 +227,7 @@ fn Appeals(msg: Msg, need: RwSignal<bool>) -> impl IntoView {
         if page.is_disposed() {
             return;
         }
-        fetch(
-            format!("/api/raiders/appeals?page={}", page.get_untracked()),
-            set_rows,
-            msg,
-            loaded,
-        )
+        fetch_page("/api/raiders/appeals?page=".into(), page, set_rows, msg, loaded)
     };
     load();
     view! {

@@ -41,25 +41,70 @@ thread_local! {
         Default::default();
 }
 
-/// Loads `/api/guilds/{g}/{path}?{query}` into `rows`, errors into `msg`; `loaded` turns on after the first answer.
+/// Reads the page of a list that `page` names. When the last row of a later page went, the page before it is read,
+/// so the list never says that it is empty. `None`: the list is gone or another page was asked for meanwhile.
+pub(crate) async fn read_page<F: std::future::Future<Output = Result<Value, String>>>(
+    page: RwSignal<i64>,
+    read: impl Fn(i64) -> F,
+) -> Option<Result<Value, String>> {
+    loop {
+        let at = page.try_get_untracked()?;
+        let r = read(at).await;
+        if page.try_get_untracked() != Some(at) {
+            return None;
+        }
+        let rows = |v: &Value| v["rows"].as_array().or(v.as_array()).map(Vec::len);
+        if at == 0 || r.as_ref().ok().and_then(rows) != Some(0) {
+            return Some(r);
+        }
+        page.set(at - 1);
+    }
+}
+
+/// [`fetch`] for a list with a [`pager`]: `list` is a list URL ending in `page=`, as for [`export_csv`].
+pub(crate) fn fetch_page(
+    list: String,
+    page: RwSignal<i64>,
+    rows: WriteSignal<Vec<Value>>,
+    msg: Msg,
+    loaded: RwSignal<bool>,
+) {
+    let read = move |at| {
+        let path = format!("{list}{at}");
+        async move { api("GET", &path, None).await }
+    };
+    fill(async move { read_page(page, read).await }, rows, msg, loaded)
+}
+
+/// Loads `path` into `rows`, errors into `msg`; `loaded` turns on after the first answer.
 pub(crate) fn fetch(path: String, rows: WriteSignal<Vec<Value>>, msg: Msg, loaded: RwSignal<bool>) {
+    fill(async move { Some(api("GET", &path, None).await) }, rows, msg, loaded)
+}
+
+fn fill(
+    answer: impl std::future::Future<Output = Option<Result<Value, String>>> + 'static,
+    rows: WriteSignal<Vec<Value>>,
+    msg: Msg,
+    loaded: RwSignal<bool>,
+) {
     let seq = LATEST.with_borrow_mut(|l| {
         let n = l.entry(rows).or_default();
         *n += 1;
         *n
     });
     spawn_local(async move {
-        let r = api("GET", &path, None).await;
+        let r = answer.await;
         if LATEST.with_borrow(|l| l.get(&rows) != Some(&seq)) || loaded.is_disposed() {
             return;
         }
         match r {
-            Ok(v) => {
-                msg.clear();
+            Some(Ok(v)) => {
+                msg.clear_error();
                 rows.set(v.as_array().cloned().unwrap_or_default())
             }
             // A failed load is no empty list: only the error shows.
-            Err(e) => return msg.err(e),
+            Some(Err(e)) => return msg.err(e),
+            None => return,
         }
         loaded.set(true);
     });
@@ -274,12 +319,7 @@ pub fn CaseList(guild: String) -> impl IntoView {
         if page.is_disposed() {
             return;
         }
-        fetch(
-            format!("{}{}", list(), page.get_untracked()),
-            set_rows,
-            msg,
-            loaded,
-        )
+        fetch_page(list(), page, set_rows, msg, loaded)
     };
     let first = move || {
         page.set(0);
@@ -850,12 +890,7 @@ pub fn NoteList(guild: String) -> impl IntoView {
         if page.is_disposed() {
             return;
         }
-        fetch(
-            format!("{}{}", list(), page.get_untracked()),
-            set_rows,
-            msg,
-            loaded,
-        )
+        fetch_page(list(), page, set_rows, msg, loaded)
     };
     let first = move || {
         page.set(0);
@@ -981,12 +1016,7 @@ pub fn ReportList(guild: String) -> impl IntoView {
         if page.is_disposed() {
             return;
         }
-        fetch(
-            format!("{}{}", list(), page.get_untracked()),
-            set_rows,
-            msg,
-            loaded,
-        )
+        fetch_page(list(), page, set_rows, msg, loaded)
     };
     let first = move || {
         page.set(0);
@@ -1075,20 +1105,12 @@ pub fn RaidLog(guild: String) -> impl IntoView {
 pub fn JoinGateLog(guild: String) -> impl IntoView {
     let (rows, set_rows) = signal(Vec::<Value>::new());
     let (msg, loaded, page) = (Msg::default(), RwSignal::new(false), RwSignal::new(0i64));
+    let g = StoredValue::new(guild);
     let load = move || {
-        fetch(
-            format!(
-                "/api/guilds/{guild}/joingate_log?page={}",
-                page.get_untracked()
-            ),
-            set_rows,
-            msg,
-            loaded,
-        )
+        let list = format!("/api/guilds/{}/joingate_log?page=", g.get_value());
+        fetch_page(list, page, set_rows, msg, loaded)
     };
-    let load = StoredValue::new(load);
-    load.get_value()();
-    let reload = move || load.get_value()();
+    load();
     view! {
         <Toast msg />
         <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"Join Gate has not punished anyone yet."</p></Show>
@@ -1109,7 +1131,7 @@ pub fn JoinGateLog(guild: String) -> impl IntoView {
                 {bot.map(|b| view! { <p class="muted">{b}</p> })}
             </div> }
         }).collect_view()}
-        {pager(page, move || rows.get().len(), reload)}
+        {pager(page, move || rows.get().len(), load)}
     }
 }
 
@@ -1168,18 +1190,13 @@ pub fn VerificationLog(guild: String) -> impl IntoView {
         if page.is_disposed() {
             return;
         }
-        fetch(
-            format!(
-                "/api/guilds/{}/verification_log?q={}&sort={}&page={}",
-                g.get_value(),
-                enc(&q.get_untracked()),
-                sort.get_untracked(),
-                page.get_untracked()
-            ),
-            set_rows,
-            msg,
-            loaded,
-        )
+        let list = format!(
+            "/api/guilds/{}/verification_log?q={}&sort={}&page=",
+            g.get_value(),
+            enc(&q.get_untracked()),
+            sort.get_untracked()
+        );
+        fetch_page(list, page, set_rows, msg, loaded)
     };
     load();
     // Names for the members and for the other members of an alt account row.
@@ -1252,18 +1269,13 @@ pub fn NotAltList(guild: String) -> impl IntoView {
         if page.is_disposed() {
             return;
         }
-        fetch(
-            format!(
-                "/api/guilds/{}/not_alt?q={}&sort={}&page={}",
-                g.get_value(),
-                enc(&q.get_untracked()),
-                sort.get_untracked(),
-                page.get_untracked()
-            ),
-            set_rows,
-            msg,
-            loaded,
-        )
+        let list = format!(
+            "/api/guilds/{}/not_alt?q={}&sort={}&page=",
+            g.get_value(),
+            enc(&q.get_untracked()),
+            sort.get_untracked()
+        );
+        fetch_page(list, page, set_rows, msg, loaded)
     };
     load();
     let rows = named(g, rows, names, |rows: &Vec<Value>| {
@@ -1277,10 +1289,6 @@ pub fn NotAltList(guild: String) -> impl IntoView {
             match call.await {
                 Ok(_) => {
                     msg.clear();
-                    // The last row of a later page is gone: show the page before it.
-                    if rows.get_untracked().len() == 1 && page.get_untracked() > 0 {
-                        page.update(|p| *p -= 1);
-                    }
                     load()
                 }
                 Err(e) => msg.err(e),
@@ -1348,6 +1356,16 @@ pub fn TicketLog(guild: String, channel: String, message: String) -> impl IntoVi
     }
 }
 
+/// Runs a future whose steps never wait.
+#[cfg(test)]
+pub(crate) fn at_once<T>(f: impl std::future::Future<Output = T>) -> T {
+    let mut f = std::pin::pin!(f);
+    match f.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+        std::task::Poll::Ready(v) => v,
+        std::task::Poll::Pending => panic!("it waits"),
+    }
+}
+
 #[cfg(test)]
 mod log_tests {
     #[test]
@@ -1366,6 +1384,30 @@ mod log_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_later_page_shows_the_page_before_it() {
+        // Pages 0 and 1 hold rows; the last row of page 3 went, and page 2 is empty too.
+        let read = |at: i64| std::future::ready(Ok(if at > 1 { json!([]) } else { json!([{"id": at}]) }));
+        let page = RwSignal::new(3i64);
+        assert_eq!(at_once(read_page(page, read)), Some(Ok(json!([{"id": 1}]))));
+        assert_eq!(page.get_untracked(), 1);
+        // The first page may be empty, and an answer with `rows` counts those.
+        let none = |_: i64| std::future::ready(Ok(json!({"rows": [], "more": false})));
+        assert_eq!(at_once(read_page(page, none)), Some(Ok(json!({"rows": [], "more": false}))));
+        assert_eq!(page.get_untracked(), 0);
+        // A failed read stays on its page.
+        page.set(2);
+        assert_eq!(at_once(read_page(page, |_| std::future::ready(Err("lost".into())))), Some(Err("lost".into())));
+        assert_eq!(page.get_untracked(), 2);
+        // Another page asked for meanwhile: this answer counts for nothing.
+        let left = |_: i64| {
+            page.set(0);
+            std::future::ready(Ok(json!([])))
+        };
+        assert_eq!(at_once(read_page(page, left)), None);
+        assert_eq!(page.get_untracked(), 0);
+    }
 
     #[test]
     fn mod_stats_texts() {

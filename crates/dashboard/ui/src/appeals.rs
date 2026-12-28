@@ -25,36 +25,15 @@ pub fn AppealList(guild: String) -> impl IntoView {
             js_sys::encode_uri_component(&q.get_untracked())
         )
     };
-    let seq = StoredValue::new(0u64);
     let load = move || {
         if g.is_disposed() {
             return;
         }
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
-        spawn_local(async move {
-            let path = format!("{}{}", list(), page.get_untracked());
-            let r = api("GET", &path, None).await;
-            // A newer filter or page was asked for meanwhile, or the page left.
-            if seq.try_get_value() != Some(mine) {
-                return;
-            }
-            match r {
-                Ok(v) => set_rows.set(v.as_array().cloned().unwrap_or_default()),
-                // A failed load is no empty list: only the error shows.
-                Err(e) => return msg.err(e),
-            }
-            loaded.set(true);
-        })
-    };
-    // A new filter or page: an error of the list before it goes away. The load after a decision keeps what was said.
-    let turn = move || {
-        msg.clear();
-        load()
+        crate::records::fetch_page(list(), page, set_rows, msg, loaded)
     };
     let first = move || {
         page.set(0);
-        turn()
+        load()
     };
     load();
     let reply = RwSignal::new(String::new());
@@ -145,7 +124,7 @@ pub fn AppealList(guild: String) -> impl IntoView {
                 </div> }
             }
         </For>
-        {crate::records::pager(page, move || rows.get().len(), turn)}
+        {crate::records::pager(page, move || rows.get().len(), load)}
     }
 }
 
@@ -167,20 +146,8 @@ pub fn Blacklist(
         if g.is_disposed() {
             return;
         }
-        spawn_local(async move {
-            match api(
-                "GET",
-                &format!("/api/guilds/{}/{base}/blacklist?page={}", g.get_value(), page.get_untracked()),
-                None,
-            )
-            .await
-            {
-                Ok(v) => set_rows.set(v.as_array().cloned().unwrap_or_default()),
-                // A failed load is no empty list: only the error shows.
-                Err(e) => return msg.err(e),
-            }
-            loaded.set(true);
-        })
+        let list = format!("/api/guilds/{}/{base}/blacklist?page=", g.get_value());
+        crate::records::fetch_page(list, page, set_rows, msg, loaded)
     };
     load();
     let busy = RwSignal::new(false);
@@ -194,10 +161,6 @@ pub fn Blacklist(
             match call.await {
                 Ok(_) => {
                     msg.clear();
-                    // The last row of a later page is gone: show the page before it.
-                    if rows.get_untracked().len() == 1 && page.get_untracked() > 0 {
-                        page.update(|p| *p -= 1);
-                    }
                     load()
                 }
                 Err(e) => msg.err(e),

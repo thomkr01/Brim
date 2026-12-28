@@ -172,14 +172,16 @@ pub fn Cases(
         if g.is_disposed() {
             return;
         }
-        let (st, pg) = (status.get_untracked(), page.get_untracked());
-        let path = format!(
-            "/api/guilds/{}/tickets/cases?status={st}&page={pg}",
-            g.get_value()
-        );
+        let st = status.get_untracked();
         let guild = g.get_value();
+        let list = format!("/api/guilds/{guild}/tickets/cases?status={st}&page=");
         spawn_local(async move {
-            let r = api("GET", &path, None).await;
+            let read = |at| {
+                let path = format!("{list}{at}");
+                async move { api("GET", &path, None).await }
+            };
+            let Some(r) = crate::records::read_page(page, read).await else { return };
+            let pg = page.get_untracked();
             if let Ok(v) = &r {
                 let ids = v["rows"].as_array().into_iter().flatten().flat_map(|r| [s(&r["user"]), s(&r["claimed_by"])]).collect();
                 learn_names(guild, ids, names).await;
