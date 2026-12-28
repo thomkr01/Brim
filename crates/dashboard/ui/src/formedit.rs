@@ -423,6 +423,10 @@ fn Advanced(
         })
     };
     let set_mode = move |m: &'static str| {
+        // A press on the chosen chip keeps the picked channel.
+        if mode(m) {
+            return;
+        }
         d.update(|v| {
             v["body"]["channel"] = json!({"mode": m, "id": null});
         })

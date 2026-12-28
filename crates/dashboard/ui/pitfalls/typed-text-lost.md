@@ -26,6 +26,10 @@ Seen: web app.
 Logging, Catch and Tickets setups rebuild the form from the server after running, so edits typed before the click vanished, and the fresh version meant the conflict check could not protect them.
 *Avoid:* `Section` reports its dirty state (`dirty` prop); an action that rebuilds the form is disabled with "Save your changes first" while it is set.
 
+### A press on the chosen chip emptied the picked channel
+
+The chip "Pick a channel" wrote the mode again and cleared the channel with it. *Avoid:* a press on the chosen chip changes nothing. Test: none, it needs a browser.
+
 ### A window closed and dropped the changes with no question
 
 The leave guard knew the pages with a save bar. A window or a card with its own Save and Cancel only switched itself off on Cancel, Escape, another row or another tab, so what was typed was gone.
