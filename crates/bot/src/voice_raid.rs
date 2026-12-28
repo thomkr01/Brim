@@ -138,7 +138,7 @@ pub async fn on_voice(
                 user = id,
                 "voice raid: immunity check failed, retrying later"
             );
-            joingate::queue_retry(app, gid, id, raid.action(), "voice raid").await;
+            joingate::queue_held(app, gid, id, raid.action(), "voice raid").await;
             return;
         }
         let d = joingate::Detail::default();

@@ -995,7 +995,7 @@ async fn raid_found(
                         user = id,
                         "join raid: immunity check failed, retrying later"
                     );
-                    queue_retry(app, gid, id, raid.action, RAID_WHY).await;
+                    queue_held(app, gid, id, raid.action, RAID_WHY).await;
                     return false;
                 }
             }
@@ -1556,8 +1556,19 @@ async fn immune_by_id(app: &App, gid: Id<GuildMarker>, user: u64, bot: bool) -> 
 /// for the `raid_punish` job, which reads it again; a lighter one is dropped.
 async fn hold_back(app: &App, gid: Id<GuildMarker>, user: u64, action: Action, why: &str) {
     if matches!(action, Action::Timeout(_) | Action::Kick | Action::Ban) {
-        queue_retry(app, gid, user, action, why).await;
+        queue_held(app, gid, user, action, why).await;
     }
+}
+
+/// [`queue_retry`] for a punishment not tried yet: the job also sends its DM.
+pub(crate) async fn queue_held(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: u64,
+    action: Action,
+    why: &str,
+) {
+    queue(app, gid, user, serde_json::json!(action), why, true).await;
 }
 
 /// The `action` of a `raid_punish` job for the Raider List's quarantine.
@@ -1571,22 +1582,32 @@ pub(crate) async fn queue_retry(
     action: Action,
     why: &str,
 ) {
-    queue(app, gid, user, serde_json::json!(action), why).await;
+    queue(app, gid, user, serde_json::json!(action), why, false).await;
 }
 
 /// [`queue_retry`] for the Raider List's quarantine.
 pub(crate) async fn queue_quarantine_retry(app: &App, gid: Id<GuildMarker>, user: u64, why: &str) {
-    queue(app, gid, user, QUARANTINE_RETRY.into(), why).await;
+    queue(app, gid, user, QUARANTINE_RETRY.into(), why, false).await;
 }
 
-async fn queue(app: &App, gid: Id<GuildMarker>, user: u64, action: serde_json::Value, why: &str) {
+async fn queue(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: u64,
+    action: serde_json::Value,
+    why: &str,
+    tell: bool,
+) {
     let rank = match action.as_str() {
         Some("Ban") => 4,
         Some("Kick") => 3,
         Some(QUARANTINE_RETRY) => 2,
         _ => 1,
     };
-    let job = serde_json::json!({ "user": user, "action": action, "why": why });
+    let mut job = serde_json::json!({ "user": user, "action": action, "why": why });
+    if tell {
+        job["tell"] = true.into();
+    }
     // Test mode drops the Join Gate's own retries when they run, so none may stand in for this one.
     if !gate_why(why) && app.cfg(gid.get()).await.is_ok_and(|c| c.joingate.test_mode) {
         let dropped = sqlx::query(
@@ -1617,7 +1638,12 @@ async fn queue(app: &App, gid: Id<GuildMarker>, user: u64, action: serde_json::V
              AND (waiting OR locked_until IS NULL OR locked_until < now())
            FOR UPDATE),
          harsher AS (
-           UPDATE scheduled_jobs s SET payload = $3 FROM pending p WHERE s.id = p.id AND p.rank < $4)
+           -- A retry after a try that told the member ends the pending job's DM.
+           UPDATE scheduled_jobs s
+           SET payload = CASE WHEN p.rank < $4 THEN $3 ELSE s.payload - 'tell' END
+           FROM pending p
+           WHERE s.id = p.id
+             AND (p.rank < $4 OR NOT $3 ? 'tell' AND $3->>'action' <> 'Quarantine'))
          INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
          SELECT $1, 'raid_punish', $3, to_timestamp($5::float8)
          WHERE NOT EXISTS (SELECT 1 FROM pending)",
@@ -1684,7 +1710,15 @@ pub(crate) async fn punish_job(
     if cfg.joingate.test_mode && gate_why(why) {
         return Ok(());
     }
-    // The first try sent the DM already.
+    // Held back before any try: the DM goes now. The mark comes off first, so it goes once.
+    if p["tell"] == true && claim_dm(app, gid, user).await? {
+        // A retry runs later: the member can have left, or rank above Brim now.
+        let works = !matches!(action, Action::Kick | Action::Ban)
+            || crate::automod::may_remove(app, gid, Id::new(user), action).await;
+        if works {
+            tell(app, &cfg, gid, user, action, why).await;
+        }
+    }
     match act(app, &cfg, gid, user, action, why, Detail::default()).await {
         Err(e) if !crate::http_err::refused(&e) => Err(e),
         Err(_) => Ok(()),
@@ -1693,6 +1727,20 @@ pub(crate) async fn punish_job(
             Ok(())
         }
     }
+}
+
+/// Takes the DM mark off the member's pending `raid_punish` jobs. True when there was one.
+async fn claim_dm(app: &App, gid: Id<GuildMarker>, user: u64) -> Result<bool> {
+    let claimed = sqlx::query(
+        "UPDATE scheduled_jobs SET payload = payload - 'tell'
+         WHERE guild_id = $1 AND kind = 'raid_punish' AND payload->>'user' = $2
+           AND payload ? 'tell'",
+    )
+    .bind(gid.get() as i64)
+    .bind(user.to_string())
+    .execute(&app.pool)
+    .await?;
+    Ok(claimed.rows_affected() > 0)
 }
 
 /// Records and logs a punishment, done or `failed`. A failed log is only logged: `punish` fails

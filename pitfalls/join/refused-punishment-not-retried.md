@@ -12,6 +12,10 @@ Seen: joins and verification.
 
 The username filter remembers a name it acts on, so that it acts once. It remembered the name before the punishment, and a failed kick was never tried again. *Avoid:* use `punish_or_retry` there too, and forget the name when the immunity read fails. Test: `a_bad_new_name_is_punished_again_after_an_outage`.
 
+### A held back punishment sent no DM.
+
+A punishment queued because the staff level was unread was never tried, but its job ran as a retry, with no DM. *Avoid:* queue it with `queue_held`; the job takes the `tell` mark off before the DM, so it goes once. Test: `a_held_back_punishment_is_told_once`.
+
 ### A Join Gate retry sent the punishment DM again.
 
 `punish` sends the DM before the action, and each `raid_punish` retry called `punish` (six DMs). *Avoid:* `punish` is `tell` then `act`; `punish_job` calls `act` only. The first try still DMs before a kick or ban Discord may refuse (not changed).

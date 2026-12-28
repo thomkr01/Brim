@@ -1139,6 +1139,45 @@ async fn a_failed_staff_lookup_in_a_raid_retries_instead_of_punishing() {
     t.cleanup().await;
 }
 
+/// A punishment held back for an unread staff level sends its DM from the retry job, once, also
+/// when that job is tried again.
+#[tokio::test]
+async fn a_held_back_punishment_is_told_once() {
+    let Some(t) = T::new(758).await else { return };
+    let mut cfg = raid_cfg();
+    cfg["joingate"] = json!({"dm_punished": true});
+    t.server_config(0, t.owner(), cfg).await;
+    bot_on_top(&t, 0);
+    join(&t, 0, 7581).await;
+    join(&t, 0, 7582).await;
+    t.app
+        .raids
+        .lock()
+        .unwrap()
+        .get_mut(&t.g(0).get())
+        .unwrap()
+        .changed(7581);
+    t.set(|m| m.fail_member = true);
+    join(&t, 0, 7583).await;
+    assert_eq!(t.banned(0, 7581), None);
+    let told = || t.calls("Automod action: Ban");
+    assert_eq!(told(), 2, "the two punished at once");
+    t.set(|m| (m.fail_member, m.fail_put_5xx) = (false, true));
+    let job = || async {
+        let rows = pending(&t, 0, "raid_punish").await;
+        raid_job(&t, rows[0].0.clone())
+    };
+    assert!(super::dispatch(&t.app, &job().await).await.is_err());
+    assert_eq!(told(), 3, "told before the first try");
+    t.set(|m| m.fail_put_5xx = false);
+    super::dispatch(&t.app, &job().await).await.unwrap();
+    assert!(t.banned(0, 7581).is_some());
+    assert_eq!(told(), 3, "not told again");
+    t.exec("DELETE FROM scheduled_jobs WHERE guild_id = $1")
+        .await;
+    t.cleanup().await;
+}
+
 /// D60b and D12 in voice: a voice raid checks earlier flagged members for staff again by the same
 /// rule as at their join (a permit by user id, no member read), and an account older than the Join
 /// Gate's minimum age is only disconnected (owner decision Q7).

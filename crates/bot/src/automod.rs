@@ -1357,7 +1357,7 @@ pub(crate) async fn tell(
 
 /// Whether a kick or ban of this member can work: no DM may tell of one that Discord refuses. What
 /// Brim cannot read counts as yes, because the punishment is tried too.
-async fn may_remove(
+pub(crate) async fn may_remove(
     app: &App,
     gid: Id<GuildMarker>,
     user: Id<UserMarker>,
