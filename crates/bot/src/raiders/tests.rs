@@ -113,7 +113,7 @@ impl T {
     /// Evidence about `u` from server `i`, the way the hooks collect it.
     async fn evidence(&self, i: u64, u: Id<UserMarker>, kind: Kind, r: &str) -> Result<bool> {
         let src = source(&self.app, self.g(i)).await?.context("no server")?;
-        collect(&self.app, &src, u, (kind, r), Detail::default(), None).await
+        collect(&self.app, &src, u, (kind, r), Detail::default(), false).await
     }
 
     /// Takes the queued `kind` jobs for user `u`, as (server, payload).

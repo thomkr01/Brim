@@ -17,7 +17,7 @@ use twilight_model::{
 use super::{
     cat_name, fan,
     join::{entry, exempt, listed},
-    member_roles, parse_cat, BUTTON, PREFIX, STRONG,
+    member_is_bot, parse_cat, BUTTON, PREFIX, STRONG,
 };
 use crate::{
     app::{now_secs, App},
@@ -455,7 +455,7 @@ async fn report(
     let days = me
         .joined_at
         .map_or(0, |t| (now_secs() - t.as_secs()) / 86_400);
-    let (_, bot) = member_roles(app, gid, user).await?;
+    let bot = member_is_bot(app, gid, user).await?;
     let r = raiders::Report {
         guild: gid.get() as i64,
         owner: guild.owner_id.get() as i64,

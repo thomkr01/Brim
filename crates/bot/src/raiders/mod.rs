@@ -155,8 +155,7 @@ pub async fn add_evidence(
     };
     for &u in users {
         let user = Id::new(u);
-        let roles = if fresh { Some(vec![]) } else { None };
-        if let Err(e) = collect(app, &src, user, (kind, r#ref), detail, roles).await {
+        if let Err(e) = collect(app, &src, user, (kind, r#ref), detail, fresh).await {
             tracing::warn!(?e, %gid, %user, "raider list: collecting evidence failed");
         }
     }
@@ -168,16 +167,13 @@ async fn collect(
     user: Id<UserMarker>,
     (kind, r#ref): (Kind, &str),
     mut detail: Detail,
-    roles: Option<Vec<i64>>,
+    fresh: bool,
 ) -> Result<bool> {
     if user == app.me || Some(user) == app.bot_owner {
         return Ok(false);
     }
-    // Just joined: the member is not read, so only the saved roles count and the bot flag is unknown.
-    let (_, bot) = match roles {
-        Some(r) => (r, false),
-        None => member_roles(app, src.gid, user).await?,
-    };
+    // Just joined: the member is not read, so the bot flag is unknown.
+    let bot = !fresh && member_is_bot(app, src.gid, user).await?;
     let (g, o, u) = (
         src.gid.get() as i64,
         src.owner.get() as i64,
@@ -202,18 +198,10 @@ async fn collect(
     record(app, &e).await
 }
 
-/// The member's roles; none when they are not in the server. Other errors return Err.
-/// The member's role ids and whether they are a bot account (none and false when not here).
-async fn member_roles(
-    app: &App,
-    gid: Id<GuildMarker>,
-    user: Id<UserMarker>,
-) -> Result<(Vec<i64>, bool)> {
+/// Whether the member is a bot account; false when they are not in the server.
+async fn member_is_bot(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> Result<bool> {
     let m = http_err::member(&app.http, gid, user).await?;
-    let roles = m
-        .iter()
-        .flat_map(|m| m.roles.iter().map(|r| r.get() as i64));
-    Ok((roles.collect(), m.as_ref().is_some_and(|m| m.user.bot)))
+    Ok(m.is_some_and(|m| m.user.bot))
 }
 
 /// Writes the evidence and its entry, then applies the auto-listing rule. True when the evidence
