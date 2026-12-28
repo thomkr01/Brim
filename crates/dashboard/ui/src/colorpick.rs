@@ -256,6 +256,7 @@ pub fn ColorBody(
         });
         keep(&store_now.get_value());
     };
+    let full = move || !is_saved() && list_sig.with(|l| l.len() >= SAVED_MAX);
     let swatch = move |c: Option<u32>| {
         let name = c.map_or("No colour".to_string(), |c| format!("#{c:06X}"));
         view! {
@@ -291,7 +292,7 @@ pub fn ColorBody(
         <div class="sw10">{PRESETS.map(|c| swatch(Some(c))).collect_view()}{none.then(|| swatch(None))}</div>
         <Show when=move || can_save.get()>
         <small class="cs-head">"Saved"<span class="sp"></span>
-            <Show when=move || value.get().is_some()><button class="ghost" on:click=toggle_saved>{move || if is_saved() { "Remove" } else { "Save" }}</button></Show></small>
+            <Show when=move || value.get().is_some()><button class="ghost" disabled=full title=move || full().then(|| format!("{SAVED_MAX} colours are saved: remove one first")) on:click=toggle_saved>{move || if is_saved() { "Remove" } else { "Save" }}</button></Show></small>
         {move || if list_sig.with(Vec::is_empty) {
             view! { <p class="muted small">"Press Save to keep a colour here, for every colour box."</p> }.into_any()
         } else {

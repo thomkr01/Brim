@@ -14,6 +14,10 @@ The button wrote its answer into a `<pre>` at the bottom of the page, below 200 
 
 *Avoid:* the answer to a button goes where the person is looking: a dialog (as the settings import preview) with `<Working />` while it loads and an error line that states the cause. Never write a result into a block far from the button. Every load that can fail shows its error (`Err` is not dropped). History rows show the member's name (`records::learn_names` + `records::who`) with the ID beside it and the time in the viewer's local time.
 
+### "Save" colour did nothing with a full list
+
+The server keeps 20 saved colours, and the button stayed active with 20. *Avoid:* switch it off and say why. Test: none, it needs a browser.
+
 ### "Update now" showed when Brim was up to date
 
 The Update page offered the update whenever Running and Newest were different commits. Running can be newer than Newest (Newest is cached for a minute, and images of a newer commit can be out before the list shows it), so each press restarted the bot and dashboard for nothing: "not the same" was read as "newer".
