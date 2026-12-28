@@ -444,7 +444,7 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
             match r {
                 Ok(v) => case.set(Some(v)),
                 Err(e) => {
-                    missing.set(true);
+                    missing.set(e == "not found");
                     msg.err(e)
                 }
             }

@@ -625,6 +625,11 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             if data.is_disposed() {
                 return;
             }
+            // Before the page's own error, which is the one to show when both fail.
+            match d {
+                Ok(d) => dc.set(d),
+                Err(e) => msg.err(format!("{}: {e}", crate::form::NAMES_FAILED)),
+            }
             match r {
                 // An edit made while this was read is newer: its own answer brings the page up to date.
                 Ok(_) if seq.get_value() != n || pending.get_untracked() => {}
@@ -635,9 +640,6 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                     failed.set(true);
                     msg.err(e)
                 }
-            }
-            if let Ok(d) = d {
-                dc.set(d);
             }
         });
     };

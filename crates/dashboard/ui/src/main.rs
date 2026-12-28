@@ -620,7 +620,17 @@ fn History(guild: String) -> impl IntoView {
     load();
     let (reads, set_reads) = signal(Vec::<Value>::new());
     let reads_read = RwSignal::new(false);
-    records::fetch(format!("/api/guilds/{guild}/mcp-reads"), set_reads, msg, reads_read);
+    // A good answer here must not clear the error of the reads beside it, so this is no `records::fetch`.
+    let reads_path = format!("/api/guilds/{guild}/mcp-reads");
+    spawn_local(async move {
+        match api("GET", &reads_path, None).await {
+            Ok(v) => {
+                set_reads.try_set(v.as_array().cloned().unwrap_or_default());
+                reads_read.try_set(true);
+            }
+            Err(e) => msg.err(e),
+        }
+    });
     // The changes that made no settings version, with the names of the members in them.
     let actions = RwSignal::new(Vec::<Value>::new());
     let actions_read = RwSignal::new(false);

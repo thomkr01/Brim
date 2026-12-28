@@ -40,7 +40,10 @@ const SILENT = {
   'records.rs': { '&path, None': 'a member with no name shows the ID' },
   'rollback.rs': { '/schema': 'the parts show their short names' },
   'settings_import.rs': { '/schema': 'the parts show their short names' },
-  'setup.rs': { '&url': 'the check before the start asks the same and says it' },
+  'setup.rs': {
+    '&url': 'the check before the start asks the same and says it',
+    '/wizard/auto-setup': 'asked again every few seconds',
+  },
 };
 
 // Signals that live as long as the app, by file.
@@ -58,6 +61,39 @@ for (const { rel, code, bare, fns } of sources(root, ['dashboard/ui'])) {
   const file = rel.split('/').pop();
   const line = (i) => bare.slice(0, i).split('\n').length;
 
+  const report = (at, call) => {
+    const known = Object.keys(SILENT[file] || {}).find((k) => call.includes(k));
+    if (known) used.add(`${file} ${known}`);
+    else bad.push(`${rel}:${line(at)}: a failed read is lost. Show it (msg.err, read_failed), or give the reason in SILENT: ${call.slice(0, 100)}`);
+  };
+
+  // The arms of the `match` that opens at `at`: an empty `Err(_)` loses the answer, unless an arm names the error.
+  const arms = (s, at) => s.slice(at, close(s, at));
+  const empty = (a) => /\bErr\(_\)\s*=>\s*(?:\{\s*\}|\(\))/.test(a);
+  const named_error = (a) => /\bErr\([a-z]\w*\)/.test(a);
+  // The answer of a read in a variable, and what becomes of it up to the end of the block that holds it.
+  for (const m of bare.matchAll(/\blet (?:mut )?(\w+)(?:: [^=;]+)? = /g)) {
+    const name = m[1];
+    let end = m.index + m[0].length;
+    while (end < bare.length && !';})]'.includes(bare[end])) end = '({['.includes(bare[end]) ? close(bare, end) : end + 1;
+    const stmt = code.slice(m.index + m[0].length, end);
+    const get = stmt.search(/(?<!\w)api(?:_quiet)?\(\s*"GET"/);
+    // A block on the right side does its own reads: what comes out of it is checked there.
+    if (bare[end] !== ';' || get < 0 || /^\s*(?:\{|match\b|if\b)/.test(stmt)) continue;
+    let to = end + 1;
+    while (to < bare.length && !'})]'.includes(bare[to])) to = '({['.includes(bare[to]) ? close(bare, to) : to + 1;
+    const rest = bare.slice(end + 1, to);
+    const is = `&?${name}\\b(?!\\.)`;
+    let lost = false;
+    for (const u of rest.matchAll(new RegExp(`\\bif let Ok\\([^=]*=\\s*${is}\\s*(?=\\{)`, 'g'))) lost ||= !/^\s*else/.test(rest.slice(close(rest, u.index + u[0].length)));
+    lost ||= new RegExp(`\\blet Ok\\([^=]*=\\s*${is}\\s*else\\s*\\{\\s*(?:return|break|continue)\\s*;?\\s*\\}`).test(rest);
+    const matches = [...rest.matchAll(new RegExp(`\\bmatch\\s+${is}\\s*(?=\\{)`, 'g'))].map((u) => arms(rest, u.index + u[0].length));
+    lost ||= matches.some(empty);
+    // An error that is read somewhere else is not lost.
+    const told = matches.some(named_error) || new RegExp(`\\bif let Err\\([^=]*=\\s*${is}|(?<![\\w.])${name}(?:\\.as_ref\\(\\))?\\.err\\(\\)`).test(rest);
+    if (lost && !told) report(m.index, stmt.slice(get).replace(/\s+/g, ' '));
+  }
+
   for (const m of code.matchAll(/(?<!\w)api(?:_quiet)?\(\s*"GET"/g)) {
     const end = close(bare, bare.indexOf('(', m.index));
     const before = code.slice(0, m.index).trimEnd();
@@ -67,11 +103,11 @@ for (const { rel, code, bare, fns } of sources(root, ['dashboard/ui'])) {
       const shut = close(bare, bare.indexOf('{', end));
       lost = !/^\s*else/.test(bare.slice(shut));
     } else if (/let Ok\([^=]*=\s*(?:crate::)?(?:common::)?$/.test(before.slice(-90))) lost = /^else\s*\{\s*(?:return|break|continue)\s*;?\s*\}/.test(after);
-    if (!lost) continue;
-    const call = code.slice(m.index, end).replace(/\s+/g, ' ');
-    const known = Object.keys(SILENT[file] || {}).find((k) => call.includes(k));
-    if (known) used.add(`${file} ${known}`);
-    else bad.push(`${rel}:${line(m.index)}: a failed read is lost. Show it (msg.err, read_failed), or give the reason in SILENT: ${call.slice(0, 100)}`);
+    else if (/\bmatch\s+(?:crate::)?(?:common::)?$/.test(before.slice(-90))) {
+      const a = arms(bare, bare.indexOf('{', end));
+      lost = empty(a) && !named_error(a);
+    }
+    if (lost) report(m.index, code.slice(m.index, end).replace(/\s+/g, ' '));
   }
 
   const blocks = [];

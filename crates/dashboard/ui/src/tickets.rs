@@ -41,9 +41,9 @@ pub fn Publish(guild: String, saved: RwSignal<u32>) -> impl IntoView {
     let g = StoredValue::new(guild);
     let path = g.get_value();
     spawn_local(async move {
-        let r = api("GET", &format!("/api/guilds/{path}/discord"), None).await;
-        if let Ok(d) = r {
-            dc.set(d)
+        match api("GET", &format!("/api/guilds/{path}/discord"), None).await {
+            Ok(d) => dc.set(d),
+            Err(e) => msg.err(format!("{}: {e}", crate::form::NAMES_FAILED)),
         }
     });
     // The saved panels, read again after each save: only enabled ones can be posted.
@@ -77,6 +77,9 @@ pub fn Publish(guild: String, saved: RwSignal<u32>) -> impl IntoView {
                         None,
                     )
                     .await;
+                    if let Err(e) = &posts {
+                        msg.err(format!("Brim could not read if an old panel message is still posted: {e}"));
+                    }
                     if let Ok(p) = posts {
                         let list = p["posts"]
                             .as_array()

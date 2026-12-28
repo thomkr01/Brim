@@ -52,12 +52,23 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
         leptos::task::spawn_local(async move {
             let r = api("GET", &path(), None).await;
             let _ = answered.try_set(true);
-            if let Ok(v) = r {
-                if !state.is_disposed() && state.with_untracked(|o| *o != v) {
-                    if state.with_untracked(Value::is_null) {
-                        minutes.set(v["minutes"]["default"].as_i64().unwrap_or(30));
+            match r {
+                Ok(v) => {
+                    let _ = failed.try_set(None);
+                    if !state.is_disposed() && state.with_untracked(|o| *o != v) {
+                        if state.with_untracked(Value::is_null) {
+                            minutes.set(v["minutes"]["default"].as_i64().unwrap_or(30));
+                        }
+                        state.set(v);
                     }
-                    state.set(v);
+                }
+                // A later read that fails keeps the card as it was. A person with no access has no card.
+                Err(e) => {
+                    if state.try_with_untracked(Value::is_null) == Some(true)
+                        && !e.contains("insufficient dashboard access")
+                    {
+                        let _ = failed.try_set(Some(e));
+                    }
                 }
             }
         })
@@ -303,6 +314,7 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
 
     view! {
         {move || (!answered.get()).then(|| view! { <p class="loading wait-below"><Working /></p> })}
+        {move || failed.get().map(|e| view! { <p class="err">{format!("Edit in Discord could not be loaded. Reload the page: {e}")}</p> })}
         <div class="card" hidden=move || state.with(Value::is_null)>
             <h2>"Edit in Discord"</h2>
             <p class="muted">"Make, rename and move channels and categories in Discord itself. Then come back here and press Save. Brim sets the permissions."</p>
