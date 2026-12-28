@@ -20,6 +20,10 @@ Seen: Channel Setup and Auto Setup.
 
 Only the section save made the channels of a part it turned on; the import stored `enabled: true` with the ids of the file dropped, so the part ran with nothing to work in. The save also asked Discord while Brim protected the server, and it dropped its setup locks instead of ending them, so a quick second save could get "being set up in another tab" (the pattern in database.md). *Avoid:* every write that turns a part on goes through `sections::module_channels` (section save, import) or `hold` (the one-click Tickets setup): it refuses while `protecting` is true, holds the draft lock shared and the part's lock in one transaction, reads the version again before any Discord call, and ends the locks with `Held::done` after the commit. An import keeps this server's own channels of the part where the file's ids were dropped, so nothing is made twice.
 
+### Auto Setup and the log channel button could make the channels twice.
+
+The button took the log lock, and a setup run did not. *Avoid:* `sections::run_locks` takes every lock that a button for the same channels takes. Each is a try lock, so neither side waits. Test: `a_setup_run_and_the_log_button_wait_for_each_other`.
+
 ### Auto Setup lost a save made during its Discord calls.
 
 Auto Setup decided "no custom permits yet" from its first read and then replaced `permits.custom` with the two default permits, so permits saved during its 10 or more seconds of Discord calls were gone. A save in that time also made its final `commit` return 409 after the roles and channels were made, and the level roles were written with no config version. *Avoid:* decide from the read in the final transaction (`no_custom`). Write the level roles together with a `bump`, under the config lock and only for levels nobody changed since the first read (`new_levels`). Put the setup's changed fields onto the newest version under the config lock (`put_changes`) instead of refusing the whole run.

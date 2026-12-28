@@ -1468,6 +1468,11 @@ pub(crate) async fn voice_channels(
 pub(crate) struct Held(Option<sqlx::Transaction<'static, sqlx::Postgres>>);
 
 impl Held {
+    async fn log(&mut self, guild: i64) -> Result<(), ApiError> {
+        let busy = "the log channels are being made already; reload in a moment";
+        self.alone(format!("log_setup:{guild}"), busy).await
+    }
+
     async fn golden(&mut self, guild: i64) -> Result<(), ApiError> {
         let busy = "the golden channel is being set up already; reload in a moment";
         self.alone(format!("catch_setup:{guild}"), busy).await
@@ -1626,8 +1631,9 @@ pub(crate) async fn module_part(
 }
 
 /// Every lock a setup run needs until its settings are saved: Channel Setup's draft lock, so a push
-/// waits, and the setup locks of the parts, of the golden channel and of the verification channel,
-/// so no other tab and not the bot makes a second set. `expected`: the config version the plan was made on.
+/// waits, and the setup locks of the parts, of the log channels, of the golden channel and of the
+/// verification channel, so no other tab and not the bot makes a second set.
+/// `expected`: the config version the plan was made on.
 pub(crate) async fn run_locks(
     st: &AppState,
     guild: i64,
@@ -1635,6 +1641,7 @@ pub(crate) async fn run_locks(
 ) -> Result<Held, ApiError> {
     let mut held = hold(st, guild, expected, true, true).await?;
     let alone = async {
+        held.log(guild).await?;
         held.verification(guild).await?;
         held.golden(guild).await
     }
@@ -1747,8 +1754,7 @@ async fn hold(
 pub(crate) async fn log_lock(st: &AppState, guild: i64, expected: i32) -> Result<Held, ApiError> {
     let mut held = Held(Some(st.db.begin().await?));
     let locked = async {
-        let busy = "the log channels are being made already; reload in a moment";
-        held.alone(format!("log_setup:{guild}"), busy).await?;
+        held.log(guild).await?;
         match store::current(&st.db, guild).await?.0 {
             cur if cur == expected => Ok(()),
             cur => Err(ApiError::Conflict(cur)),
@@ -3440,5 +3446,25 @@ mod tests {
         for more in [&[0, 0][..], &[2, 2], &[4, 4, 4], &[0, 15], &[5]] {
             assert!(!super::as_discord_made(&of(more)), "{more:?}");
         }
+    }
+
+    /// Auto Setup and "Set up log channels" never make the log channels beside each other.
+    #[tokio::test]
+    async fn a_setup_run_and_the_log_button_wait_for_each_other() {
+        let base = 9_963_000_000;
+        let Some((st, mut s, g)) = crate::api::g3_handler_tests::setup(base).await else {
+            return;
+        };
+        (s.stepped_up, s.step_up_guild) = (true, Some(g));
+        let version = store::current(&st.db, g).await.unwrap().0;
+        let run = run_locks(&st, g, Some(version)).await.unwrap();
+        let b = serde_json::from_value(json!({"expected_version": version})).unwrap();
+        let button = log_setup(State(st.clone()), s, Path(g), Json(b)).await;
+        run.done().await;
+        assert!(matches!(button, Err(ApiError::Busy(_))), "{button:?}");
+        let button = log_lock(&st, g, version).await.unwrap();
+        let run = run_locks(&st, g, Some(version)).await.map(drop);
+        button.done().await;
+        assert!(matches!(run, Err(ApiError::Busy(_))), "{run:?}");
     }
 }
