@@ -35,7 +35,7 @@ use twilight_model::{
     },
     http::permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
     id::{
-        marker::{GuildMarker, RoleMarker, UserMarker},
+        marker::{GenericMarker, GuildMarker, RoleMarker, UserMarker},
         Id,
     },
 };
@@ -805,402 +805,33 @@ async fn guard_perms(
         }),
         _ => false,
     });
-    let trusted = std::sync::atomic::AtomicBool::new(false);
-    // Asked only once the entry is a guarded change. None: exempt; Some(true): unread, so the
-    // change is undone but nobody punished (owner decision).
-    let spared = || async {
-        let exempt = if q_role {
-            match app.guild_info(gid).await {
-                Ok(info) => app.level(gid, info.owner, actor).await.map(|l| match l {
-                    permits::Level::Owner | permits::Level::ExtraOwner => true,
-                    permits::Level::TrustedAdmin => {
-                        trusted.store(true, std::sync::atomic::Ordering::Relaxed);
-                        false
-                    }
-                    _ => false,
-                }),
-                Err(e) => Err(e),
-            }
-        } else if grant {
-            app.is_immune(gid, actor).await
-        } else {
-            app.whitelisted(gid, actor, "antinuke").await
-        };
-        match exempt {
-            Ok(true) => None,
-            Ok(false) => Some(trusted.load(std::sync::atomic::Ordering::Relaxed)),
-            Err(e) => {
-                tracing::warn!(
-                    ?e,
-                    "anti-nuke exemption lookup failed, undoing without punishment"
-                );
-                Some(true)
-            }
-        }
+    let guard = Guard {
+        app,
+        e,
+        gid,
+        target,
+        actor,
+        q_role,
+        grant,
     };
-    let gained = |old: Option<Permissions>, new: Option<Permissions>| {
-        let bits = |p: Option<Permissions>| p.map_or(0, |p| p.bits());
-        gained_dangerous(bits(old), bits(new)).then(|| old.unwrap_or(Permissions::empty()))
+    let found = match e.action_type {
+        A::RoleCreate => guard.role_create().await?,
+        A::RoleUpdate => guard.role_update().await?,
+        A::MemberRoleUpdate => guard.member_roles().await?,
+        A::BotAdd => guard.bot_add().await?,
+        A::ChannelCreate => guard.channel_create().await?,
+        A::ChannelOverwriteCreate | A::ChannelOverwriteUpdate => guard.overwrite().await?,
+        A::GuildUpdate if an.vanity_guard => guard.vanity().await?,
+        _ => None,
     };
-    // The undo; a failed one is logged and the actor is still quarantined.
-    let mut undo: Result<()> = Ok(());
-    // A later change already replaced the entry's value: setting back would undo that one too.
-    let mut skipped = false;
-    let mut unsure;
-    let mut keep_bits = None;
-    let why = match e.action_type {
-        A::RoleCreate => {
-            if !e.changes.iter().any(|c| matches!(c, AuditLogChange::Permissions { new, .. } if gained(None, *new).is_some())) {
-                return Ok(());
-            }
-            unsure = match spared().await {
-                None => return Ok(()),
-                Some(u) => u,
-            };
-            // A bot's own role is judged on its BotAdd entry, by who added the bot: this entry
-            // may name the bot. Unread, the role is emptied but nobody punished.
-            match async { anyhow::Ok(app.http.roles(gid).await?.models().await?) }.await {
-                Ok(roles) => {
-                    let bot_own = |r: &twilight_model::guild::Role| {
-                        r.id == target.cast() && r.tags.as_ref().is_some_and(|t| t.bot_id.is_some())
-                    };
-                    if roles.iter().any(bot_own) {
-                        return Ok(());
-                    }
-                    // Only the dangerous bits it still holds go: a catch-up has no age limit, and a
-                    // later change by someone else must stay.
-                    // Deleted since: nothing to undo, and nothing "changed again" to log.
-                    let Some(now) = roles
-                        .iter()
-                        .find(|r| r.id == target.cast())
-                        .map(|r| r.permissions.bits())
-                    else {
-                        return Ok(());
-                    };
-                    keep_bits = Some(now & !brim_antinuke::DANGEROUS_PERMS);
-                    skipped = !has_dangerous(now);
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        ?err,
-                        "reading the new role failed, emptying it without punishment"
-                    );
-                    unsure = true;
-                }
-            }
-            if !skipped {
-                // Unread, every permission goes.
-                let rest = Permissions::from_bits_retain(keep_bits.unwrap_or(0));
-                undo = app
-                    .http
-                    .update_role(gid, target.cast())
-                    .permissions(rest)
-                    .await
-                    .map(drop)
-                    .map_err(Into::into);
-            }
-            "created a role with dangerous permissions"
-        }
-        A::RoleUpdate => {
-            let Some((old, new)) = e.changes.iter().find_map(|c| match c {
-                AuditLogChange::Permissions { old, new } => gained(*old, *new).map(|o| (o, *new)),
-                _ => None,
-            }) else {
-                return Ok(());
-            };
-            // Mention @everyone alone on a staff permit role (not a main role) is allowed, as on
-            // the security score. Unread staff roles count as none.
-            let added = new.map_or(0, |n| n.bits()) & !old.bits();
-            if added & brim_antinuke::STAFF_DANGEROUS == 0 {
-                let staff = brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64).await;
-                let main = app
-                    .cfg(gid.get())
-                    .await
-                    .map(|c| c.lockdown.main_roles.clone());
-                if staff.is_ok_and(|s| s.contains(&(target.get() as i64)))
-                    && main.is_ok_and(|m| !m.contains(&target.cast()))
-                {
-                    return Ok(());
-                }
-            }
-            unsure = match spared().await {
-                None => return Ok(()),
-                Some(u) => u,
-            };
-            undo = async {
-                let roles = app.http.roles(gid).await?.models().await?;
-                let now = roles
-                    .iter()
-                    .find(|r| r.id == target.cast())
-                    .map(|r| r.permissions);
-                if now != new {
-                    skipped = true;
-                    return Ok(());
-                }
-                app.http
-                    .update_role(gid, target.cast())
-                    .permissions(old)
-                    .await?;
-                Ok(())
-            }
-            .await;
-            "gave a role dangerous permissions"
-        }
-        A::MemberRoleUpdate => {
-            let given = roles_changed(e, true);
-            if given.is_empty() {
-                return Ok(());
-            }
-            // Only Discord gives a managed role, and it cannot be taken off (a bot's own role is
-            // judged on its BotAdd entry). Fails closed: unread, every given role is taken back.
-            let (added, unread) = match dangerous_given(app, gid, &given).await {
-                Ok(added) => (added, false),
-                Err(err) => {
-                    tracing::warn!(
-                        ?err,
-                        "reading the given roles failed, taking them back without punishment"
-                    );
-                    (given, true)
-                }
-            };
-            if added.is_empty() {
-                return Ok(());
-            }
-            unsure = match spared().await {
-                None => return Ok(()),
-                Some(u) => u || unread,
-            };
-            // Each role on its own: unread, the list may hold a managed role Discord refuses, and
-            // that must not keep the dangerous ones after it.
-            for r in added {
-                if let Err(err) = app
-                    .http
-                    .remove_guild_member_role(gid, target.cast(), r)
-                    .await
-                {
-                    undo = Err(err.into());
-                }
-            }
-            "gave a member a role with dangerous permissions"
-        }
-        A::BotAdd => {
-            // The bot's own role, made with the bot; its RoleCreate entry is skipped above.
-            // Unread, staff are told to check the bot: an error must not pass as "no dangerous role".
-            // Read again once after a while: the role may not be listed yet when the entry comes.
-            let mut found = bot_role(app, gid, target.cast()).await;
-            if !matches!(found, Ok(Some(_))) {
-                tokio::time::sleep(BOT_ROLE_RETRY).await;
-                found = bot_role(app, gid, target.cast()).await;
-            }
-            let found = match found {
-                Ok(Some(r)) => r,
-                // Still not listed after the second read: unchecked, as for an error.
-                res => {
-                    tracing::warn!(?res, "reading a new bot's role failed");
-                    if spared().await.is_none() {
-                        return Ok(());
-                    }
-                    let action =
-                        "not checked: the bot's role could not be read. Check its permissions";
-                    return undone_log(app, gid, actor, Some(target.cast()), "added a bot", action)
-                        .await;
-                }
-            };
-            let (role, perms) = found;
-            if !has_dangerous(perms) {
-                return Ok(());
-            }
-            unsure = match spared().await {
-                None => return Ok(()),
-                Some(u) => u,
-            };
-            undo = app
-                .http
-                .update_role(gid, role)
-                .permissions(Permissions::empty())
-                .reason("Anti-nuke: only an Owner, Extra Owner or Trusted Admin adds a bot with dangerous permissions")
-                .await
-                .map(drop)
-                .map_err(Into::into);
-            "added a bot with dangerous permissions"
-        }
-        A::ChannelCreate => {
-            // A channel can be made with its overwrites (S22): Discord logs them in the create
-            // entry, not as overwrite entries, so the grant guard reads them here.
-            use twilight_model::channel::permission_overwrite::PermissionOverwriteType as K;
-            let given: Vec<(Id<twilight_model::id::marker::GenericMarker>, K)> = e
-                .changes
-                .iter()
-                .find_map(|c| match c {
-                    AuditLogChange::PermissionOverwrites {
-                        new: Some(list), ..
-                    } => Some(list),
-                    _ => None,
-                })
-                .into_iter()
-                .flatten()
-                .filter(|o| has_dangerous(o.allow.bits()))
-                .map(|o| (o.id, o.kind))
-                .collect();
-            if given.is_empty() {
-                return Ok(());
-            }
-            let channel = target.cast();
-            // The category's overwrites: a channel made in a category copies them, so only what
-            // the new channel gives beyond its category is a grant.
-            let live = async {
-                let c = app.http.channel(channel).await?.model().await?;
-                let parent = match c.parent_id {
-                    Some(p) => {
-                        app.http
-                            .channel(p)
-                            .await?
-                            .model()
-                            .await?
-                            .permission_overwrites
-                    }
-                    None => None,
-                };
-                anyhow::Ok((
-                    c.permission_overwrites.unwrap_or_default(),
-                    parent.unwrap_or_default(),
-                ))
-            }
-            .await;
-            let danger = Permissions::from_bits_retain(brim_antinuke::DANGEROUS_PERMS);
-            // Only the new dangerous bits each overwrite still holds go; its other bits stay.
-            let left: Vec<_> = match &live {
-                Ok((l, parent)) => l
-                    .iter()
-                    .filter(|o| given.contains(&(o.id, o.kind)))
-                    .filter_map(|o| {
-                        let had = parent
-                            .iter()
-                            .find(|p| (p.id, p.kind) == (o.id, o.kind))
-                            .map_or(Permissions::empty(), |p| p.allow);
-                        let extra = (o.allow & danger) - had;
-                        (!extra.is_empty()).then_some((*o, extra))
-                    })
-                    .collect(),
-                Err(_) => vec![],
-            };
-            // Taken off already (an overwrite entry of the same channel) or deleted: nothing to do.
-            if live.is_ok() && left.is_empty() {
-                return Ok(());
-            }
-            unsure = match spared().await {
-                None => return Ok(()),
-                Some(u) => u,
-            };
-            undo = async {
-                live?;
-                for (o, extra) in left {
-                    let o = PermissionOverwrite {
-                        id: o.id,
-                        kind: match o.kind {
-                            K::Member => PermissionOverwriteType::Member,
-                            _ => PermissionOverwriteType::Role,
-                        },
-                        allow: Some(o.allow - extra),
-                        deny: Some(o.deny),
-                    };
-                    crate::live::put_overwrite(app, gid, channel, &o, None).await?;
-                }
-                anyhow::Ok(())
-            }
-            .await;
-            "made a channel that gives a role or member dangerous permissions"
-        }
-        A::ChannelOverwriteCreate | A::ChannelOverwriteUpdate => {
-            // Any role or member (owner 2026-11-15); "1" is a member overwrite, "0" a role one.
-            let Some((id, kind)) = e.options.as_ref().and_then(|o| match o.kind.as_deref() {
-                Some("0") => Some((o.id?, PermissionOverwriteType::Role)),
-                Some("1") => Some((o.id?, PermissionOverwriteType::Member)),
-                _ => None,
-            }) else {
-                return Ok(());
-            };
-            let Some((old, new)) = e.changes.iter().find_map(|c| match c {
-                AuditLogChange::Allow { old, new } => gained(*old, *new).map(|o| (o, *new)),
-                _ => None,
-            }) else {
-                return Ok(());
-            };
-            unsure = match spared().await {
-                None => return Ok(()),
-                Some(u) => u,
-            };
-            let channel = target.cast();
-            undo = async {
-                let now = app
-                    .http
-                    .channel(channel)
-                    .await?
-                    .model()
-                    .await?
-                    .permission_overwrites
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|o| {
-                        use twilight_model::channel::permission_overwrite::PermissionOverwriteType as K;
-                        let member = matches!(kind, PermissionOverwriteType::Member);
-                        o.id == id && (o.kind == K::Member) == member
-                    });
-                if now.as_ref().map(|o| o.allow) != new {
-                    skipped = true;
-                    return Ok(());
-                }
-                if e.action_type == A::ChannelOverwriteCreate {
-                    let of = match kind {
-                        PermissionOverwriteType::Member => Of::Member(id.cast()),
-                        _ => Of::Role(id.cast()),
-                    };
-                    crate::live::drop_overwrite(app, gid, channel, of, None).await?;
-                    return Ok(());
-                }
-                // Keep the overwrite's current denies; only the allow change is undone.
-                let deny = now.map(|o| o.deny);
-                let o = PermissionOverwrite {
-                    id,
-                    kind,
-                    allow: Some(old),
-                    deny,
-                };
-                crate::live::put_overwrite(app, gid, channel, &o, None).await?;
-                Ok(())
-            }
-            .await;
-            "gave a role or member dangerous channel permissions"
-        }
-        A::GuildUpdate if an.vanity_guard => {
-            let Some(old) = e.changes.iter().find_map(|c| match c {
-                AuditLogChange::VanityUrlCode { old, .. } => Some(old.clone()),
-                _ => None,
-            }) else {
-                return Ok(());
-            };
-            unsure = match spared().await {
-                None => return Ok(()),
-                Some(u) => u,
-            };
-            // twilight has no vanity route, so this is a raw PATCH (needs Manage Server).
-            undo = match old {
-                Some(code) => {
-                    async {
-                        let req =
-                            RequestBuilder::raw(Method::Patch, format!("guilds/{gid}/vanity-url"))
-                                .json(&json!({ "code": code }))
-                                .build()?;
-                        app.http.request::<()>(req).await?;
-                        anyhow::Ok(())
-                    }
-                    .await
-                }
-                None => Err(anyhow::anyhow!("the server had no vanity URL before")),
-            };
-            "changed the vanity URL"
-        }
-        _ => return Ok(()),
+    let Some(Guarded {
+        why,
+        undo,
+        skipped,
+        doubt,
+    }) = found
+    else {
+        return Ok(());
     };
     let failed = undo.err().map(|err| {
         tracing::warn!(?err, why, "undoing a guarded change failed");
@@ -1216,7 +847,7 @@ async fn guard_perms(
             .map(|id| id.cast()),
         _ => None,
     };
-    let quiet = unsure || !punish;
+    let quiet = doubt != Doubt::No || !punish;
     // A reaction-role or sticky bot gives the role again at once: log each loop once (as permit roles).
     let mut repeats = String::new();
     if quiet && failed.is_none() && e.action_type == A::MemberRoleUpdate {
@@ -1247,8 +878,8 @@ async fn guard_perms(
         if let Err(err) = logged {
             tracing::warn!(?err, "anti-nuke log failed");
         }
-    } else if unsure {
-        let action = if trusted.load(std::sync::atomic::Ordering::Relaxed) {
+    } else if doubt != Doubt::No {
+        let action = if doubt == Doubt::TrustedAdmin {
             format!("undone: only an Owner or Extra Owner gives the quarantine role permissions. A Trusted Admin is never punished.{repeats}")
         } else {
             format!(
@@ -1260,6 +891,524 @@ async fn guard_perms(
         return undone_log(app, gid, actor, member, why, &format!("{OFF}.{repeats}")).await;
     }
     quarantine_and_revert(app, gid, actor, why).await
+}
+
+/// Why a guarded change is undone but its actor not punished.
+#[derive(Clone, Copy, PartialEq)]
+enum Doubt {
+    No,
+    /// A level or a role could not be read.
+    Unread,
+    /// A Trusted Admin gave the quarantine role power.
+    TrustedAdmin,
+}
+
+/// A guarded change by someone who may not make it.
+struct Guarded {
+    why: &'static str,
+    /// The undo; a failed one is logged and the actor is still quarantined.
+    undo: Result<()>,
+    /// A later change already replaced the entry's value: setting back would undo that one too.
+    skipped: bool,
+    doubt: Doubt,
+}
+
+/// The dangerous permissions `new` has over `old`: gives `old`.
+fn gained(old: Option<Permissions>, new: Option<Permissions>) -> Option<Permissions> {
+    let bits = |p: Option<Permissions>| p.map_or(0, |p| p.bits());
+    gained_dangerous(bits(old), bits(new)).then(|| old.unwrap_or(Permissions::empty()))
+}
+
+/// One audit entry under [`guard_perms`]. Each guard gives None for a change it allows.
+struct Guard<'a> {
+    app: &'a App,
+    e: &'a AuditLogEntry,
+    gid: Id<GuildMarker>,
+    target: Id<GenericMarker>,
+    actor: Id<UserMarker>,
+    /// The change gives the quarantine role power.
+    q_role: bool,
+    /// The change gives permissions; else it is the vanity URL.
+    grant: bool,
+}
+
+impl Guard<'_> {
+    /// Asked only once the entry is a guarded change. None: the actor may do it. Unread, the change
+    /// is undone but nobody punished (owner decision).
+    async fn spared(&self) -> Option<Doubt> {
+        let &Self {
+            app, gid, actor, ..
+        } = self;
+        let exempt = if self.q_role {
+            match app.guild_info(gid).await {
+                Ok(info) => match app.level(gid, info.owner, actor).await {
+                    Ok(permits::Level::TrustedAdmin) => return Some(Doubt::TrustedAdmin),
+                    level => level
+                        .map(|l| matches!(l, permits::Level::Owner | permits::Level::ExtraOwner)),
+                },
+                Err(e) => Err(e),
+            }
+        } else if self.grant {
+            app.is_immune(gid, actor).await
+        } else {
+            app.whitelisted(gid, actor, "antinuke").await
+        };
+        match exempt {
+            Ok(true) => None,
+            Ok(false) => Some(Doubt::No),
+            Err(e) => {
+                tracing::warn!(
+                    ?e,
+                    "anti-nuke exemption lookup failed, undoing without punishment"
+                );
+                Some(Doubt::Unread)
+            }
+        }
+    }
+
+    /// A new role with dangerous permissions.
+    async fn role_create(&self) -> Result<Option<Guarded>> {
+        let &Self {
+            app,
+            e,
+            gid,
+            target,
+            ..
+        } = self;
+        if !e.changes.iter().any(|c| matches!(c, AuditLogChange::Permissions { new, .. } if gained(None, *new).is_some())) {
+            return Ok(None);
+        }
+        let Some(mut doubt) = self.spared().await else {
+            return Ok(None);
+        };
+        let mut keep_bits = None;
+        let mut skipped = false;
+        // A bot's own role is judged on its BotAdd entry, by who added the bot: this entry
+        // may name the bot. Unread, the role is emptied but nobody punished.
+        match async { anyhow::Ok(app.http.roles(gid).await?.models().await?) }.await {
+            Ok(roles) => {
+                let bot_own = |r: &twilight_model::guild::Role| {
+                    r.id == target.cast() && r.tags.as_ref().is_some_and(|t| t.bot_id.is_some())
+                };
+                if roles.iter().any(bot_own) {
+                    return Ok(None);
+                }
+                // Only the dangerous bits it still holds go: a catch-up has no age limit, and a
+                // later change by someone else must stay.
+                // Deleted since: nothing to undo, and nothing "changed again" to log.
+                let Some(now) = roles
+                    .iter()
+                    .find(|r| r.id == target.cast())
+                    .map(|r| r.permissions.bits())
+                else {
+                    return Ok(None);
+                };
+                keep_bits = Some(now & !brim_antinuke::DANGEROUS_PERMS);
+                skipped = !has_dangerous(now);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    ?err,
+                    "reading the new role failed, emptying it without punishment"
+                );
+                doubt = Doubt::Unread;
+            }
+        }
+        let mut undo = Ok(());
+        if !skipped {
+            // Unread, every permission goes.
+            let rest = Permissions::from_bits_retain(keep_bits.unwrap_or(0));
+            undo = app
+                .http
+                .update_role(gid, target.cast())
+                .permissions(rest)
+                .await
+                .map(drop)
+                .map_err(Into::into);
+        }
+        Ok(Some(Guarded {
+            why: "created a role with dangerous permissions",
+            undo,
+            skipped,
+            doubt,
+        }))
+    }
+
+    /// A role that got dangerous permissions.
+    async fn role_update(&self) -> Result<Option<Guarded>> {
+        let &Self {
+            app,
+            e,
+            gid,
+            target,
+            ..
+        } = self;
+        let Some((old, new)) = e.changes.iter().find_map(|c| match c {
+            AuditLogChange::Permissions { old, new } => gained(*old, *new).map(|o| (o, *new)),
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        // Mention @everyone alone on a staff permit role (not a main role) is allowed, as on
+        // the security score. Unread staff roles count as none.
+        let added = new.map_or(0, |n| n.bits()) & !old.bits();
+        if added & brim_antinuke::STAFF_DANGEROUS == 0 {
+            let staff = brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64).await;
+            let main = app
+                .cfg(gid.get())
+                .await
+                .map(|c| c.lockdown.main_roles.clone());
+            if staff.is_ok_and(|s| s.contains(&(target.get() as i64)))
+                && main.is_ok_and(|m| !m.contains(&target.cast()))
+            {
+                return Ok(None);
+            }
+        }
+        let Some(doubt) = self.spared().await else {
+            return Ok(None);
+        };
+        let mut skipped = false;
+        let undo = async {
+            let roles = app.http.roles(gid).await?.models().await?;
+            let now = roles
+                .iter()
+                .find(|r| r.id == target.cast())
+                .map(|r| r.permissions);
+            if now != new {
+                skipped = true;
+                return Ok(());
+            }
+            app.http
+                .update_role(gid, target.cast())
+                .permissions(old)
+                .await?;
+            Ok(())
+        }
+        .await;
+        Ok(Some(Guarded {
+            why: "gave a role dangerous permissions",
+            undo,
+            skipped,
+            doubt,
+        }))
+    }
+
+    /// A member who got a role with dangerous permissions.
+    async fn member_roles(&self) -> Result<Option<Guarded>> {
+        let &Self {
+            app,
+            e,
+            gid,
+            target,
+            ..
+        } = self;
+        let given = roles_changed(e, true);
+        if given.is_empty() {
+            return Ok(None);
+        }
+        // Only Discord gives a managed role, and it cannot be taken off (a bot's own role is
+        // judged on its BotAdd entry). Fails closed: unread, every given role is taken back.
+        let (added, unread) = match dangerous_given(app, gid, &given).await {
+            Ok(added) => (added, false),
+            Err(err) => {
+                tracing::warn!(
+                    ?err,
+                    "reading the given roles failed, taking them back without punishment"
+                );
+                (given, true)
+            }
+        };
+        if added.is_empty() {
+            return Ok(None);
+        }
+        let Some(mut doubt) = self.spared().await else {
+            return Ok(None);
+        };
+        if unread {
+            doubt = Doubt::Unread;
+        }
+        let mut undo = Ok(());
+        // Each role on its own: unread, the list may hold a managed role Discord refuses, and
+        // that must not keep the dangerous ones after it.
+        for r in added {
+            if let Err(err) = app
+                .http
+                .remove_guild_member_role(gid, target.cast(), r)
+                .await
+            {
+                undo = Err(err.into());
+            }
+        }
+        Ok(Some(Guarded {
+            why: "gave a member a role with dangerous permissions",
+            undo,
+            skipped: false,
+            doubt,
+        }))
+    }
+
+    /// A new bot whose own role has dangerous permissions.
+    async fn bot_add(&self) -> Result<Option<Guarded>> {
+        let &Self {
+            app,
+            gid,
+            target,
+            actor,
+            ..
+        } = self;
+        // The bot's own role, made with the bot; its RoleCreate entry is skipped above.
+        // Unread, staff are told to check the bot: an error must not pass as "no dangerous role".
+        // Read again once after a while: the role may not be listed yet when the entry comes.
+        let mut found = bot_role(app, gid, target.cast()).await;
+        if !matches!(found, Ok(Some(_))) {
+            tokio::time::sleep(BOT_ROLE_RETRY).await;
+            found = bot_role(app, gid, target.cast()).await;
+        }
+        let found = match found {
+            Ok(Some(r)) => r,
+            // Still not listed after the second read: unchecked, as for an error.
+            res => {
+                tracing::warn!(?res, "reading a new bot's role failed");
+                if self.spared().await.is_none() {
+                    return Ok(None);
+                }
+                let action = "not checked: the bot's role could not be read. Check its permissions";
+                undone_log(app, gid, actor, Some(target.cast()), "added a bot", action).await?;
+                return Ok(None);
+            }
+        };
+        let (role, perms) = found;
+        if !has_dangerous(perms) {
+            return Ok(None);
+        }
+        let Some(doubt) = self.spared().await else {
+            return Ok(None);
+        };
+        let undo = app
+                .http
+                .update_role(gid, role)
+                .permissions(Permissions::empty())
+                .reason("Anti-nuke: only an Owner, Extra Owner or Trusted Admin adds a bot with dangerous permissions")
+                .await
+                .map(drop)
+                .map_err(Into::into);
+        Ok(Some(Guarded {
+            why: "added a bot with dangerous permissions",
+            undo,
+            skipped: false,
+            doubt,
+        }))
+    }
+
+    /// A new channel that gives dangerous permissions beyond its category.
+    async fn channel_create(&self) -> Result<Option<Guarded>> {
+        let &Self {
+            app,
+            e,
+            gid,
+            target,
+            ..
+        } = self;
+        // A channel can be made with its overwrites (S22): Discord logs them in the create
+        // entry, not as overwrite entries, so the grant guard reads them here.
+        use twilight_model::channel::permission_overwrite::PermissionOverwriteType as K;
+        let given: Vec<(Id<GenericMarker>, K)> = e
+            .changes
+            .iter()
+            .find_map(|c| match c {
+                AuditLogChange::PermissionOverwrites {
+                    new: Some(list), ..
+                } => Some(list),
+                _ => None,
+            })
+            .into_iter()
+            .flatten()
+            .filter(|o| has_dangerous(o.allow.bits()))
+            .map(|o| (o.id, o.kind))
+            .collect();
+        if given.is_empty() {
+            return Ok(None);
+        }
+        let channel = target.cast();
+        // The category's overwrites: a channel made in a category copies them, so only what
+        // the new channel gives beyond its category is a grant.
+        let live = async {
+            let c = app.http.channel(channel).await?.model().await?;
+            let parent = match c.parent_id {
+                Some(p) => {
+                    app.http
+                        .channel(p)
+                        .await?
+                        .model()
+                        .await?
+                        .permission_overwrites
+                }
+                None => None,
+            };
+            anyhow::Ok((
+                c.permission_overwrites.unwrap_or_default(),
+                parent.unwrap_or_default(),
+            ))
+        }
+        .await;
+        let danger = Permissions::from_bits_retain(brim_antinuke::DANGEROUS_PERMS);
+        // Only the new dangerous bits each overwrite still holds go; its other bits stay.
+        let left: Vec<_> = match &live {
+            Ok((l, parent)) => l
+                .iter()
+                .filter(|o| given.contains(&(o.id, o.kind)))
+                .filter_map(|o| {
+                    let had = parent
+                        .iter()
+                        .find(|p| (p.id, p.kind) == (o.id, o.kind))
+                        .map_or(Permissions::empty(), |p| p.allow);
+                    let extra = (o.allow & danger) - had;
+                    (!extra.is_empty()).then_some((*o, extra))
+                })
+                .collect(),
+            Err(_) => vec![],
+        };
+        // Taken off already (an overwrite entry of the same channel) or deleted: nothing to do.
+        if live.is_ok() && left.is_empty() {
+            return Ok(None);
+        }
+        let Some(doubt) = self.spared().await else {
+            return Ok(None);
+        };
+        let undo = async {
+            live?;
+            for (o, extra) in left {
+                let o = PermissionOverwrite {
+                    id: o.id,
+                    kind: match o.kind {
+                        K::Member => PermissionOverwriteType::Member,
+                        _ => PermissionOverwriteType::Role,
+                    },
+                    allow: Some(o.allow - extra),
+                    deny: Some(o.deny),
+                };
+                crate::live::put_overwrite(app, gid, channel, &o, None).await?;
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        Ok(Some(Guarded {
+            why: "made a channel that gives a role or member dangerous permissions",
+            undo,
+            skipped: false,
+            doubt,
+        }))
+    }
+
+    /// A channel overwrite that gives dangerous permissions.
+    async fn overwrite(&self) -> Result<Option<Guarded>> {
+        let &Self {
+            app,
+            e,
+            gid,
+            target,
+            ..
+        } = self;
+        // Any role or member (owner 2026-11-15); "1" is a member overwrite, "0" a role one.
+        let Some((id, kind)) = e.options.as_ref().and_then(|o| match o.kind.as_deref() {
+            Some("0") => Some((o.id?, PermissionOverwriteType::Role)),
+            Some("1") => Some((o.id?, PermissionOverwriteType::Member)),
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let Some((old, new)) = e.changes.iter().find_map(|c| match c {
+            AuditLogChange::Allow { old, new } => gained(*old, *new).map(|o| (o, *new)),
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let Some(doubt) = self.spared().await else {
+            return Ok(None);
+        };
+        let channel = target.cast();
+        let mut skipped = false;
+        let undo = async {
+            let now = app
+                .http
+                .channel(channel)
+                .await?
+                .model()
+                .await?
+                .permission_overwrites
+                .unwrap_or_default()
+                .into_iter()
+                .find(|o| {
+                    use twilight_model::channel::permission_overwrite::PermissionOverwriteType as K;
+                    let member = matches!(kind, PermissionOverwriteType::Member);
+                    o.id == id && (o.kind == K::Member) == member
+                });
+            if now.as_ref().map(|o| o.allow) != new {
+                skipped = true;
+                return Ok(());
+            }
+            if e.action_type == A::ChannelOverwriteCreate {
+                let of = match kind {
+                    PermissionOverwriteType::Member => Of::Member(id.cast()),
+                    _ => Of::Role(id.cast()),
+                };
+                crate::live::drop_overwrite(app, gid, channel, of, None).await?;
+                return Ok(());
+            }
+            // Keep the overwrite's current denies; only the allow change is undone.
+            let deny = now.map(|o| o.deny);
+            let o = PermissionOverwrite {
+                id,
+                kind,
+                allow: Some(old),
+                deny,
+            };
+            crate::live::put_overwrite(app, gid, channel, &o, None).await?;
+            Ok(())
+        }
+        .await;
+        Ok(Some(Guarded {
+            why: "gave a role or member dangerous channel permissions",
+            undo,
+            skipped,
+            doubt,
+        }))
+    }
+
+    /// A changed vanity URL.
+    async fn vanity(&self) -> Result<Option<Guarded>> {
+        let &Self { app, e, gid, .. } = self;
+        let Some(old) = e.changes.iter().find_map(|c| match c {
+            AuditLogChange::VanityUrlCode { old, .. } => Some(old.clone()),
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let Some(doubt) = self.spared().await else {
+            return Ok(None);
+        };
+        // twilight has no vanity route, so this is a raw PATCH (needs Manage Server).
+        let undo = match old {
+            Some(code) => {
+                async {
+                    let req =
+                        RequestBuilder::raw(Method::Patch, format!("guilds/{gid}/vanity-url"))
+                            .json(&json!({ "code": code }))
+                            .build()?;
+                    app.http.request::<()>(req).await?;
+                    anyhow::Ok(())
+                }
+                .await
+            }
+            None => Err(anyhow::anyhow!("the server had no vanity URL before")),
+        };
+        Ok(Some(Guarded {
+            why: "changed the vanity URL",
+            undo,
+            skipped: false,
+            doubt,
+        }))
+    }
 }
 
 /// A kick, ban or timeout done outside Brim to someone the actor does not outrank (owner decision
