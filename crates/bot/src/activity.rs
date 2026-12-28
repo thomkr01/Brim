@@ -67,7 +67,9 @@ async fn thread_refused(
                     .channel_scope(gid, parent)
                     .await
                     .unwrap_or((parent, None));
-                wl.partner_channels.contains(&p) || wl.invites.covers(owner, p, category, None)
+                wl.partner_channels.contains(&p)
+                    || wl.invites.covers(owner, p, category, None)
+                    || app.is_immune(gid, owner).await?
             }
         };
         if !exempt {
@@ -691,6 +693,41 @@ mod tests {
             1,
             "the owner's rename is deleted"
         );
+        t.cleanup().await;
+    }
+
+    fn new_thread(t: &T, user: u64, name: &str) -> Channel {
+        serde_json::from_value(json!({
+            "id": "41", "type": 11, "guild_id": t.g(0).to_string(), "parent_id": "7",
+            "owner_id": user.to_string(), "name": name, "newly_created": true,
+            "thread_metadata": {"archived": false, "auto_archive_duration": 60,
+                "archive_timestamp": "2026-01-01T00:00:00.000000+00:00", "locked": false},
+        }))
+        .unwrap()
+    }
+
+    /// An immune level is exempt from the invite filter in a thread name, as in a message.
+    #[tokio::test]
+    async fn a_trusted_admin_s_invite_thread_stays() {
+        let Some(t) = T::new(868).await else { return };
+        let gid = t.g(0);
+        let cfg = json!({"automod": {"enabled": true, "filters": {"invites": {"enabled": true}}}});
+        t.server_config(0, t.owner(), cfg).await;
+        t.exec("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, $1 + 7)")
+            .await;
+        t.set(|m| {
+            for u in [5, 7] {
+                m.members.insert((gid.get(), t.base + u), vec![]);
+            }
+        });
+        let thread = new_thread(&t, t.base + 7, "discord.gg/abcdef");
+        on_thread(&t.app, &thread).await.unwrap();
+        assert_eq!(t.calls("DELETE /channels/41"), 0, "the thread stays");
+        assert_eq!(t.calls("PATCH"), 0, "nobody timed out");
+        let _ = on_thread(&t.app, &new_thread(&t, t.base + 5, "discord.gg/abcdef")).await;
+        assert_eq!(t.calls("DELETE /channels/41"), 1, "another member's goes");
+        t.exec("DELETE FROM automod_strikes WHERE guild_id BETWEEN $1 AND $1 + 9")
+            .await;
         t.cleanup().await;
     }
 

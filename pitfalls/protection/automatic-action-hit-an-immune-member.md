@@ -16,6 +16,10 @@ Every message went into `Crowd::on_text` before the immunity check, so the owner
 
 An Owner, Extra Owner or Trusted Admin reaches a nuke run only when a whitelist lookup failed, but a level read of Ok(true) still undid their work, opened a quarantine case and counted towards panic. `REPORTED` took "stopped" only from a run that reports, so a retry that contained the actor sent no log and left "left free" set, and a second nuke in the hour was not reported. Each live run queued its own `nuke_revert` job, and an unread error ended the run before later actions were reverted. *Avoid:* `nuke_run` reads the level once per run: immune ends the run with one log and no revert, case or panic count; unread reverts, opens no quarantine case (`UNREAD`), and fails at the end (`LevelUnread`) after the revert-only passes. A non-reporting run that stops the actor logs it and sets `mark_stopped`. A run takes over a pending `nuke_revert` job of the same actor. The case line says "not saved" or "none" instead of a case 0, and `quarantine_actor` sends its log when the case insert fails.
 
+### An invite in a thread name punished an immune owner.
+
+The words and links reasons asked `whitelisted`, which holds for immune levels. The invite reason looked only at the two channel whitelists, so a Trusted Admin lost the thread and got a timeout. *Avoid:* each reason of a filter asks `is_immune`, also the one with its own whitelist. Test: `a_trusted_admin_s_invite_thread_stays`.
+
 ### The bot's own rows were undone like anyone's.
 
 `/revert actor:@Brim` lifted every quarantine the bot made, gave a nuking bot its managed role's Administrator back, and unbanned automatic bans.
