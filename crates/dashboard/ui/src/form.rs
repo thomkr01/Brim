@@ -1606,6 +1606,7 @@ pub fn Section(
                 // pass the conflict check and overwrite what the action changed.
                 match api("GET", &format!("/api/guilds/{g}/config"), None).await {
                     Ok(c) if !val.is_disposed() => {
+                        unread.set(c["unread"].as_array().is_some_and(|u| u.iter().any(|x| x == n.get_value().as_str())));
                         version.set(c["version"].as_i64().unwrap_or(v));
                         val.set(c["config"].clone());
                         orig.set(c["config"].clone());
@@ -1676,6 +1677,7 @@ pub fn Section(
         );
         names.sort();
         names.dedup();
+        let own = n.get_value();
         let reload = reload_save.clone();
         run_change(
             async move {
@@ -1698,6 +1700,9 @@ pub fn Section(
                             Err(e) => return Err(e),
                         };
                         done.push(s.clone());
+                        if *s == own {
+                            unread.try_set(false);
+                        }
                         // Only a stored section counts as saved: a refused or 2FA-held one keeps the
                         // Save bar, and a later section builds on the version this one made.
                         version.try_set(last["version"].as_i64().unwrap_or(0));
