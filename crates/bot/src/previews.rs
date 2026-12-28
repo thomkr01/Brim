@@ -435,7 +435,7 @@ pub async fn publish(pool: &PgPool) -> Result<()> {
 const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/antinuke/guards.rs", 1),
     ("bot/src/antinuke/report.rs", 1),
-    ("bot/src/appeals.rs", 3),
+    ("bot/src/appeals.rs", 4),
     ("bot/src/automod.rs", 1),
     ("bot/src/confirm.rs", 5),
     ("bot/src/datareq.rs", 1),
@@ -465,7 +465,7 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/tickets/commands.rs", 1),
     ("bot/src/tickets/dm.rs", 6),
     ("bot/src/tickets/mod.rs", 2),
-    ("bot/src/tickets/panel.rs", 7),
+    ("bot/src/tickets/panel.rs", 9),
     // The panel post, and the one-time edit of its buttons after a ticket type rename.
     ("bot/src/tickets/public.rs", 3),
     ("bot/src/tickets/staff.rs", 1),

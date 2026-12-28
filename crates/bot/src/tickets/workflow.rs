@@ -6,7 +6,7 @@ use super::*;
 
 pub(super) const PRIORITIES: [&str; 4] = ["low", "normal", "high", "urgent"];
 
-type Outcome = Result<Result<Option<Line>, Line>>;
+pub(super) type Outcome = Result<Result<Option<Line>, Line>>;
 
 pub(crate) async fn claim(
     app: &App,

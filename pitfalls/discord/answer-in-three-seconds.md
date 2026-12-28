@@ -8,6 +8,11 @@ Seen: Discord calls.
 
 ## Cases
 
+### A button answered after its own posts.
+
+The appeal reply form lifted the ban and sent the DM first; Claim, the type menu, Add Note and the giveaway claim posted a notice or a log first, and the type change also renamed the channel (Discord allows two renames in ten minutes). The press showed "This interaction failed" for a change that was made.
+*Avoid:* defer, then edit the answer (`tickets::panel::thinking`), or answer first and post after. Tests: `the_reply_form_answers_before_the_slow_calls`, `claim_and_type_answer_before_the_slow_calls`.
+
 ### A DM can be slow or refused.
 
 A DM before a punishment must not hold the punishment back; a DM to a bot is refused.

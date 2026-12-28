@@ -383,16 +383,20 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
         client.create_response(i.id, &i.token, &resp).await?;
         return Ok(true);
     }
-    let mut data = InteractionResponseData {
-        allowed_mentions: Some(AllowedMentions::default()),
-        ..Default::default()
-    };
     let (Some(gid), Some(actor_id)) = (i.guild_id, i.author_id()) else {
         return Ok(false);
     };
-    let kind = match decide(app, (gid, actor_id), id, act, &reply).await {
+    // The lift and the DM can take longer than Discord's 3 s.
+    let defer = InteractionResponse {
+        kind: InteractionResponseType::DeferredUpdateMessage,
+        data: None,
+    };
+    client.create_response(i.id, &i.token, &defer).await?;
+    let no = match decide(app, (gid, actor_id), id, act, &reply).await {
         Ok(Ok((line, color))) => {
-            if let Some(mut e) = i.message.as_ref().and_then(|m| m.embeds.first().cloned()) {
+            let mut edit = client.update_response(&i.token).components(Some(&[]));
+            let embed = i.message.as_ref().and_then(|m| m.embeds.first().cloned());
+            let embed = embed.map(|mut e| {
                 e.color = Some(color);
                 // Over 1024 or a 26th field, Discord refuses the update and the buttons stay.
                 if e.fields.len() < 25 {
@@ -402,33 +406,25 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                         value: line.chars().take(1024).collect(),
                     });
                 }
-                data.embeds = Some(vec![e]);
-            }
-            data.components = Some(vec![]);
-            InteractionResponseType::UpdateMessage
-        }
-        other => {
-            data.content = Some(match other {
-                Ok(Err(m)) => m,
-                Err(e) => {
-                    tracing::warn!(?e, "appeal decision failed");
-                    format!("Something went wrong: {}", crate::http_err::why(&e))
-                }
-                Ok(Ok(_)) => unreachable!(),
+                [e]
             });
-            data.flags = Some(MessageFlags::EPHEMERAL);
-            InteractionResponseType::ChannelMessageWithSource
+            if let Some(e) = &embed {
+                edit = edit.embeds(Some(e));
+            }
+            edit.await?;
+            return Ok(true);
+        }
+        Ok(Err(m)) => m,
+        Err(e) => {
+            tracing::warn!(?e, "appeal decision failed");
+            format!("Something went wrong: {}", crate::http_err::why(&e))
         }
     };
     client
-        .create_response(
-            i.id,
-            &i.token,
-            &InteractionResponse {
-                kind,
-                data: Some(data),
-            },
-        )
+        .create_followup(&i.token)
+        .content(&no)
+        .flags(MessageFlags::EPHEMERAL)
+        .allowed_mentions(Some(&AllowedMentions::default()))
         .await?;
     Ok(true)
 }
@@ -677,6 +673,50 @@ mod tests {
         t.set(|m| m.fail_put_5xx = false);
         t.exec("DELETE FROM appeals WHERE guild_id BETWEEN $1 AND $1 + 9")
             .await;
+    }
+
+    /// The press is answered before the lift and the DM, which can take longer than Discord's 3 s.
+    #[tokio::test]
+    async fn the_reply_form_answers_before_the_slow_calls() {
+        use crate::test_support::T;
+        use serde_json::json;
+        let Some(t) = T::new(34).await else { return };
+        let (g, user) = (t.g(0), t.base + 5);
+        t.server_config(0, t.owner(), json!({})).await;
+        t.exec("DELETE FROM appeals WHERE guild_id = $1").await;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO appeals (guild_id, user_id, username, kind, answers) VALUES ($1, $2, 'u', 'ban', '[]') RETURNING id",
+        )
+        .bind(g.get() as i64)
+        .bind(user as i64)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        let form = |by: u64| -> twilight_model::application::interaction::Interaction {
+            serde_json::from_value(json!({
+                "id": "5", "application_id": "1", "type": 5, "token": "tok", "version": 1,
+                "guild_id": g.to_string(), "channel_id": "1",
+                "data": {"custom_id": format!("appealm:{id}:deny"), "components": []},
+                "member": {"user": {"id": by.to_string(), "username": "o", "discriminator": "0", "avatar": null},
+                    "roles": [], "joined_at": "2020-01-01T00:00:00.000000+00:00",
+                    "deaf": false, "mute": false, "flags": 0, "permissions": "0"},
+                "entitlements": [], "authorizing_integration_owners": {}, "attachment_size_limit": 8388608
+            }))
+            .unwrap()
+        };
+        let at = |what: &str| {
+            let m = t.mock.lock().unwrap();
+            m.log.iter().position(|l| l.contains(what))
+        };
+        assert!(super::handle(&t.app, &form(t.owner())).await.unwrap());
+        let (answer, dm) = (at("/callback"), at("POST /users/@me/channels"));
+        assert!(dm.is_some() && answer < dm, "{answer:?} {dm:?}");
+        assert_eq!(t.calls("@original"), 1, "the log post gets the decision");
+        // A refusal stays private to the presser.
+        assert!(super::handle(&t.app, &form(t.owner())).await.unwrap());
+        assert_eq!(t.calls("already handled"), 1);
+        t.exec("DELETE FROM appeals WHERE guild_id = $1").await;
+        t.cleanup().await;
     }
 
     /// Brim lifted the timeout itself, so the member who then left is not told it may still be on.

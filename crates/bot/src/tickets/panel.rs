@@ -223,14 +223,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
             .await?;
         return Ok(true);
     }
-    let defer = InteractionResponse {
-        kind: InteractionResponseType::DeferredChannelMessageWithSource,
-        data: Some(InteractionResponseData {
-            flags: Some(MessageFlags::EPHEMERAL),
-            ..Default::default()
-        }),
-    };
-    client.create_response(i.id, &i.token, &defer).await?;
+    client.create_response(i.id, &i.token, &thinking()).await?;
     let answers = submitted.unwrap_or_default();
     let told = match open(app, gid, &cfg, &panel, kind, user, &member.roles, &answers).await {
         Ok(Ok(ch)) => said("reply.ticket.opened", &[("channel", &format!("<#{ch}>"))]).await,
@@ -622,6 +615,28 @@ pub(super) async fn shown_of(
     }
 }
 
+/// "Brim is thinking", seen by the presser alone, until the answer replaces it.
+fn thinking() -> InteractionResponse {
+    InteractionResponse {
+        kind: InteractionResponseType::DeferredChannelMessageWithSource,
+        data: Some(InteractionResponseData {
+            flags: Some(MessageFlags::EPHEMERAL),
+            ..Default::default()
+        }),
+    }
+}
+
+/// [`shown_of`] after a deferred answer, where an error must still be said.
+async fn done(app: &App, gid: Id<GuildMarker>, r: workflow::Outcome) -> crate::reply::Said {
+    match r {
+        Ok(r) => shown_of(app, gid, r).await,
+        Err(e) => {
+            tracing::warn!(?e, %gid, "a ticket button failed");
+            crate::reply::say(app, gid, "reply.ticket.error_generic", &[]).await
+        }
+    }
+}
+
 /// The staff buttons, menu and forms on a panel ticket's first message: staff only, except the
 /// member's own type pick.
 async fn staff_button(
@@ -649,27 +664,30 @@ async fn staff_button(
     // The member picks the type once, from the first message; staff change it any time.
     if what == "kindset" && (staff || user.id == here.user) {
         let kind = values.first().map_or("", String::as_str);
-        let r = workflow::set_kind(app, gid, ch, user.id, kind, staff).await?;
-        let s = shown_of(app, gid, r).await;
         let from_menu = i
             .message
             .as_ref()
-            .filter(|m| m.flags.is_some_and(|f| f.contains(MessageFlags::EPHEMERAL)));
-        let r = InteractionResponse {
-            kind: if from_menu.is_some() {
-                InteractionResponseType::UpdateMessage
-            } else {
-                InteractionResponseType::ChannelMessageWithSource
-            },
-            data: Some(InteractionResponseData {
-                content: Some(s.text).filter(|t| !t.is_empty()),
-                embeds: Some(s.embeds),
-                components: from_menu.map(|_| vec![]),
-                flags: from_menu.is_none().then_some(MessageFlags::EPHEMERAL),
-                ..Default::default()
-            }),
+            .is_some_and(|m| m.flags.is_some_and(|f| f.contains(MessageFlags::EPHEMERAL)));
+        // The rename and the posts can take longer than Discord's 3 s.
+        let defer = if from_menu {
+            InteractionResponse {
+                kind: InteractionResponseType::DeferredUpdateMessage,
+                data: None,
+            }
+        } else {
+            thinking()
         };
-        client.create_response(i.id, &i.token, &r).await?;
+        client.create_response(i.id, &i.token, &defer).await?;
+        let r = workflow::set_kind(app, gid, ch, user.id, kind, staff).await;
+        let s = done(app, gid, r).await;
+        let mut edit = client
+            .update_response(&i.token)
+            .content(Some(s.text.as_str()).filter(|t| !t.is_empty()))
+            .embeds(Some(&s.embeds));
+        if from_menu {
+            edit = edit.components(Some(&[]));
+        }
+        edit.await?;
         let msg = i
             .message
             .as_ref()
@@ -731,9 +749,13 @@ async fn staff_button(
         }
         "noteform" => {
             let log = cfg.tickets.log_channel;
-            let r = workflow::note_form(app, gid, &here, ch, user, &typed, log).await?;
+            client.create_response(i.id, &i.token, &thinking()).await?;
+            let r = workflow::note_form(app, gid, &here, ch, user, &typed, log).await;
+            let s = done(app, gid, r).await;
             client
-                .create_response(i.id, &i.token, &private(shown_of(app, gid, r).await))
+                .update_response(&i.token)
+                .content(Some(s.text.as_str()).filter(|t| !t.is_empty()))
+                .embeds(Some(&s.embeds))
                 .await?;
         }
         "prio" => {
@@ -786,17 +808,21 @@ async fn staff_button(
             client.create_response(i.id, &i.token, &r).await?;
         }
         _ => {
-            let r = workflow::claim(app, gid, ch, user.id).await?;
-            let mut reply = private(shown_of(app, gid, r).await);
+            client.create_response(i.id, &i.token, &thinking()).await?;
+            let r = workflow::claim(app, gid, ch, user.id).await;
+            let s = done(app, gid, r).await;
             // No type yet: staff get the same menu the member had (owner decision 11-15).
             let unset = workflow::kind_of(app, gid, ch).await?.is_none();
-            if let (true, Some(d)) = (unset && !cfg.tickets.types.is_empty(), reply.data.as_mut()) {
-                d.components = Some(vec![kind_menu(
-                    &cfg.tickets.types,
-                    "What is this ticket about?",
-                )]);
+            let menu = (unset && !cfg.tickets.types.is_empty())
+                .then(|| [kind_menu(&cfg.tickets.types, "What is this ticket about?")]);
+            let mut edit = client
+                .update_response(&i.token)
+                .content(Some(s.text.as_str()).filter(|t| !t.is_empty()))
+                .embeds(Some(&s.embeds));
+            if let Some(menu) = &menu {
+                edit = edit.components(Some(menu));
             }
-            client.create_response(i.id, &i.token, &reply).await?;
+            edit.await?;
             // Also after "already claimed": a claim by command left the old buttons.
             let msg = i.message.as_ref().map(|m| m.id);
             if let Err(e) = sync_intro(app, gid, ch, msg).await {
@@ -810,6 +836,53 @@ async fn staff_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Claim and a type change answer the press before their notice and log posts.
+    #[tokio::test]
+    async fn claim_and_type_answer_before_the_slow_calls() {
+        let Some(t) = crate::test_support::T::new(44).await else {
+            return;
+        };
+        let cfg =
+            serde_json::json!({"tickets": {"enabled": true, "category": "600", "types": ["Help"]}});
+        t.server_config(0, t.owner(), cfg).await;
+        let (gid, ch) = (t.g(0), t.base + 9);
+        t.exec("DELETE FROM tickets WHERE guild_id = $1").await;
+        t.exec(
+            "INSERT INTO tickets (guild_id, number, user_id, channel_id) VALUES ($1, 1, 7, $1 + 9)",
+        )
+        .await;
+        t.cache_channels(0, &[(600, 0), (ch, 600)]);
+        let press = |custom: &str, values: &[&str]| -> Interaction {
+            serde_json::from_value(serde_json::json!({
+                "id": "5", "application_id": "1", "type": 3, "token": "tok", "version": 1,
+                "guild_id": gid.to_string(), "channel": {"id": ch.to_string(), "type": 0},
+                "data": {"custom_id": custom, "component_type": if values.is_empty() { 2 } else { 3 }, "values": values},
+                "member": {"user": {"id": t.owner().to_string(), "username": "o", "discriminator": "0", "avatar": null},
+                    "roles": [], "joined_at": "2020-01-01T00:00:00.000000+00:00",
+                    "deaf": false, "mute": false, "flags": 0, "permissions": "0"},
+                "entitlements": [], "authorizing_integration_owners": {}, "attachment_size_limit": 8388608
+            }))
+            .unwrap()
+        };
+        for (custom, values) in [("tk2:claim", &[][..]), ("tk2:kindset", &["Help"][..])] {
+            t.set(|m| {
+                m.log.clear();
+                m.fail_at = Some(format!("GET /channels/{ch}/messages/pins"));
+            });
+            assert!(handle(&t.app, &press(custom, values)).await.unwrap());
+            let log = t.mock.lock().unwrap().log.clone();
+            let at = |what: &str| log.iter().position(|l| l.contains(what));
+            let (answer, notice) = (
+                at("/callback"),
+                at(&format!("POST /channels/{ch}/messages")),
+            );
+            assert!(notice.is_some() && answer < notice, "{custom}: {log:#?}");
+            assert_eq!(t.calls("@original"), 1, "{custom}");
+        }
+        t.exec("DELETE FROM tickets WHERE guild_id = $1").await;
+        t.cleanup().await;
+    }
     use brim_core::sections::type_hash;
 
     #[test]

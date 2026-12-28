@@ -877,11 +877,11 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     }
     if let Some(id) = c.custom_id.strip_prefix(CLAIM) {
         let id: i64 = id.parse().unwrap_or(0);
-        let text = match claim(app, i, id).await {
+        let (text, log) = match claim(app, i, id).await {
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!(?e, "a giveaway claim failed");
-                "Something went wrong. Try again in a moment.".into()
+                ("Something went wrong. Try again in a moment.".into(), None)
             }
         };
         let answer = crate::verify::ephemeral(
@@ -889,6 +889,12 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
             Some(&text),
         );
         client.create_response(i.id, &i.token, &answer).await?;
+        // After the answer: the log post can wait out a rate limit for longer than Discord's 3 s.
+        if let Some((gid, log)) = log {
+            if let Err(e) = send_log(app, gid.get(), LogKind::Giveaway, log).await {
+                tracing::warn!(?e, "the giveaway claim log failed");
+            }
+        }
         return Ok(true);
     }
     Ok(false)
@@ -1438,14 +1444,18 @@ async fn catch_up_reactions(app: &App, g: &Giveaway) -> Result<()> {
 
 /// The private answer to a Claim press, in the server or in the DM. Only the winner who holds
 /// the place can claim it, once, before the claim time ends.
-async fn claim(app: &App, i: &Interaction, id: i64) -> Result<String> {
+async fn claim(
+    app: &App,
+    i: &Interaction,
+    id: i64,
+) -> Result<(String, Option<(Id<GuildMarker>, Log)>)> {
     let Some(user) = i
         .member
         .as_ref()
         .and_then(|m| m.user.as_ref())
         .or(i.user.as_ref())
     else {
-        return Ok("Something went wrong. Try again in a moment.".into());
+        return Ok(("Something went wrong. Try again in a moment.".into(), None));
     };
     let from = i.guild_id.map(|g| g.get() as i64);
     let r = store::claim(&app.pool, id, user.id.get() as i64, from).await?;
@@ -1458,11 +1468,11 @@ async fn claim(app: &App, i: &Interaction, id: i64) -> Result<String> {
             .unwrap_or(0),
     };
     let Some(gid) = Id::<GuildMarker>::new_checked(guild as u64) else {
-        return Ok("This giveaway is gone.".into());
+        return Ok(("This giveaway is gone.".into(), None));
     };
     // A press in another server's channel cannot reach this giveaway.
     if i.guild_id.is_some_and(|g| g != gid) {
-        return Ok("This giveaway is gone.".into());
+        return Ok(("This giveaway is gone.".into(), None));
     }
     let prize = store::get(&app.pool, guild, id)
         .await?
@@ -1476,21 +1486,21 @@ async fn claim(app: &App, i: &Interaction, id: i64) -> Result<String> {
         )
         .await
     };
-    Ok(match r {
+    let mut claimed = None;
+    let text = match r {
         store::Claimed::Done(_) => {
             brim_core::stats::spawn(&app.pool, guild, "giveaway_claimed", "giveaway", 1, None);
             let log = Log::new("Giveaway Prize Claimed", ORANGE)
                 .line("Giveaway", &format!("`#{id}` {}", reply::md(&prize)))
                 .line("Winner", &format!("<@{}> `{}`", user.id, user.id));
-            if let Err(e) = send_log(app, gid.get(), LogKind::Giveaway, log).await {
-                tracing::warn!(?e, "the giveaway claim log failed");
-            }
+            claimed = Some((gid, log));
             line(app, gid, "giveaway.claimed", &[("prize", &prize)]).await
         }
         store::Claimed::Already => denied("you claimed it already.").await,
         store::Claimed::Late => denied("the claim time is over.").await,
         store::Claimed::NotWinner => denied("you are not a winner of this giveaway.").await,
-    })
+    };
+    Ok((text, claimed))
 }
 
 /// The `giveaway_claim` job, at the claim deadline of one place: when its winner did not claim,
