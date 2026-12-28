@@ -249,16 +249,22 @@ pub async fn set_dashboard_role(pool: &PgPool, pw: &str) -> Result<()> {
     ] {
         sqlx::query(sql).execute(&mut *tx).await?;
     }
+    set_login(&mut tx, DASHBOARD_ROLE, pw).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Lets `role` log in with `pw`. Postgres takes no parameters in ALTER ROLE, so it quotes them first.
+async fn set_login(tx: &mut sqlx::PgConnection, role: &str, pw: &str) -> Result<()> {
     let sql: String =
         sqlx::query_scalar("SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', $1::text, $2::text)")
-            .bind(DASHBOARD_ROLE)
+            .bind(role)
             .bind(pw)
             .fetch_one(&mut *tx)
             .await?;
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -295,15 +301,7 @@ pub async fn set_bot_role(pool: &PgPool, pw: &str) -> Result<()> {
     ] {
         sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *tx).await?;
     }
-    let sql: String =
-        sqlx::query_scalar("SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', $1::text, $2::text)")
-            .bind(BOT_ROLE)
-            .bind(pw)
-            .fetch_one(&mut *tx)
-            .await?;
-    sqlx::query(sqlx::AssertSqlSafe(sql))
-        .execute(&mut *tx)
-        .await?;
+    set_login(&mut tx, BOT_ROLE, pw).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -368,15 +366,7 @@ pub async fn set_mcp_password(pool: &PgPool, pw: &str) -> Result<()> {
     ] {
         sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *tx).await?;
     }
-    let sql: String =
-        sqlx::query_scalar("SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', $1::text, $2::text)")
-            .bind(MCP_ROLE)
-            .bind(pw)
-            .fetch_one(&mut *tx)
-            .await?;
-    sqlx::query(sqlx::AssertSqlSafe(sql))
-        .execute(&mut *tx)
-        .await?;
+    set_login(&mut tx, MCP_ROLE, pw).await?;
     tx.commit().await?;
     Ok(())
 }
