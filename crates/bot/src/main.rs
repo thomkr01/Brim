@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), warn(clippy::print_stdout, clippy::dbg_macro))]
+
 mod activity;
 #[cfg(test)]
 mod answer_texts_tests;
