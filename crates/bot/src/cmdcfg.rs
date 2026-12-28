@@ -59,16 +59,18 @@ pub fn delete_secs(channel: Id<ChannelMarker>) -> Option<u32> {
     here(channel)?.delete_secs
 }
 
-/// Call with each answer a prefix command posted: queues its delete when the command asks for one.
+/// Call with each answer a prefix command posted: queues its delete when the command or the server
+/// asks for one (`buttons`: see [`crate::reply::delete_secs`]).
 pub async fn sent(
     app: &App,
     channel: Id<ChannelMarker>,
     answer: twilight_http::Response<Message>,
+    buttons: bool,
 ) -> Result<()> {
-    let Some(r) = here(channel) else {
+    let Some(gid) = here(channel).and_then(|r| r.guild) else {
         return Ok(());
     };
-    if let (Some(secs), Some(gid)) = (r.delete_secs, r.guild) {
+    if let Some(secs) = crate::reply::delete_secs(app, gid, channel, buttons).await? {
         let id = answer.model().await?.id;
         crate::reply::delete_later(app, gid, channel, id, secs).await?;
     }
@@ -494,6 +496,46 @@ mod tests {
             channel_type: None,
             message: m,
         }
+    }
+
+    /// The server's "delete replies" holds for the answers of settings and ticket commands
+    /// too; a page with buttons stays, so they keep working.
+    #[tokio::test]
+    async fn a_settings_answer_is_deleted_as_the_server_says() {
+        let Some(t) = T::new(432).await else { return };
+        let owner = t.owner();
+        t.server_config(0, owner, json!({"misc": {"delete_replies_secs": 5}}))
+            .await;
+        let m = message(&t, 1, owner, "t!antinuke");
+        let jobs = || {
+            t.count("SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'delete_message'")
+        };
+        let button = serde_json::from_value(json!({"type": 1, "components":
+            [{"type": 2, "style": 1, "label": "a", "custom_id": "a"}]}))
+        .unwrap();
+        crate::settings::send(&t.app, &m, "page", vec![], vec![button])
+            .await
+            .unwrap();
+        assert_eq!(jobs().await, 0);
+        crate::settings::send(&t.app, &m, "done", vec![], vec![])
+            .await
+            .unwrap();
+        assert_eq!(jobs().await, 1);
+        // A ticket command posts its answer itself.
+        let run = Run {
+            guild: m.guild_id,
+            channel: Some(m.channel_id),
+            ..Run::default()
+        };
+        for (buttons, left) in [(true, 1), (false, 2)] {
+            let post = t.app.http.create_message(m.channel_id).content("x");
+            let answer = post.await.unwrap();
+            RUN.scope(run, sent(&t.app, m.channel_id, answer, buttons))
+                .await
+                .unwrap();
+            assert_eq!(jobs().await, left);
+        }
+        t.cleanup().await;
     }
 
     /// The gate over the mock: off, narrowed, cooldown, alias, safety, and members without a permit.

@@ -358,7 +358,7 @@ async fn paged(app: &App, m: &MessageCreate, kind: &str, (e, pages): (Embed, usi
         post = post.reply(to).fail_if_not_exists(false);
     }
     let sent = post.components(&rows).await?;
-    crate::cmdcfg::sent(app, m.channel_id, sent).await
+    crate::cmdcfg::sent(app, m.channel_id, sent, !rows.is_empty()).await
 }
 
 async fn run(

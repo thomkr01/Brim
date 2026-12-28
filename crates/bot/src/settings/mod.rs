@@ -11,7 +11,7 @@ use twilight_model::{
     application::interaction::{Interaction, InteractionData},
     channel::message::{
         component::{ActionRow, Button, ButtonStyle, Component},
-        AllowedMentions, Embed, MessageFlags,
+        Embed, MessageFlags,
     },
     gateway::payload::incoming::MessageCreate,
     http::interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
@@ -974,41 +974,19 @@ pub(crate) async fn send(
     embeds: Vec<Embed>,
     rows: Vec<Component>,
 ) -> Result<()> {
-    send_framed(app, msg, text, embeds, rows, true).await
+    crate::reply::send_answer(app, msg, text, &embeds, &rows, Some(false))
+        .await
+        .map(drop)
 }
 
 /// A short reply entry (see [`crate::reply::say`]): an edited version as it is, the default
 /// through the command's frame. A Security copy never goes through a frame: `cmd.keyroles` is
 /// not a security text, so a Trusted Admin could put the facts in a spoiler there.
 async fn send_said(app: &App, msg: &MessageCreate, said: Said, security: bool) -> Result<()> {
-    let frame = !said.edited && !security;
-    send_framed(app, msg, &said.text, said.embeds, vec![], frame).await
-}
-
-async fn send_framed(
-    app: &App,
-    msg: &MessageCreate,
-    text: &str,
-    embeds: Vec<Embed>,
-    rows: Vec<Component>,
-    frame: bool,
-) -> Result<()> {
-    let framed = if frame {
-        crate::reply::command_reply(app, false, text, &embeds).await
-    } else {
-        None
-    };
-    let (text, embeds) = framed.as_ref().map_or((text, &embeds), |f| (&f.0, &f.1));
-    let mut post = app.http.create_message(msg.channel_id).content(text);
-    if let Some(to) = crate::cmdcfg::reply_to(msg.channel_id) {
-        post = post.reply(to).fail_if_not_exists(false);
-    }
-    let sent = post
-        .embeds(embeds)
-        .components(&rows)
-        .allowed_mentions(Some(&AllowedMentions::default()))
-        .await?;
-    crate::cmdcfg::sent(app, msg.channel_id, sent).await
+    let frame = (!said.edited && !security).then_some(false);
+    crate::reply::send_answer(app, msg, &said.text, &said.embeds, &[], frame)
+        .await
+        .map(drop)
 }
 
 /// The reply to a code the module has no row for, naming the cards or letters that exist.

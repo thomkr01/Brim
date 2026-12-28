@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::Mutex;
 use std::time::Duration;
-use twilight_model::channel::message::{Component, Embed};
+use twilight_model::channel::message::{AllowedMentions, Component, Embed, Message};
+use twilight_model::gateway::payload::incoming::MessageCreate;
 use twilight_model::id::{
     marker::{ChannelMarker, GuildMarker, MessageMarker, UserMarker},
     Id,
@@ -683,6 +684,56 @@ pub async fn command_reply(
     let (word, gid) = WORD.try_with(Clone::clone).ok()?;
     let key = command_key(&word, mod_first)?;
     framed_reply(app, gid, &key, text, embeds).await
+}
+
+/// Sends the answer of a prefix command and returns it: framed (`frame` is `mod_first` of
+/// [`command_reply`], None for no frame), as a reply when the command asks for it, and deleted
+/// later when the command or the server says so. The server's setting leaves an answer with
+/// buttons or menus, so they keep working.
+pub async fn send_answer(
+    app: &App,
+    msg: &MessageCreate,
+    text: &str,
+    embeds: &[Embed],
+    rows: &[Component],
+    frame: Option<bool>,
+) -> Result<Message> {
+    let framed = match frame {
+        Some(mod_first) => command_reply(app, mod_first, text, embeds).await,
+        None => None,
+    };
+    let (text, embeds) = framed.as_ref().map_or((text, embeds), |f| (&f.0, &f.1));
+    let mut post = app.http.create_message(msg.channel_id).content(text);
+    if let Some(to) = crate::cmdcfg::reply_to(msg.channel_id) {
+        post = post.reply(to).fail_if_not_exists(false);
+    }
+    let sent = post
+        .embeds(embeds)
+        .components(rows)
+        .allowed_mentions(Some(&AllowedMentions::default()))
+        .await?
+        .model()
+        .await?;
+    if let Some(gid) = msg.guild_id {
+        if let Some(secs) = delete_secs(app, gid, msg.channel_id, !rows.is_empty()).await? {
+            delete_later(app, gid, msg.channel_id, sent.id, secs).await?;
+        }
+    }
+    Ok(sent)
+}
+
+/// After how many seconds a command's answer in `channel` is deleted: the command's own setting
+/// wins over the server's, and the server's leaves an answer with `buttons`.
+pub(crate) async fn delete_secs(
+    app: &App,
+    gid: Id<GuildMarker>,
+    channel: Id<ChannelMarker>,
+    buttons: bool,
+) -> Result<Option<u32>> {
+    Ok(match crate::cmdcfg::delete_secs(channel) {
+        None if !buttons => app.cfg(gid.get()).await?.misc.delete_replies_secs,
+        own => own,
+    })
 }
 
 /// A short reply built from its entry (`reply.<area>.<name>`).

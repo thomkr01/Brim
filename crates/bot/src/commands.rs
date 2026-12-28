@@ -18,7 +18,7 @@ use twilight_http::request::AuditLogReason;
 use twilight_model::channel::message::Component;
 use twilight_model::http::attachment::Attachment;
 use twilight_model::{
-    channel::{message::AllowedMentions, ChannelType},
+    channel::ChannelType,
     gateway::payload::incoming::MessageCreate,
     guild::Member,
     id::{
@@ -731,12 +731,13 @@ async fn lock_prefix(
     // Server-wide locks take a while: show a loading reply, then edit in the result.
     let pending = match kinds.as_slice() {
         [k] if !compact && !matches!(k, Some(LockKind::Channel(_))) => Some(
-            send_reply(
+            reply::send_answer(
                 app,
                 msg,
                 "",
                 &[lockdown::loading(app, gid, k.as_ref(), unlock).await],
-                true,
+                &[],
+                Some(true),
             )
             .await?,
         ),
@@ -1168,21 +1169,18 @@ pub(crate) async fn say_embeds(
     text: &str,
     embeds: &[twilight_model::channel::message::Embed],
 ) -> Result<()> {
-    send_reply(app, msg, text, embeds, true).await.map(drop)
+    reply::send_answer(app, msg, text, embeds, &[], Some(true))
+        .await
+        .map(drop)
 }
 
 /// Sends a short reply (see [`reply::say`]): an edited version as it is, the default through the
 /// command's frame.
 pub(crate) async fn say_said(app: &App, msg: &MessageCreate, said: &reply::Said) -> Result<()> {
-    send_reply(
-        app,
-        msg,
-        &said.text,
-        &said.embeds,
-        !said.edited && !said.security,
-    )
-    .await
-    .map(drop)
+    let frame = (!said.edited && !said.security).then_some(true);
+    reply::send_answer(app, msg, &said.text, &said.embeds, &[], frame)
+        .await
+        .map(drop)
 }
 
 /// Sends the short reply entry `key` with `vars` filled.
@@ -1204,40 +1202,6 @@ pub(crate) async fn wrong_use(
     text: &str,
 ) -> Result<()> {
     say_key(app, msg, gid, "reply.error.wrong_use", &[("text", text)]).await
-}
-
-/// Sends a reply (deleted later if the server wants that) and returns it.
-async fn send_reply(
-    app: &App,
-    msg: &MessageCreate,
-    text: &str,
-    embeds: &[twilight_model::channel::message::Embed],
-    frame: bool,
-) -> Result<twilight_model::channel::Message> {
-    let framed = if frame {
-        reply::command_reply(app, true, text, embeds).await
-    } else {
-        None
-    };
-    let (text, embeds) = framed.as_ref().map_or((text, embeds), |f| (&f.0, &f.1));
-    let mut post = app.http.create_message(msg.channel_id).content(text);
-    if let Some(to) = crate::cmdcfg::reply_to(msg.channel_id) {
-        post = post.reply(to).fail_if_not_exists(false);
-    }
-    let sent = post
-        .embeds(embeds)
-        .allowed_mentions(Some(&AllowedMentions::default()))
-        .await?
-        .model()
-        .await?;
-    if let Some(gid) = msg.guild_id {
-        // The command's own "delete the answer" setting wins over the server's.
-        let own = crate::cmdcfg::delete_secs(msg.channel_id);
-        if let Some(secs) = own.or(app.cfg(gid.get()).await?.misc.delete_replies_secs) {
-            reply::delete_later(app, gid, msg.channel_id, sent.id, secs).await?;
-        }
-    }
-    Ok(sent)
 }
 
 /// `t!backups ID|take|load ID|delete ID|clear` and its aliases.

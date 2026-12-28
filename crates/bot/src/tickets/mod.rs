@@ -473,7 +473,7 @@ async fn send(
     let sent = post
         .allowed_mentions(Some(&AllowedMentions::default()))
         .await?;
-    crate::cmdcfg::sent(app, ch, sent).await
+    crate::cmdcfg::sent(app, ch, sent, false).await
 }
 
 /// Every prefix word the ticket commands answer.
