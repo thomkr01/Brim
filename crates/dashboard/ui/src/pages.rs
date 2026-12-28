@@ -316,48 +316,54 @@ pub fn Score(guild: String) -> impl IntoView {
     let sw_busy = RwSignal::new(false);
     let g = guild.clone();
     // Also reloads the config, as a fix can save a version the system switches build on.
-    let score = move |g: String| async move {
-        match api("GET", &format!("/api/guilds/{g}/score"), None).await {
-            Ok(v) => {
-                let list = v["rows"].as_array().cloned().unwrap_or_default();
-                // The members the rows name come with the rows: a row never shows an ID that turns into a name.
-                let ids = crate::lockdown::members_in(&json!(list));
-                let found = crate::records::find_members(&g, &ids).await;
-                if dc.is_disposed() {
-                    return;
-                }
-                if !found.is_empty() {
-                    dc.update(|d| d["found"] = json!(found));
-                }
-                // With the rows, not before: the note showed while the score still loaded and moved the page down.
-                setup_done.set(v["setup_done"] != false);
-                setup_runs.set(v["setup_running"] == true);
-                raw.set(list);
-                loaded.set(true);
-                // From Brim's last read: asked again, a few times, until Discord answers.
-                if v["fresh"] == false && asked_again.get_value() < 6 {
-                    asked_again.update_value(|n| *n += 1);
-                    stale.set(5);
-                } else {
-                    if v["fresh"] != false {
-                        asked_again.set_value(0);
+    let score = move |g: String| {
+        // Asked at the call, so that it runs beside the reads the caller awaits first.
+        let url = format!("/api/guilds/{g}/score");
+        let got = crate::common::start(async move { api("GET", &url, None).await });
+        async move {
+            match got.await {
+                Ok(v) => {
+                    let list = v["rows"].as_array().cloned().unwrap_or_default();
+                    // The members the rows name come with the rows: a row never shows an ID that turns into a name.
+                    let ids = crate::lockdown::members_in(&json!(list));
+                    let found = crate::records::find_members(&g, &ids).await;
+                    if dc.is_disposed() {
+                        return;
                     }
-                    if setup_runs.get_untracked() {
+                    if !found.is_empty() {
+                        dc.update(|d| d["found"] = json!(found));
+                    }
+                    // With the rows, not before: the note showed while the score still loaded and moved the page down.
+                    setup_done.set(v["setup_done"] != false);
+                    setup_runs.set(v["setup_running"] == true);
+                    raw.set(list);
+                    loaded.set(true);
+                    // From Brim's last read: asked again, a few times, until Discord answers.
+                    if v["fresh"] == false && asked_again.get_value() < 6 {
+                        asked_again.update_value(|n| *n += 1);
+                        stale.set(5);
+                    } else {
+                        if v["fresh"] != false {
+                            asked_again.set_value(0);
+                        }
+                        if setup_runs.get_untracked() {
+                            stale.set(20);
+                        }
+                    }
+                }
+                Err(e) => {
+                    msg.err(e);
+                    // Else the Fix buttons stay off after the setup is done.
+                    if !setup_runs.is_disposed() && setup_runs.get_untracked() {
                         stale.set(20);
                     }
-                }
-            }
-            Err(e) => {
-                msg.err(e);
-                // Else the Fix buttons stay off after the setup is done.
-                if !setup_runs.is_disposed() && setup_runs.get_untracked() {
-                    stale.set(20);
                 }
             }
         }
     };
     let load = move || {
         let g = g.clone();
+        let scored = score(g.clone());
         spawn_local(async move {
             // An unread config is not shown as every system off.
             let r = api("GET", &format!("/api/guilds/{g}/config"), None).await;
@@ -371,7 +377,7 @@ pub fn Score(guild: String) -> impl IntoView {
                 Err(e) if all.get_untracked().is_none() => msg.err(format!("The settings could not be loaded, so the system switches stay locked. Reload the page to try again: {e}")),
                 Err(e) => msg.err(format!("The settings could not be loaded again, so the system switches still show the settings from before and a switch can be refused as a conflict. Reload the page: {e}")),
             }
-            score(g).await
+            scored.await
         })
     };
     load();
@@ -1402,10 +1408,7 @@ pub fn Catch(guild: String) -> impl IntoView {
         fresh.track();
         let g = g3.clone();
         spawn_local(async move {
-            let (c, d) = (
-                api("GET", &format!("/api/guilds/{g}/config"), None).await,
-                api("GET", &format!("/api/guilds/{g}/discord"), None).await,
-            );
+            let (c, d) = config_and_discord(&g).await;
             let done = match (c, d) {
                 (Ok(c), Ok(d)) => c["config"]["catch"]["channel"].as_str().is_some_and(|id| {
                     crate::form::items(&d, "channels")
@@ -1430,6 +1433,13 @@ pub fn Catch(guild: String) -> impl IntoView {
         <div class="row">{move || view! { <Stat label="Caught" value=caught.get() copy=false /> }}<Show when=move || set_up.get() == Some(false)><button disabled=move || dirty.get() || busy.get() on:click=setup.clone()>{busy_label(move || busy.get(), "Set up channel")}</button><Show when=move || dirty.get()><span class="chip orange">"Save your changes first"</span></Show></Show><Toast msg /></div>
         {move || { fresh.track(); view! { <Section guild=guild.clone() name="catch".to_string() dirty /> } }}
     }
+}
+
+/// The config and the channels and roles of a server, read at the same time.
+async fn config_and_discord(g: &str) -> (Result<Value, String>, Result<Value, String>) {
+    let (config, discord) = (format!("/api/guilds/{g}/config"), format!("/api/guilds/{g}/discord"));
+    let discord = crate::common::start(async move { api("GET", &discord, None).await });
+    (api("GET", &config, None).await, discord.await)
 }
 
 /// Tickets settings with a one-click setup that creates the category and the ticket log.
@@ -1468,10 +1478,7 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
         saved.track();
         let g = g3.clone();
         spawn_local(async move {
-            let (c, d) = (
-                api("GET", &format!("/api/guilds/{g}/config"), None).await,
-                api("GET", &format!("/api/guilds/{g}/discord"), None).await,
-            );
+            let (c, d) = config_and_discord(&g).await;
             let done = match (c, d) {
                 (Ok(c), Ok(d)) => ["category", "log_channel"].iter().all(|k| {
                     let key = if *k == "category" {

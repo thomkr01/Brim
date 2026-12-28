@@ -113,13 +113,15 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
             return;
         }
         let url = format!("/api/guilds/{}/lockdown", g.get_value());
+        // Read with the locks: the picker hides the channels that are locked now.
+        let list = format!("{url}/channels");
+        let list = crate::common::start(async move { api("GET", &list, None).await });
         spawn_local(async move {
             match api("GET", &url, None).await {
                 Ok(v) => status.set(v),
                 Err(e) => msg.err(e),
             }
-            // Read with the locks: the picker hides the channels that are locked now.
-            match api("GET", &format!("{url}/channels"), None).await {
+            match list.await {
                 Ok(v) => chans.set(v.as_array().cloned().unwrap_or_default()),
                 Err(e) => msg.err(format!("The channel list could not be loaded. Reload the page: {e}")),
             }
