@@ -16,6 +16,10 @@ The cards of the setup were locked by access level, but the fields under Advance
 
 *Check:* the part "Advanced for a Trusted Admin" of `tests/e2e/setup.js`, and the UI test `a_kept_choice_counts_only_where_nothing_changed_since`.
 
+### Apply on a backup preview was on below Owner
+
+"Create backup" and "Delete" were off below Owner, but the preview's "Apply", which the server refuses there, was not. *Avoid:* each button of one page asks the level its own route needs, also a button that shows only after another press. Test: none, it needs a browser.
+
 ### Editors and Viewers got the Staff role card
 
 The card asks a route for Trusted Admins, so each visit showed an error and a loading sign that stayed. *Avoid:* draw a card only for the level that its first read needs. Test: none, it needs a browser.

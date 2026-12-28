@@ -268,7 +268,7 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
                 {messages.clone().map(|m| view! { <p class="info">{m}</p> })}
                 <div class="row">
                     <button class="ghost" on:click=move |_| preview.set(None)>"Cancel"</button>
-                    <Show when={let n = lines.len() + usize::from(messages.is_some()); move || n > 0}><button disabled=move || busy.get() on:click=move |_| apply.run(id)>"Apply"</button></Show>
+                    <Show when={let n = lines.len() + usize::from(messages.is_some()); move || n > 0}><button disabled=move || access.rank() < 4 || busy.get() title=move || (access.rank() < 4).then_some("Needs the owner or an Extra Owner") on:click=move |_| apply.run(id)>"Apply"</button></Show>
                 </div>
             </div>
         })}
