@@ -4380,6 +4380,7 @@ async fn permit_sync_by_id_strips_every_unlisted_holder() {
     t.set(|m| {
         m.members.insert((g.get(), c), vec![AUTOROLE]);
         m.audit = vec![entry_now(&t, base + 9, c, AUTOROLE)];
+        m.members.remove(&(g.get(), left));
     });
     let from = mark(&t);
     crate::permit_sync::sync(&t.app, g).await.unwrap();
@@ -4387,6 +4388,12 @@ async fn permit_sync_by_id_strips_every_unlisted_holder() {
     assert_eq!(pages, 0, "no paging");
     assert_eq!((counts, audit), (1, 1));
     assert!(by_id >= 3, "listed members are looked up by id");
+    assert_eq!(
+        t.count("SELECT count(*) FROM permit_members WHERE guild_id = $1")
+            .await,
+        1,
+        "the one who left is forgotten"
+    );
     assert_eq!(roles(&t, 0, c), Some(vec![]), "the audit log named them");
     assert_eq!(held(&t, a), [ROLE, AUTOROLE], "a listed member is kept");
     // A change the audit log does not show (late or missing): the members are paged only up to

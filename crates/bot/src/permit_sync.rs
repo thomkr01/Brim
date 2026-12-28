@@ -117,38 +117,62 @@ async fn lean(app: &App, gid: Id<GuildMarker>) -> Result<bool> {
         return Ok(false);
     };
     Box::pin(strays(app, gid, &info, seen, &mut members, &mut named)).await?;
-    let listed: Vec<i64> = sqlx::query_scalar(
-        "SELECT user_id FROM permit_members WHERE guild_id = $1
-         UNION SELECT user_id FROM extra_owners WHERE guild_id = $1
-         UNION SELECT user_id FROM trusted_admins WHERE guild_id = $1",
-    )
-    .bind(g)
-    .fetch_all(&app.pool)
-    .await?;
-    let gone: Vec<i64> = listed
+    let gone: Vec<i64> = listed(app, g)
+        .await?
         .into_iter()
         .filter(|u| absent.contains(u) && *u != owner)
         .collect();
-    let mut changed = false;
-    if !gone.is_empty() {
-        changed |= forget(app, gid, &gone).await?;
-    }
-    let done = roles(app, gid, &info, &members).await;
-    if changed || !matches!(done, Ok(false)) {
-        app.forget_guild_levels(gid.get());
-    }
-    done?;
-    sqlx::query("DELETE FROM permit_strip WHERE guild_id = $1 AND user_id = ANY($2)")
-        .bind(g)
-        .bind(&strip)
-        .execute(&app.pool)
-        .await?;
+    settle(app, gid, &info, &gone, &members, false).await?;
+    unmark(app, g, &strip).await?;
     sqlx::query("UPDATE permit_audit_seen SET entry_id = $2 WHERE guild_id = $1")
         .bind(g)
         .bind(place)
         .execute(&app.pool)
         .await?;
     Ok(true)
+}
+
+/// Everyone Brim lists with a permit, as Extra Owner or as Trusted Admin.
+async fn listed(app: &App, g: i64) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT user_id FROM permit_members WHERE guild_id = $1
+         UNION SELECT user_id FROM extra_owners WHERE guild_id = $1
+         UNION SELECT user_id FROM trusted_admins WHERE guild_id = $1",
+    )
+    .bind(g)
+    .fetch_all(&app.pool)
+    .await?)
+}
+
+/// The end of both ways of a sync: forgets the `gone` and gives and takes the permit roles of
+/// `members`. `changed`: something changed the permits before.
+async fn settle(
+    app: &App,
+    gid: Id<GuildMarker>,
+    info: &crate::hierarchy::GuildInfo,
+    gone: &[i64],
+    members: &[Member],
+    mut changed: bool,
+) -> Result<()> {
+    if !gone.is_empty() {
+        changed |= forget(app, gid, gone).await?;
+    }
+    let done = roles(app, gid, info, members).await;
+    if changed || !matches!(done, Ok(false)) {
+        app.forget_guild_levels(gid.get());
+    }
+    done?;
+    Ok(())
+}
+
+/// Ends the strip marks a sync has acted on.
+async fn unmark(app: &App, g: i64, users: &[i64]) -> Result<()> {
+    sqlx::query("DELETE FROM permit_strip WHERE guild_id = $1 AND user_id = ANY($2)")
+        .bind(g)
+        .bind(users)
+        .execute(&app.pool)
+        .await?;
+    Ok(())
 }
 
 /// Looks the named members up by id, 8 at a time: those found, and those Discord says are not
@@ -354,18 +378,11 @@ async fn walk(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         }
     }
     let here: HashSet<i64> = members.iter().map(|m| m.user.id.get() as i64).collect();
-    let listed: Vec<i64> = sqlx::query_scalar(
-        "SELECT user_id FROM permit_members WHERE guild_id = $1
-         UNION SELECT user_id FROM extra_owners WHERE guild_id = $1
-         UNION SELECT user_id FROM trusted_admins WHERE guild_id = $1",
-    )
-    .bind(g)
-    .fetch_all(&app.pool)
-    .await?;
     let owner = info.owner.get() as i64;
     let mut gone = vec![];
     let mut unread = None;
-    for u in listed
+    for u in listed(app, g)
+        .await?
         .into_iter()
         .filter(|u| !here.contains(u) && *u != owner)
     {
@@ -384,22 +401,11 @@ async fn walk(app: &App, gid: Id<GuildMarker>) -> Result<()> {
             }
         }
     }
-    if !gone.is_empty() {
-        changed |= forget(app, gid, &gone).await?;
-    }
-    let done = roles(app, gid, &info, &members).await;
-    if changed || !matches!(done, Ok(false)) {
-        app.forget_guild_levels(gid.get());
-    }
-    done?;
+    settle(app, gid, &info, &gone, &members, changed).await?;
     if let Some(e) = unread {
         return Err(e.context("checking who left the server"));
     }
-    sqlx::query("DELETE FROM permit_strip WHERE guild_id = $1 AND user_id = ANY($2)")
-        .bind(g)
-        .bind(&strip)
-        .execute(&app.pool)
-        .await?;
+    unmark(app, g, &strip).await?;
     if members.len().div_ceil(MEMBER_PAGE) >= LEAN_PAGES {
         sqlx::query(
             "INSERT INTO permit_audit_seen (guild_id, entry_id, members) VALUES ($1, $2, $3)
