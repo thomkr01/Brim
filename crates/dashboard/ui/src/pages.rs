@@ -361,6 +361,10 @@ pub fn Score(guild: String) -> impl IntoView {
             }
         }
     };
+    // The one config signal of the menu, the module cards and the system switches.
+    let cfg = expect_context::<modules::Cfg>();
+    // The version that `load` read with its own score: the effect on a new version reads no second one.
+    let scored_at = StoredValue::new(None::<i64>);
     let load = move || {
         let g = g.clone();
         let scored = score(g.clone());
@@ -372,7 +376,12 @@ pub fn Score(guild: String) -> impl IntoView {
                 return;
             }
             match r {
-                Ok(v) => all.set(Some(v)),
+                Ok(v) => {
+                    // A Fix can save a version: the menu's switches must not stay on the one before it.
+                    scored_at.set_value(v["version"].as_i64());
+                    cfg.take(&v);
+                    all.set(Some(v))
+                }
                 // First load: the switches stay locked. A reload keeps the last loaded settings.
                 Err(e) if all.get_untracked().is_none() => msg.err(format!("The settings could not be loaded, so the system switches stay locked. Reload the page to try again: {e}")),
                 Err(e) => msg.err(format!("The settings could not be loaded again, so the system switches still show the settings from before and a switch can be refused as a conflict. Reload the page: {e}")),
@@ -532,12 +541,12 @@ pub fn Score(guild: String) -> impl IntoView {
         }
     });
     // The module cards use the sidebar's config, so the checks follow their switches too.
-    let side = expect_context::<modules::Cfg>().0;
+    let side = cfg.0;
     // Once for each new saved version: the router sets the config again with the same one.
     let version = Memo::new(move |_| side.with(|c| c["version"].as_i64()));
     Effect::new(move |seen: Option<Option<i64>>| {
         let v = version.get();
-        if seen.flatten().is_some() {
+        if seen.flatten().is_some() && v != scored_at.get_value() {
             refresh.run(());
         }
         v

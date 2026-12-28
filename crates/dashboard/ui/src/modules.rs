@@ -29,13 +29,18 @@ impl Cfg {
             return;
         };
         if let Ok(v) = crate::common::api("GET", &format!("/api/guilds/{guild}/config"), None).await {
-            c.0.try_update(|cur| {
-                let newer = v["version"].as_i64() >= cur["version"].as_i64();
-                if cur["config"].is_object() && v["config"].is_object() && newer {
-                    *cur = v;
-                }
-            });
+            c.take(&v);
         }
+    }
+    /// Takes in a config that was read outside the router, when it is newer than the one here. True when it was.
+    pub fn take(&self, v: &Value) -> bool {
+        let newer = self.0.try_with_untracked(|cur| {
+            cur["config"].is_object() && v["config"].is_object() && v["version"].as_i64() > cur["version"].as_i64()
+        }) == Some(true);
+        if newer {
+            self.0.set(v.clone());
+        }
+        newer
     }
     /// A save just stored `value` as `section` at `version`: every copy of the config (the sidebar, the module pages,
     /// the Overview, the open form) reads this one signal, so none of them is left on the old version.
@@ -598,6 +603,19 @@ mod tests {
         }
         assert_eq!(home("5", "Tickets"), "#/5/tickets");
         assert_eq!(home("5", "Community"), "#/5/module/community");
+    }
+
+    #[test]
+    fn only_a_newer_config_is_taken_in() {
+        let v = |n: i64, on: bool| json!({"version": n, "config": {"automod": {"enabled": on}}});
+        let cfg = Cfg(RwSignal::new(Value::Null));
+        // Nothing before the router's own read: the page waits for that.
+        assert!(!cfg.take(&v(2, true)));
+        cfg.0.set(v(2, false));
+        assert!(!cfg.take(&v(1, true)) && !cfg.take(&json!({"failed": true})));
+        assert_eq!(cfg.0.get_untracked(), v(2, false));
+        assert!(cfg.take(&v(3, true)));
+        assert_eq!(cfg.0.get_untracked(), v(3, true));
     }
 
     /// A switch of such a part has to save the module, as the server only turns it on for a part that

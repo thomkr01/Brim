@@ -20,6 +20,10 @@ The Overview system switches save their section themselves. For a part kept on i
 
 The Discord AutoMod editor kept the rule as it opened it, so Save turned a deactivated rule on again. *Avoid:* an open editor takes over what a button beside it saved. Test: `lockdown::tests::an_open_editor_keeps_the_switch_and_the_name_of_its_row`.
 
+### Fix on the Overview left the menu switch on the old state
+
+The Overview read the config after a Fix into a signal of its own. *Avoid:* a page that reads the whole config gives it to `modules::Cfg::take`. Test: `only_a_newer_config_is_taken_in`.
+
 ### The single-channel lock picker kept the state from page load
 
 The Lockdown page read the locks again after a press, but the channel list only once. A channel unlocked after the page opened was missing from the picker until a reload. *Avoid:* a list that depends on what a button changes is read in the same `load` as the state.
