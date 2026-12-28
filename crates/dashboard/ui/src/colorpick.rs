@@ -98,7 +98,8 @@ pub fn parse(s: &str) -> Option<u32> {
             .collect::<Option<_>>()?;
         <[f64; 3]>::try_from(n).ok()
     };
-    if t.starts_with("hsl") {
+    // The box shows HSL with no "hsl" before it: the "%" tells it from RGB.
+    if t.starts_with("hsl") || t.contains('%') && !t.starts_with("rgb") {
         let [h, s, l] = numbers(&t)?;
         return (s <= 100.0 && l <= 100.0).then(|| hsl_to_rgb(h % 360.0, s / 100.0, l / 100.0));
     }
@@ -370,6 +371,8 @@ mod tests {
             assert_eq!(back, c, "{c:06x}");
             assert_eq!(parse(&show(c, Form::Rgb)), Some(c));
             assert_eq!(parse(&show(c, Form::Hex)), Some(c));
+            // The HSL text is rounded to whole numbers, so only the colour of the same text comes back.
+            assert_eq!(parse(&show(c, Form::Hsl)).map(|b| show(b, Form::Hsl)), Some(show(c, Form::Hsl)));
         }
     }
 }
