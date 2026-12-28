@@ -201,7 +201,7 @@ jobs:
           SWEEP_PATHS: '^(crates/(dashboard|core|antinuke|automod|logging)/|tests/e2e/|tools/e2e-lint\.mjs$|assets/|vendor/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)'
           UPDATER_PATHS: '^(scripts/(updater|attest|env-keys|updater-swap)\.sh$|scripts/(random-keys|old-volumes)\.txt$|scripts/verifier\.pin$|Dockerfile$|docker-compose\.yml$|tests/e2e/updater\.sh$|\.github/workflows/ci\.yml$)'
           # What the images take that the Rust checks do not build: the Dockerfile and the files it copies.
-          IMAGE_PATHS: '^(rust-toolchain\.toml|Dockerfile|\.dockerignore|scripts/(updater\.sh|attest\.sh|verifier\.pin)|\.github/workflows/ci\.yml)$|^(vendor|assets)/'
+          IMAGE_PATHS: '^(rust-toolchain\.toml|Dockerfile|\.dockerignore|scripts/(updater\.sh|attest\.sh|env-keys\.sh|updater-swap\.sh|verifier\.pin)|\.github/workflows/ci\.yml)$|^(vendor|assets)/'
         run: |
           case "$GITHUB_REF" in refs/heads/main) ;; refs/heads/*) BEFORE=$(git merge-base origin/main "$GITHUB_SHA") ;; esac
           if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
