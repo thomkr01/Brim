@@ -77,6 +77,20 @@ pub async fn lock_user(tx: &mut PgConnection, user: i64) -> Result<()> {
     Ok(())
 }
 
+/// The entry left the list without a decision on its appeal (Remove, an ended scam listing): an
+/// open appeal has what it asked for.
+pub async fn close_appeals(db: impl sqlx::PgExecutor<'_>, user: i64, by: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE raider_appeals SET status = 'accepted', decided_by = $2, decided_at = now()
+         WHERE user_id = $1 AND status = 'open'",
+    )
+    .bind(user)
+    .bind(by)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Writes the evidence and its entry. New evidence makes the entry pending again when it was
 /// rejected or removed, and a scam entry lasts 14 days after its last scam evidence. Raid and spam
 /// detections make no entry until a second owner flagged the user. True when the evidence is new.

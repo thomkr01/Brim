@@ -324,6 +324,7 @@ pub(super) async fn expire(app: &App) -> Result<()> {
         .bind(u)
         .execute(&mut *tx)
         .await?;
+        brim_core::raiders::close_appeals(&mut *tx, u, app.me.get() as i64).await?;
         fan(&mut *tx, "raider_lift", Id::new(u as u64)).await?;
     }
     tx.commit().await?;

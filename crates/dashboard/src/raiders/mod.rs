@@ -452,6 +452,7 @@ async fn decide(
         "remove" => {
             ok(from == "confirmed")?;
             set("removed").execute(&mut *tx).await?;
+            brim_core::raiders::close_appeals(&mut *tx, user, s.user_id).await?;
             jobs::enqueue(&mut *tx, 0, "raider_lift", job(user, s.user_id), now()).await?;
             ("removed", String::new())
         }

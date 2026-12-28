@@ -480,7 +480,18 @@ async fn expiry_and_removal_lift_only_what_the_list_did() {
     t.ban(0, u.get(), "Raider List: scam | Moderator: 1");
     t.ban(1, u.get(), "spam, banned again by hand");
     t.ban(2, u.get(), "Raider List: scam");
+    sqlx::query("INSERT INTO raider_appeals (user_id, text) VALUES ($1, 'why')")
+        .bind(u.get() as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
     expire(&t.app).await.unwrap();
+    let open = "SELECT count(*) FROM raider_appeals WHERE status = 'open' AND user_id BETWEEN $1 * 10 AND $1 * 10 + 9";
+    assert_eq!(
+        t.count(open).await,
+        0,
+        "the appeal is closed with the entry"
+    );
     assert_eq!(t.raider(u).await.unwrap().0, "removed");
     let fan = t.jobs_of("raider_lift", u).await;
     assert_eq!(fan.len(), 1);

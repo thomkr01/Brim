@@ -408,10 +408,21 @@ async fn review_report_and_appeal() {
         told[0].contains("denied") && told[1].contains("accepted"),
         "{told:?}"
     );
-    // Remove queues a lift too.
+    // Remove queues a lift too, and closes an open appeal.
+    sqlx::query("insert into raider_appeals (user_id, text) values ($1, 'why')")
+        .bind(users[1])
+        .execute(&db)
+        .await
+        .unwrap();
     let remove = format!("/api/raiders/{}/remove", users[1]);
     assert_eq!(post(remove, owner, json!({})).await.0, 200);
     assert_eq!(jobs_for(users[1]).await, [(0, "raider_lift".to_string())]);
+    let appeal: String = sqlx::query_scalar("select status from raider_appeals where user_id = $1")
+        .bind(users[1])
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(appeal, "accepted");
     let reviews: i64 =
         sqlx::query_scalar("select count(*) from raider_reviews where user_id = any($1)")
             .bind(&users)
