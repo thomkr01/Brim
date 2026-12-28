@@ -1329,9 +1329,12 @@ pub fn Logging(
     // The button hides while every log type already has a channel: the setup would make nothing.
     // None: not known yet, and the page waits: the button came after the page showed and moved it down.
     let todo = RwSignal::new(None::<bool>);
+    // Bumped after a save, which can give the last log type its channel.
+    let saved = RwSignal::new(0u32);
     let g3 = guild.clone();
     Effect::new(move |_| {
         fresh.track();
+        saved.track();
         let g = g3.clone();
         spawn_local(async move {
             let t = api("GET", &format!("/api/guilds/{g}/logging/setup"), None).await;
@@ -1346,7 +1349,7 @@ pub fn Logging(
         {let g = guild.clone(); move || { let tab = tab.get(); view! { <PageTabs tabs=vec![Tab::link("essential", "essential", format!("#/{g}/logging/{tab}/essential")), Tab::link("customize", "customize", format!("#/{g}/logging/{tab}/customize"))] active=Signal::derive(move || sub.get().to_string()) /> } }}
         {move || { fresh.track(); let (g, tab, sub) = (guild.clone(), tab.get(), sub.get()); view! {
             {(tab == "brim" && sub != "customize").then(|| view! { <RouteNote guild=g.clone() /> })}
-            <Section guild=g name="logging".to_string() part=format!("{tab}_{sub}") dirty />
+            <Section guild=g name="logging".to_string() part=format!("{tab}_{sub}") dirty on_save=Callback::new(move |_| saved.update(|n| *n += 1)) />
         } }}
     }
 }
@@ -1414,9 +1417,12 @@ pub fn Catch(guild: String) -> impl IntoView {
     // The setup button hides once the golden channel is set and still exists in Discord. None: not
     // known yet, and the page waits: the button came after the page showed and moved it down.
     let set_up = RwSignal::new(None::<bool>);
+    // Bumped after a save, which can pick the channel by hand.
+    let saved = RwSignal::new(0u32);
     let g3 = guild.clone();
     Effect::new(move |_| {
         fresh.track();
+        saved.track();
         let g = g3.clone();
         spawn_local(async move {
             let (c, d) = config_and_discord(&g).await;
@@ -1443,7 +1449,7 @@ pub fn Catch(guild: String) -> impl IntoView {
     view! {
         {move || set_up.with(Option::is_none).then(|| view! { <p class="loading wait-below"><Working /></p> })}
         <div class="row">{move || view! { <Stat label="Caught" value=caught.get() copy=false /> }}<Show when=move || set_up.get() == Some(false)><button disabled=move || dirty.get() || busy.get() on:click=setup.clone()>{busy_label(move || busy.get(), "Set up channel")}</button><Show when=move || dirty.get()><span class="chip orange">"Save your changes first"</span></Show></Show><Toast msg /></div>
-        {move || { fresh.track(); view! { <Section guild=guild.clone() name="catch".to_string() dirty /> } }}
+        {move || { fresh.track(); view! { <Section guild=guild.clone() name="catch".to_string() dirty on_save=Callback::new(move |_| saved.update(|n| *n += 1)) /> } }}
     }
 }
 
