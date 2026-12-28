@@ -687,14 +687,20 @@ async fn fix(
     run_fixes(&st, &s, guild, &b).await
 }
 
-/// Runs what [`chosen`] picks, for Fix issues and the Overview row's Fix.
+/// Runs what [`chosen`] picks, for Fix issues and the Overview row's Fix. It holds the Channel
+/// Setup draft lock, shared, from the check to the last write: a push pauses meanwhile, so neither
+/// writes over the other.
 async fn run_fixes(st: &AppState, s: &Sess, guild: i64, b: &FixPick) -> Res {
+    let held = crate::channels::hold_shared(st, guild).await?;
+    let r = fix_held(st, s, guild, b).await;
+    crate::channels::release_pushes(held).await;
+    r
+}
+
+async fn fix_held(st: &AppState, s: &Sess, guild: i64, b: &FixPick) -> Res {
     let fixes = chosen(&problems(st, guild).await?, b).ok_or(ApiError::Busy(
         "the check finds other issues than the page showed: check again and review them",
     ))?;
-    if fixes.is_empty() {
-        return Ok(Json(json!({"ok": true, "fixed": 0})));
-    }
     // A role strip takes permissions away: a backup first, so Backups can put them back.
     let (_, config) = crate::store::current(&st.db, guild).await?;
     let l = crate::ops::live(st, guild, &config).await?;
@@ -1255,6 +1261,18 @@ mod tests {
             csrf: String::new(),
         };
         (st, s)
+    }
+
+    /// A lockdown Fix waits for the Channel Setup lock, as every Fix that writes overwrites does.
+    #[tokio::test]
+    async fn a_fix_waits_for_the_channel_setup_lock() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_966_000_000).await else {
+            return;
+        };
+        let held = crate::channels::hold_pushes(&st, g).await.unwrap();
+        let said = format!("{:?}", overview_fix(&st, &s, g, "x").await);
+        assert!(said.contains("another Channel Setup change"), "{said}");
+        crate::channels::release_pushes(held).await;
     }
 
     #[test]
