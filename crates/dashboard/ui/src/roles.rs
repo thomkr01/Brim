@@ -111,18 +111,6 @@ fn reorder(d: &mut Value, roles: &[Value], id: &str, at: usize) {
     d["role_order"] = json!(order);
 }
 
-/// The draft key for a new role: the same numbers as new channels.
-fn new_key(d: &Value) -> String {
-    let n = ["items", "roles"]
-        .iter()
-        .flat_map(|m| d[*m].as_object().into_iter().flatten())
-        .filter_map(|(k, _)| k.strip_prefix("new-")?.parse::<u64>().ok())
-        .map(|n| n + 1)
-        .chain(d["next"].as_u64())
-        .max();
-    format!("new-{}", n.unwrap_or(1).max(1))
-}
-
 fn dot(color: u64) -> String {
     match color {
         0 => "background:var(--muted)".into(),
@@ -149,7 +137,7 @@ where
         if data.with_untracked(Value::is_null) {
             return;
         }
-        let key = data.with_untracked(|v| new_key(&v["draft"]));
+        let key = data.with_untracked(|v| crate::channels::new_id(&v["draft"]));
         let k = key.clone();
         edit(&move |d: &mut Value, _: &[Value]| role_item(d, &k)["name"] = json!("new role"));
         sel.set(Some(key));
@@ -475,6 +463,6 @@ mod tests {
         reorder(&mut d, &roles, "9", 0);
         assert_eq!(d["role_order"], json!(["3", "1", "2"]));
         let d = json!({"items": {"new-4": {}}, "roles": {"new-7": {}}, "next": 2});
-        assert_eq!(new_key(&d), "new-8");
+        assert_eq!(crate::channels::new_id(&d), "new-8");
     }
 }

@@ -234,7 +234,7 @@ fn apply_fix(d: &mut Value, id: &str, fix: &Value) {
 
 /// A key for a new draft item: `new-<n>`, one higher than any in the draft and not below the
 /// server's `next` (keys a push already created are refused).
-fn new_id(d: &Value) -> String {
+pub(crate) fn new_id(d: &Value) -> String {
     // Roles take keys from the same numbers.
     let n = ["items", "roles"]
         .iter()
