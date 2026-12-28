@@ -194,6 +194,38 @@ async fn panic_end_and_unlock_leave_locks_they_did_not_make() {
     t.cleanup().await;
 }
 
+/// "Unlock" of one lock on the dashboard names the lock and who pressed: it counts as staff's.
+#[tokio::test]
+async fn an_unlock_of_one_lock_by_staff_counts_as_staff() {
+    let Some(t) = T::new(790).await else { return };
+    t.server_config(0, t.owner(), json!({})).await;
+    let (g, gid) = (t.g(0).get(), t.g(0));
+    let role = Snapshot {
+        kind: Some(LockKind::Role),
+        ..Default::default()
+    };
+    store::save_lock(&t.app.pool, g, &role).await.unwrap();
+    store::lock_done(&t.app.pool, g, &role).await.unwrap();
+    let job = brim_core::jobs::Job {
+        id: 0,
+        guild_id: gid.get() as i64,
+        kind: "unlock".into(),
+        payload: json!({"lock": LockKind::Role, "by": t.owner().to_string()}),
+        attempts: 1,
+    };
+    super::dispatch(&t.app, &job).await.unwrap();
+    let by = "SELECT count(*) FROM stat_daily WHERE guild_id = $1 AND kind = 'unlock' AND feature = 'staff'";
+    for _ in 0..100 {
+        if t.count(by).await > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(t.count(by).await, 1);
+    t.exec("DELETE FROM stat_daily WHERE guild_id = $1").await;
+    t.cleanup().await;
+}
+
 /// D9: a revert step Discord refused stays unreverted, so the next run or /revert tries it again.
 #[tokio::test]
 async fn a_failed_revert_step_stays_for_the_next_run() {

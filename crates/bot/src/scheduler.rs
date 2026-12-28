@@ -180,7 +180,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
                 false if staff => lockdown::unlock_by_staff(app, gid, which.as_ref()).await?,
                 false => lockdown::unlock(app, gid, which.as_ref()).await?,
             };
-            let by = if which.is_some() { "timer" } else { "staff" };
+            let by = if staff { "staff" } else { "timer" };
             lockdown::count(app, gid, "unlock", by, n);
         }
         "timeout_renew" => {
