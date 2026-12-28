@@ -68,6 +68,14 @@ pub(super) async fn run_one(app: &App) -> Result<bool, Fail> {
     Ok(true)
 }
 
+/// The answer when no tag is posted now: messages are off, or Brim protects the server.
+async fn held_back(app: &App, guild: i64) -> Result<Option<String>, Fail> {
+    if super::messages_off(app, guild).await? {
+        return Ok(Some(said("reply.tag.module_off", &[])));
+    }
+    Ok(super::emergency(app, guild).await?.map(not_posted))
+}
+
 async fn post(
     app: &App,
     guild: i64,
@@ -76,11 +84,8 @@ async fn post(
     (member, name): (i64, &str),
 ) -> Result<String, Fail> {
     // The command checked these; checked again here, as the state may have changed since.
-    if super::messages_off(app, guild).await? {
-        return Ok(said("reply.tag.module_off", &[]));
-    }
-    if let Some(why) = super::emergency(app, guild).await? {
-        return Ok(not_posted(why));
+    if let Some(no) = held_back(app, guild).await? {
+        return Ok(no);
     }
     let tag: Option<String> =
         sqlx::query_scalar("select tag from embeds where id = $1 and guild_id = $2")
@@ -121,11 +126,8 @@ async fn post(
 /// A built-in tag: posts the server's edited version of the entry `key`, or its default, as
 /// Brim with no pings, after the same pause and channel checks as a saved message.
 async fn post_entry(app: &App, guild: i64, key: &str, channel: i64) -> Result<String, Fail> {
-    if super::messages_off(app, guild).await? {
-        return Ok(said("reply.tag.module_off", &[]));
-    }
-    if let Some(why) = super::emergency(app, guild).await? {
-        return Ok(not_posted(why));
+    if let Some(no) = held_back(app, guild).await? {
+        return Ok(no);
     }
     check_channel(app, guild, channel).await?;
     let stored: Option<Value> =

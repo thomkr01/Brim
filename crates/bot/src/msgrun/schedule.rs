@@ -1,7 +1,7 @@
 //! Schedule rules: each due rule is claimed once (its next run is stored before the send), so a
 //! second bot during an update, or a crash mid-send, never sends one run twice. "Every N
 //! messages" is marked due by `msgrules.rs`.
-use super::{check_channel, messages_off, saver_may_run, trusted};
+use super::{check_channel, issue, messages_off, saver_may_run, trusted};
 use crate::app::App;
 use brim_core::{
     msgsched,
@@ -184,16 +184,6 @@ fn skipped(l: &msgsched::Line, too_soon: bool) -> String {
             msgsched::describe(l)
         )
     }
-}
-
-async fn issue(app: &App, guild: i64, rule: i64, text: &str) -> Result<(), Fail> {
-    sqlx::query("update message_rules set issue = $2 where id = $1 and guild_id = $3")
-        .bind(rule)
-        .bind(text)
-        .bind(guild)
-        .execute(&app.pool)
-        .await?;
-    Ok(())
 }
 
 /// One run: skipped (with the reason on the rule) when paused or not allowed; else one copy.

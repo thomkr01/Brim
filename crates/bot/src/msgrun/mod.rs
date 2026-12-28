@@ -156,6 +156,17 @@ async fn trusted(app: &App, guild: i64, embed: i64) -> Result<bool, Fail> {
     .unwrap_or(false))
 }
 
+/// Puts on a rule why it did not run, for the dashboard.
+async fn issue(app: &App, guild: i64, rule: i64, text: &str) -> Result<(), Fail> {
+    sqlx::query("update message_rules set issue = $2 where id = $1 and guild_id = $3")
+        .bind(rule)
+        .bind(text)
+        .bind(guild)
+        .execute(&app.pool)
+        .await?;
+    Ok(())
+}
+
 /// Checks a channel with the one "may Brim post here" rule.
 async fn check_channel(app: &App, guild: i64, channel: i64) -> Result<(), Fail> {
     let ch = msgsend::discord(app, Verb::Get, &format!("/channels/{channel}"), None)

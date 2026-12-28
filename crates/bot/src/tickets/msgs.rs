@@ -72,12 +72,7 @@ pub(crate) fn intro(
     } else {
         format!("Type a message in this channel to reply. Messages starting with the server prefix `{pfx}` are ignored, and can be used for staff discussion. Use the command `{pfx}close [reason]` to close this ticket.")
     };
-    let role_list: String = roles.iter().map(|r| format!("<@&{r}> ")).collect();
-    let role_list = match role_list.trim_end() {
-        "" => "*None*".to_string(),
-        l if l.len() <= 1024 => l.to_string(),
-        _ => format!("*{} roles*", roles.len()),
-    };
+    let role_list = role_list(roles);
     let e = stamp(emb(&format!("{TICKET_NEW} New Ticket"), &how, BLUE))
         .field(EmbedFieldBuilder::new("User", format!("<@{}> ({})", u.id, u.id)).inline())
         .field(EmbedFieldBuilder::new("Roles", role_list).inline());
@@ -87,6 +82,16 @@ pub(crate) fn intro(
         e
     };
     user_footer(e, u).build()
+}
+
+/// The "Roles" field of a new ticket: every role, or their number when the field cannot hold them.
+fn role_list(roles: &[Id<RoleMarker>]) -> String {
+    let list: String = roles.iter().map(|r| format!("<@&{r}> ")).collect();
+    match list.trim_end() {
+        "" => "*None*".to_string(),
+        l if l.len() <= 1024 => l.to_string(),
+        _ => format!("*{} roles*", roles.len()),
+    }
 }
 
 /// The greeting or closing message, sent to the member: the text from the Tickets settings in the
@@ -182,12 +187,7 @@ pub(crate) fn panel_intro(
             (clip(&f.label, 256), a)
         })
         .collect();
-    let role_list: String = roles.iter().map(|r| format!("<@&{r}> ")).collect();
-    let role_list = match role_list.trim_end() {
-        "" => "*None*".to_string(),
-        l if l.len() <= 1024 => l.to_string(),
-        _ => format!("*{} roles*", roles.len()),
-    };
+    let role_list = role_list(roles);
     // Discord refuses a message whose embeds pass 6000 characters, and then the ticket has no
     // Claim or Close buttons: the role list gets short first, then the answers share the rest.
     let len = |s: &str| s.chars().count();

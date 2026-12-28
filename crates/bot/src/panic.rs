@@ -1119,18 +1119,23 @@ const CLOSED: &str = "closed";
 /// The job that opens the [`CLOSED`] categories. It ends when panic mode ends or staff lift the lock.
 pub(crate) const OPEN_JOB: &str = "panic_open";
 
-/// The `panic_end` payload while panic runs with its own server lock on, and the end has not begun.
-async fn locked_now(app: &App, gid: Id<GuildMarker>) -> Result<Option<Value>> {
-    if !app.panic_runs.lock().unwrap().contains_key(&gid.get()) {
-        return Ok(None);
-    }
-    let p: Option<Value> = sqlx::query_scalar(
+/// The payload of the `panic_end` job that no run has claimed: the end has not begun.
+async fn unclaimed_end(app: &App, gid: Id<GuildMarker>) -> Result<Option<Value>> {
+    Ok(sqlx::query_scalar(
         "SELECT payload FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'panic_end'
            AND (locked_until IS NULL OR locked_until < now())",
     )
     .bind(gid.get() as i64)
     .fetch_optional(&app.pool)
-    .await?;
+    .await?)
+}
+
+/// The `panic_end` payload while panic runs with its own server lock on, and the end has not begun.
+async fn locked_now(app: &App, gid: Id<GuildMarker>) -> Result<Option<Value>> {
+    if !app.panic_runs.lock().unwrap().contains_key(&gid.get()) {
+        return Ok(None);
+    }
+    let p = unclaimed_end(app, gid).await?;
     Ok(p.filter(|p| p[SERVER_LOCK] == true))
 }
 
@@ -1262,13 +1267,7 @@ pub(crate) const RESUME_JOB: &str = "panic_resume";
 /// Runs [`RESUME_JOB`]: the steps of the cut-off start that are not done. Nothing when panic
 /// ended meanwhile or its start finished.
 pub async fn resume(app: &App, gid: Id<GuildMarker>) -> Result<()> {
-    let p: Option<Value> = sqlx::query_scalar(
-        "SELECT payload FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'panic_end'
-           AND (locked_until IS NULL OR locked_until < now())",
-    )
-    .bind(gid.get() as i64)
-    .fetch_optional(&app.pool)
-    .await?;
+    let p = unclaimed_end(app, gid).await?;
     let Some(p) = p.filter(|p| p["done"] == false) else {
         return Ok(());
     };

@@ -1,7 +1,7 @@
 //! Trigger answers. `msgrules.rs` finds a trigger in a member's message and queues an answer
 //! (`message_runs`); this claims it and sends it through the shared send path. Answers that
 //! delete themselves are removed here too.
-use super::{check_channel, saver_may_run, trusted};
+use super::{check_channel, issue, saver_may_run, trusted};
 use crate::app::App;
 use brim_core::{
     msgsend::{self, msghook, Answer, Fail, Sender, Verb},
@@ -11,16 +11,6 @@ use serde_json::{json, Value};
 
 /// An answer queued longer ago than this is dropped: a late answer reads as spam.
 const STALE_SECS: f64 = 120.0;
-
-async fn issue(app: &App, guild: i64, rule: i64, text: &str) -> Result<(), Fail> {
-    sqlx::query("update message_rules set issue = $2 where id = $1 and guild_id = $3")
-        .bind(rule)
-        .bind(text)
-        .bind(guild)
-        .execute(&app.pool)
-        .await?;
-    Ok(())
-}
 
 /// One queued answer, claimed (deleted from the queue) before it is sent.
 type Run = (i64, i64, i64, i64, i64, String, String, f64);
