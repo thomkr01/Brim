@@ -76,6 +76,25 @@ pub fn note(gid: u64, action: Action, e: &anyhow::Error) -> bool {
     *n == SERVER_LIMIT
 }
 
+/// Sends a punishment, unless the server keeps refusing it, and counts a refusal of it.
+pub(crate) async fn counted<T, E: Into<anyhow::Error>>(
+    app: &App,
+    gid: u64,
+    action: Action,
+    call: impl std::future::IntoFuture<Output = Result<T, E>>,
+) -> anyhow::Result<T> {
+    if refusing(gid, action) {
+        return Err(Refusing.into());
+    }
+    let done = call.into_future().await.map_err(Into::into);
+    if let Err(e) = &done {
+        if note(gid, action, e) {
+            tell(app, gid).await;
+        }
+    }
+    done
+}
+
 /// Past the soft limit: skip what can wait, such as DMs.
 pub fn busy() -> bool {
     window().as_ref().is_some_and(|w| w.invalid >= SOFT_LIMIT)

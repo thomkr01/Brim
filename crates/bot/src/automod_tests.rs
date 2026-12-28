@@ -496,6 +496,48 @@ async fn native_hits_of_whitelisted_members_do_not_fill_a_scope() {
     t.cleanup().await;
 }
 
+/// A kick that Discord refuses counts towards the server's limit of refused calls.
+#[tokio::test]
+async fn a_refused_native_kick_counts_towards_the_refusal_limit() {
+    use crate::discord_health::{note, refusing, SERVER_LIMIT};
+    use brim_automod::join::Action;
+    let Some(t) = T::new(756).await else { return };
+    let gid = t.g(0);
+    let cfg = json!({"discord_automod": {"actions": {"77": ["kick"]}}});
+    t.server_config(0, t.owner(), cfg).await;
+    t.set(|m| {
+        m.rules
+            .insert(gid.get(), vec![native_rule(gid.get(), &["x"])]);
+        let live = crate::test_support::Live::new(gid.get(), t.owner(), 0);
+        m.live.insert(gid.get(), live);
+    });
+    crate::native::on_guild_create(&t.app, gid).await.unwrap();
+    for _ in 0..SERVER_LIMIT - 1 {
+        note(gid.get(), Action::Kick, &forbidden(&t).await);
+    }
+    assert!(!refusing(gid.get(), Action::Kick));
+    let hit = serde_json::from_value(json!({
+        "guild_id": gid.to_string(), "action": {"type": 1}, "rule_id": "77",
+        "rule_trigger_type": 1, "user_id": (t.base + 5).to_string(), "content": "x",
+        "matched_keyword": null, "matched_content": null,
+    }))
+    .unwrap();
+    t.set(|m| m.fail_writes = Some((0, 100, 403)));
+    let _ = crate::native::on_native_hit(&t.app, &hit).await;
+    assert!(refusing(gid.get(), Action::Kick));
+    t.cleanup().await;
+}
+
+/// The error of a call Discord refuses.
+async fn forbidden(t: &T) -> anyhow::Error {
+    t.set(|m| m.fail_writes = Some((0, 1, 403)));
+    let call = t
+        .app
+        .http
+        .remove_guild_member(t.g(0), twilight_model::id::Id::new(t.base));
+    call.await.unwrap_err().into()
+}
+
 /// Owner decision 2026-11-13: a Discord AutoMod rule changed by someone without a permit triggers no
 /// Brim action until a trusted change.
 #[tokio::test]

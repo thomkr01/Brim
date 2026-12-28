@@ -23,3 +23,7 @@ These paths called plain `punish`, so a 503 left the account in the server with 
 ### Brim sent punishments to a server that refused all of them.
 
 Discord blocks the bot's address in every server for about an hour after 10,000 answers of 401, 403 or 429 in 10 minutes. A raid in a server where Brim lacks Ban Members sent one refused call per raider. *Avoid:* `discord_health` counts the refused calls; a raid checks the permission once (`raid_check`); a server that keeps refusing gets none for the window.
+
+### Refused kicks of filters and Discord AutoMod did not count
+
+A new path sent the kick itself, so the server never reached its limit of refused calls. *Avoid:* an automatic punishment goes through `discord_health::counted`. *Test:* `a_refused_native_kick_counts_towards_the_refusal_limit`.

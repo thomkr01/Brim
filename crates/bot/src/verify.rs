@@ -6,7 +6,9 @@ pub mod given;
 pub(crate) mod limit;
 pub(crate) mod panel;
 
+use crate::discord_health::counted;
 use anyhow::Result;
+use brim_automod::join::Action as Punish;
 use brim_automod::join::{
     account_created_ms, effective_mode, must_verify, AltAction, FailAction, VerifyCfg, VerifyMode,
 };
@@ -1729,9 +1731,10 @@ async fn remove(
                     let at = now_secs() + BAN_SECS;
                     let job = serde_json::json!({"user": user.get(), "verify_retry": true});
                     let job = jobs::enqueue(&app.pool, gid.get() as i64, "unban", job, at).await?;
-                    if let Err(e) = app.http.create_ban(gid, user).reason(BAN_REASON).await {
+                    let call = app.http.create_ban(gid, user).reason(BAN_REASON);
+                    if let Err(e) = counted(app, gid.get(), Punish::Ban, call).await {
                         jobs::finish(&app.pool, job).await?;
-                        return Err(e.into());
+                        return Err(e);
                     }
                     crate::scheduler::forget_jobs(
                         app,
@@ -1743,10 +1746,13 @@ async fn remove(
                     .await;
                 } else {
                     let kick = app.http.remove_guild_member(gid, user);
-                    match reason {
-                        Some(r) => kick.reason(r).await?,
-                        None => kick.await?,
+                    let call = async {
+                        match reason {
+                            Some(r) => kick.reason(r).await,
+                            None => kick.await,
+                        }
                     };
+                    counted(app, gid.get(), Punish::Kick, call).await?;
                 }
                 anyhow::Ok(())
             };
@@ -1761,10 +1767,13 @@ async fn remove(
         }
         FailAction::Ban => {
             let ban = app.http.create_ban(gid, user);
-            match reason {
-                Some(r) => ban.reason(r).await?,
-                None => ban.await?,
+            let call = async {
+                match reason {
+                    Some(r) => ban.reason(r).await,
+                    None => ban.await,
+                }
             };
+            counted(app, gid.get(), Punish::Ban, call).await?;
             crate::scheduler::forget_jobs(app, gid, user.get(), crate::scheduler::BANNED, None)
                 .await;
         }

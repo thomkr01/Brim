@@ -530,9 +530,10 @@ async fn remove(
         return Err(crate::discord_health::Refusing.into());
     }
     if !ban {
-        return match app.http.remove_guild_member(gid, uid).await {
-            Err(e) if crate::http_err::api_code(&e) == Some(10007) => Ok(false),
-            r => r.map(|_| true).map_err(Into::into),
+        let kick = app.http.remove_guild_member(gid, uid);
+        return match crate::discord_health::counted(app, gid.get(), needs, kick).await {
+            Err(e) if crate::http_err::code(&e) == Some(10007) => Ok(false),
+            r => r.map(|_| true),
         };
     }
     if crate::http_err::ban(&app.http, gid, uid).await?.is_some() {

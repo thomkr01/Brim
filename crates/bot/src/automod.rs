@@ -1597,20 +1597,22 @@ async fn filter_action(
                 FilterAction::Kick => ("kick", None),
                 _ => ("ban", None),
             };
+            use crate::discord_health::counted;
+            use brim_automod::join::Action as Punish;
+            let g = gid.get();
             let done = match action {
-                FilterAction::Timeout => timeout(app, gid, uid, secs, "Automod").await,
-                FilterAction::Kick => app
-                    .http
-                    .remove_guild_member(gid, uid)
-                    .await
-                    .map(drop)
-                    .map_err(Into::into),
-                _ => app
-                    .http
-                    .create_ban(gid, uid)
-                    .await
-                    .map(drop)
-                    .map_err(Into::into),
+                FilterAction::Timeout => {
+                    let call = timeout(app, gid, uid, secs, "Automod");
+                    counted(app, g, Punish::Timeout(0), call).await
+                }
+                FilterAction::Kick => {
+                    let call = app.http.remove_guild_member(gid, uid);
+                    counted(app, g, Punish::Kick, call).await.map(drop)
+                }
+                _ => {
+                    let call = app.http.create_ban(gid, uid);
+                    counted(app, g, Punish::Ban, call).await.map(drop)
+                }
             };
             if let Err(e) = done {
                 action_failed(app, gid, uid.get(), kind, &e).await;
