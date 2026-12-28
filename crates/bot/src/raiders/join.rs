@@ -154,7 +154,6 @@ async fn enforce(
     .execute(&app.pool)
     .await?;
     let why = format!("{PREFIX} {}", entry.category);
-    let gate = joingate::Detail::default();
     let u = user.get();
     let (kind, inverse) = match action {
         RaiderAction::Alert => {
@@ -173,29 +172,64 @@ async fn enforce(
             }
             ("ban", Some(json!({"op": "unban", "user": u})))
         }
-        RaiderAction::Quarantine => {
-            // Through contain, so a listed bot also loses its managed role's permissions.
-            let real = crate::antinuke::Kind::Real;
-            let done = crate::antinuke::contain(app, gid, user, Some(&why), real).await;
-            let failed = done.as_ref().err().map(http_err::why);
-            let kicked = done.as_ref().is_ok_and(|d| d.applied == Applied::Kicked);
-            let label = if kicked { "Kick" } else { "Quarantine" };
-            joingate::record(app, gid, u, (label, why.as_str(), gate), failed.as_deref()).await;
-            let log = action_log(u, &entry.category, label, failed.as_deref());
-            if let Err(e) = crate::events::send_log(app, gid.get(), LogKind::JoinGate, log).await {
-                tracing::warn!(?e, "raider list action log failed");
+        RaiderAction::Quarantine => match quarantine(app, gid, user, &why).await {
+            Ok(done) => done,
+            Err(e) if http_err::refused(&e) => return Err(e),
+            // As `punish_or_retry`: an outage is tried again by a job.
+            Err(e) => {
+                tracing::warn!(?e, u, "raider list: quarantine failed, retrying later");
+                joingate::queue_quarantine_retry(app, gid, u, &why).await;
+                return Ok(true);
             }
-            done?;
-            if kicked {
-                ("kick", None)
-            } else {
-                crate::reply::queue_quarantine_dm(app, gid, user).await;
-                ("quarantine", Some(json!({"op": "unquarantine", "user": u})))
-            }
-        }
+        },
     };
     list_case(app, (gid, user), kind, &why, inverse).await?;
     Ok(true)
+}
+
+/// The list's quarantine and its Join Gate log line. Returns the case to write: its kind and
+/// how to undo it.
+async fn quarantine(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    why: &str,
+) -> Result<(&'static str, Option<Value>)> {
+    let u = user.get();
+    let category = why.strip_prefix(PREFIX).unwrap_or(why).trim();
+    // Through contain, so a listed bot also loses its managed role's permissions.
+    let real = crate::antinuke::Kind::Real;
+    let done = crate::antinuke::contain(app, gid, user, Some(why), real).await;
+    let failed = done.as_ref().err().map(http_err::why);
+    let kicked = done.as_ref().is_ok_and(|d| d.applied == Applied::Kicked);
+    let label = if kicked { "Kick" } else { "Quarantine" };
+    let what = (label, why, joingate::Detail::default());
+    joingate::record(app, gid, u, what, failed.as_deref()).await;
+    let log = action_log(u, category, label, failed.as_deref());
+    if let Err(e) = crate::events::send_log(app, gid.get(), LogKind::JoinGate, log).await {
+        tracing::warn!(?e, "raider list action log failed");
+    }
+    done?;
+    if kicked {
+        return Ok(("kick", None));
+    }
+    crate::reply::queue_quarantine_dm(app, gid, user).await;
+    Ok(("quarantine", Some(json!({"op": "unquarantine", "user": u}))))
+}
+
+/// The list's quarantine on its `raid_punish` retry, with the case the first try could not write.
+pub(crate) async fn retry_quarantine(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: u64,
+    why: &str,
+) -> Result<()> {
+    let user = Id::new(user);
+    let (kind, inverse) = quarantine(app, gid, user, why).await?;
+    if let Err(e) = list_case(app, (gid, user), kind, why, inverse).await {
+        tracing::warn!(?e, %user, "raider list: the case of a retried action failed");
+    }
+    Ok(())
 }
 
 /// The list's kick or ban. False: an outage, retried by a `raid_punish` job that writes the case;

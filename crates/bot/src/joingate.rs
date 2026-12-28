@@ -1560,6 +1560,9 @@ async fn hold_back(app: &App, gid: Id<GuildMarker>, user: u64, action: Action, w
     }
 }
 
+/// The `action` of a `raid_punish` job for the Raider List's quarantine.
+const QUARANTINE_RETRY: &str = "Quarantine";
+
 /// Queues a `raid_punish` job in 30 s; it checks immunity and the Raider List's Allow again.
 pub(crate) async fn queue_retry(
     app: &App,
@@ -1568,12 +1571,22 @@ pub(crate) async fn queue_retry(
     action: Action,
     why: &str,
 ) {
-    let job = serde_json::json!({ "user": user, "action": action, "why": why });
-    let rank = match action {
-        Action::Ban => 3,
-        Action::Kick => 2,
+    queue(app, gid, user, serde_json::json!(action), why).await;
+}
+
+/// [`queue_retry`] for the Raider List's quarantine.
+pub(crate) async fn queue_quarantine_retry(app: &App, gid: Id<GuildMarker>, user: u64, why: &str) {
+    queue(app, gid, user, QUARANTINE_RETRY.into(), why).await;
+}
+
+async fn queue(app: &App, gid: Id<GuildMarker>, user: u64, action: serde_json::Value, why: &str) {
+    let rank = match action.as_str() {
+        Some("Ban") => 4,
+        Some("Kick") => 3,
+        Some(QUARANTINE_RETRY) => 2,
         _ => 1,
     };
+    let job = serde_json::json!({ "user": user, "action": action, "why": why });
     // Test mode drops the Join Gate's own retries when they run, so none may stand in for this one.
     if !gate_why(why) && app.cfg(gid.get()).await.is_ok_and(|c| c.joingate.test_mode) {
         let dropped = sqlx::query(
@@ -1597,7 +1610,8 @@ pub(crate) async fn queue_retry(
     // being run (leased) does not count. Both only repeat a punishment Discord treats as done.
     let queued = sqlx::query(
         "WITH pending AS (
-           SELECT id, CASE payload->>'action' WHEN 'Ban' THEN 3 WHEN 'Kick' THEN 2 ELSE 1 END AS rank
+           SELECT id, CASE payload->>'action' WHEN 'Ban' THEN 4 WHEN 'Kick' THEN 3
+                             WHEN 'Quarantine' THEN 2 ELSE 1 END AS rank
            FROM scheduled_jobs
            WHERE guild_id = $1 AND kind = 'raid_punish' AND payload->>'user' = $2
              AND (waiting OR locked_until IS NULL OR locked_until < now())
@@ -1654,11 +1668,17 @@ pub(crate) async fn punish_job(
 ) -> Result<()> {
     use anyhow::Context;
     let user = crate::scheduler::need(p, "user")?;
-    let action: Action = serde_json::from_value(p["action"].clone())?;
     let why = p["why"].as_str().context("job payload has no why")?;
     if app.is_immune(gid, Id::new(user)).await? || crate::raiders::allowed(app, gid, user).await? {
         return Ok(());
     }
+    if p["action"] == QUARANTINE_RETRY {
+        return match crate::raiders::join::retry_quarantine(app, gid, user, why).await {
+            Err(e) if !crate::http_err::refused(&e) => Err(e),
+            _ => Ok(()),
+        };
+    }
+    let action: Action = serde_json::from_value(p["action"].clone())?;
     let cfg = app.cfg(gid.get()).await?;
     // Queued before test mode went on.
     if cfg.joingate.test_mode && gate_why(why) {

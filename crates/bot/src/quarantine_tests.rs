@@ -394,6 +394,48 @@ async fn a_raider_list_quarantine_of_a_bot_clears_its_role() {
     t.cleanup().await;
 }
 
+/// A Raider List quarantine that meets a Discord outage is tried again, then gets its case.
+#[tokio::test]
+async fn a_raider_list_quarantine_is_tried_again_after_an_outage() {
+    let Some(t) = T::new(126).await else { return };
+    let cfg = json!({
+        "antinuke": {"quarantine_role": Q.to_string()},
+        "raider_list": {"enabled": true, "action": "quarantine"},
+        "joingate": {"enabled": true},
+    });
+    server(&t, 0, cfg).await;
+    let (gid, u) = (t.g(0), t.base * 10 + 1);
+    sqlx::query(
+        "INSERT INTO raiders (user_id, status, category, reviewed_at, verified)
+         VALUES ($1, 'confirmed', 'raid', now(), true)",
+    )
+    .bind(u as i64)
+    .execute(&t.app.pool)
+    .await
+    .unwrap();
+    t.set(|m| {
+        m.members.insert((gid.get(), u), vec![ROLE]);
+        m.fail_member_edit = true;
+    });
+    let cfg = t.app.cfg(gid.get()).await.unwrap();
+    assert!(crate::raiders::join::on_join(&t.app, &cfg, gid, Id::new(u)).await);
+    let jobs = t.take("raid_punish").await;
+    assert_eq!(jobs.len(), 1);
+    t.set(|m| m.fail_member_edit = false);
+    crate::joingate::punish_job(&t.app, gid, &jobs[0].1)
+        .await
+        .unwrap();
+    assert_eq!(roles(&t, 0, u), Some(vec![Q]));
+    let cases = "SELECT count(*) FROM cases WHERE guild_id = $1 AND kind = 'quarantine'";
+    assert_eq!(t.count(cases).await, 1);
+    sqlx::query("DELETE FROM raiders WHERE user_id = $1")
+        .bind(u as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    t.cleanup().await;
+}
+
 /// D12: a failed undo (the role is above the bot) does not spare the actor.
 #[tokio::test]
 async fn a_failed_undo_still_quarantines_the_actor() {
