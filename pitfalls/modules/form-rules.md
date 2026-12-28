@@ -12,6 +12,10 @@ Seen: other modules.
 
 Anonymous answers store no user id, so the one-waiting-answer limit and the block list did not hold. *Avoid:* `Body::problem` refuses `outcasts` together with `anonymous`, roles on submit or a ticket for each answer.
 
+### A form's button in its own channel kept the old name and link after a save.
+
+The channel job posted the button only when none was recorded, and nothing edited it. *Avoid:* the job writes the form into its own recorded post each time it runs; a deleted post is left alone. Test: `a_saved_change_is_written_into_the_posted_button`.
+
 ### A made form channel could be left behind.
 
 Discord made the channel, but the write of its id failed, or the form was deleted meanwhile, or the Overview Fix forgot the row: a retry made a second one and the first was never removed. *Avoid:* a made channel carries the topic `Brim form #<id>` and `form_channel::make` adopts a channel with that topic before it makes one; when the record finds no form row, the job removes the channel it just made. Never adopt or remove a channel by its name.

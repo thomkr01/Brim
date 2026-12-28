@@ -197,12 +197,11 @@ async fn make(app: &App, gid: Id<GuildMarker>, f: &store::Form) -> Result<Id<Cha
 }
 
 /// The panel post: the form's one button, as every panel of the Forms page.
-async fn post(
+async fn panel_body(
     app: &App,
     gid: Id<GuildMarker>,
     f: &store::Form,
-    channel: Id<ChannelMarker>,
-) -> Result<i64> {
+) -> Result<(String, Vec<Embed>, Vec<Component>)> {
     let btn = store::Btn {
         form: f.id,
         ..Default::default()
@@ -218,9 +217,19 @@ async fn post(
             .flatten()],
         look.as_ref(),
     );
-    let (content, embeds): (String, Vec<Embed>) = brim_logging::overlay::parts(&m);
-    let rows: Vec<Component> = serde_json::from_value(m["components"].clone())
+    let (content, embeds) = brim_logging::overlay::parts(&m);
+    let rows = serde_json::from_value(m["components"].clone())
         .map_err(|e| anyhow::anyhow!("panel buttons: {e}"))?;
+    Ok((content, embeds, rows))
+}
+
+async fn post(
+    app: &App,
+    gid: Id<GuildMarker>,
+    f: &store::Form,
+    channel: Id<ChannelMarker>,
+) -> Result<i64> {
+    let (content, embeds, rows) = panel_body(app, gid, f).await?;
     let sent = app
         .http
         .create_message(channel)
@@ -232,6 +241,32 @@ async fn post(
         .model()
         .await?;
     Ok(sent.id.get() as i64)
+}
+
+/// Writes the form as it is now into its post. A post that was deleted stays deleted.
+async fn redraw(
+    app: &App,
+    gid: Id<GuildMarker>,
+    f: &store::Form,
+    channel: Id<ChannelMarker>,
+    message: i64,
+) -> Result<()> {
+    let Some(message) = Id::new_checked(message as u64) else {
+        return Ok(());
+    };
+    let (content, embeds, rows) = panel_body(app, gid, f).await?;
+    let r = app
+        .http
+        .update_message(channel, message)
+        .content(Some(&content))
+        .embeds(Some(&embeds))
+        .components(Some(&rows))
+        .allowed_mentions(Some(&AllowedMentions::default()))
+        .await;
+    match r.map(drop).map_err(anyhow::Error::from) {
+        Err(e) if http_err::code(&e) != Some(10008) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Why Brim cannot, in words for the Forms list.
@@ -333,13 +368,15 @@ async fn run(app: &App, gid: Id<GuildMarker>, f: store::Form) -> Result<()> {
             }
         }
     }
-    if let (Some(c), None, Phase::Open) = (
-        channel.and_then(|c| Id::new_checked(c as u64)),
-        panel,
-        phase,
-    ) {
-        let m = post(app, gid, &f, c).await?;
-        store::record(&app.pool, f.id, channel, made, Some(m)).await?;
+    if let (Some(c), Phase::Open) = (channel.and_then(|c| Id::new_checked(c as u64)), phase) {
+        match panel {
+            // The name, the description or the website way may have changed.
+            Some(m) => redraw(app, gid, &f, c, m).await?,
+            None => {
+                let m = post(app, gid, &f, c).await?;
+                store::record(&app.pool, f.id, channel, made, Some(m)).await?;
+            }
+        }
     }
     Ok(())
 }
@@ -374,6 +411,33 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_saved_change_is_written_into_the_posted_button() {
+        let Some(t) = T::new(794).await else { return };
+        let g = t.g(0).get() as i64;
+        let form = make_form(&t, Mode::Pick, Some(t.base + 9), None).await;
+        run_job(&t, form).await;
+        let edit = format!("PATCH /channels/{}/messages/1", t.base + 9);
+        assert_eq!(t.calls(&edit), 0);
+        let mut s = row(&t, form).await.setup();
+        s.name = "Renamed form".into();
+        store::update(&t.app.pool, g, form, &s)
+            .await
+            .unwrap()
+            .unwrap();
+        run_job(&t, form).await;
+        assert_eq!(t.calls(&edit), 1);
+        assert_eq!(t.calls("Renamed form"), 1);
+        // A deleted post is no failed job and is not posted again.
+        t.set(|m| m.gone_messages.push(1));
+        run_job(&t, form).await;
+        assert_eq!(
+            t.calls(&format!("POST /channels/{}/messages", t.base + 9)),
+            1
+        );
+        t.cleanup().await;
     }
 
     #[tokio::test]
