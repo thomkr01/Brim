@@ -421,28 +421,30 @@ async fn run(app: &Arc<App>, j: &Job) -> Result<Done> {
         unreachable!()
     };
     let u = j.user.get() as i64;
+    // Reactions keep a record, so a restart can find what it missed. Each role is recorded at once:
+    // a later role call can fail.
+    let record = menu.style == Style::Reaction;
     for r in &ok {
         if change_role(app, gid, j.user, *r, true).await? {
             store::note_given(&app.pool, g, u, r.get() as i64, true).await?;
+            if record {
+                store::pick(&app.pool, j.post, g, u, r.get() as i64).await?;
+            }
             added.push(*r);
         }
     }
     for r in &change.remove {
         if change_role(app, gid, j.user, *r, false).await? {
             store::note_given(&app.pool, g, u, r.get() as i64, false).await?;
+            if record {
+                store::unpick(&app.pool, j.post, u, r.get() as i64).await?;
+            }
             removed.push(*r);
         }
     }
-    // Reactions keep a record, so a restart can find what it missed.
-    if menu.style == Style::Reaction {
-        for r in added.iter() {
-            store::pick(&app.pool, j.post, g, j.user.get() as i64, r.get() as i64).await?;
-        }
-        for r in removed.iter() {
-            store::unpick(&app.pool, j.post, j.user.get() as i64, r.get() as i64).await?;
-        }
+    if record {
         if let Want::Remove(r) = j.want {
-            store::unpick(&app.pool, j.post, j.user.get() as i64, r.get() as i64).await?;
+            store::unpick(&app.pool, j.post, u, r.get() as i64).await?;
         }
         // A new pick of "One" takes the old reaction with its role; a refused one is taken back.
         let gone: Vec<_> = removed

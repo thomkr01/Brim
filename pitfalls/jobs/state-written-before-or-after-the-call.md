@@ -17,6 +17,12 @@ The lift took a missing ban to mean an earlier try had unbanned, and wrote an un
 
 The NSFW scan row was saved as a hit before automod acted. A failed action left the row, and the unique key then made every later pass (preview update, edit, sweep) skip the message for good. *Avoid:* a marker that makes later passes skip work stands only once the work succeeded. Mark the errors that come after the punishment landed (`automod::Punished`; a saved strike counts as landed) and free it on every other error, so a brief DB error before the punishment is retried, while a failed case, log, lockdown or strike timeout after it never punishes twice. Free the whole unit a pass checks: the sweep skips a message with any row, so every row of the message goes, and its attachment ids are forgotten.
 
+### A record written after a later call
+
+A "One" reaction menu gave the new role and wrote the pick only after it took the old one. A failed second call left a role with no pick, so taking the reaction back did nothing.
+*Avoid:* record each role right after its own call.
+*Check:* `a_new_pick_is_kept_when_taking_the_old_role_fails` (crates/bot/src/reaction_roles/tests.rs).
+
 ### A retried job counted its own attempt again.
 
 The verification deadline counted a time out before the kick or ban ran. When the removal failed, the job ran again and counted again, so one real time out could reach the 3 that bans, and each failed ban left an unban job behind. A wave of joiners that never verify could also fill the invite cap with retry invites.

@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{ME, T};
-use brim_core::reaction_roles::Item;
+use brim_core::reaction_roles::{Item, Pick};
 use serde_json::json;
 
 const POST_MSG: u64 = 700;
@@ -603,6 +603,29 @@ async fn a_pick_goes_with_its_reaction() {
     again().await.unwrap();
     store::take_off(&t.app.pool, g, 11).await.unwrap();
     assert!(kept().await.unwrap().is_empty());
+    t.cleanup().await;
+}
+
+/// "One": the new role is on record also when taking the old one fails, so its reaction can take
+/// it back.
+#[tokio::test]
+async fn a_new_pick_is_kept_when_taking_the_old_role_fails() {
+    let Some(t) = T::new(179).await else { return };
+    let id = setup(&t, on(), Style::Reaction, &[11, 12], &[11]).await;
+    let g = t.g(0).get() as i64;
+    let mut one = menu(Style::Reaction, &[]);
+    one.items = vec![item(11, "🎫"), item(12, "🎮")];
+    one.pick = Pick::One;
+    store::save(&t.app.pool, g, Some(id), "Roles", None, &[one])
+        .await
+        .unwrap()
+        .unwrap();
+    t.set(|m| m.fail_at = Some(del(&t, USER, 11)));
+    let add: ReactionAdd = serde_json::from_value(reaction(&t, "🎮", &[11])).unwrap();
+    on_reaction_add(&t.app, &add).await.unwrap();
+    assert!(seen(&t, &del(&t, USER, 11)).await);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!store::picked(&t.app.pool, id, 12).await.unwrap().is_empty());
     t.cleanup().await;
 }
 
