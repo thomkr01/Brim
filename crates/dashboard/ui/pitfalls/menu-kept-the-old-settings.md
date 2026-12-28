@@ -16,6 +16,10 @@ The ticket setup saved the config on the server and reloaded only its own form; 
 
 The Overview system switches save their section themselves. For a part kept on in an off module they sent `enabled: true` again, and the server turns a module on only when a part goes from off to on. The page said "turned on" and the knob jumped back. The menu switch handled it. *Avoid:* a switch with its own save asks the same helper as the shared one (`modules::kept_on`, `modules::may_flip`). Test: `a_part_kept_on_in_an_off_module_names_its_module`.
 
+### An open rule editor undid the switch of its row
+
+The Discord AutoMod editor kept the rule as it opened it, so Save turned a deactivated rule on again. *Avoid:* an open editor takes over what a button beside it saved. Test: `lockdown::tests::an_open_editor_keeps_the_switch_and_the_name_of_its_row`.
+
 ### The single-channel lock picker kept the state from page load
 
 The Lockdown page read the locks again after a press, but the channel list only once. A channel unlocked after the page opened was missing from the picker until a reload. *Avoid:* a list that depends on what a button changes is read in the same `load` as the state.

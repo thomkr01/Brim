@@ -393,10 +393,23 @@ fn blank_rule(name: &str, trigger: &str) -> Value {
         "custom_message": "", "alert_channel": "", "timeout_s": 0, "exempt_roles": [], "exempt_channels": [], "bot_actions": [], "lock": ""})
 }
 
+/// The row's own switch and Rename work while its rule is open in the editor, so the editor takes them over:
+/// its Save sends the whole rule and would undo them. A name typed in the editor stays.
+fn follow_row(val: &mut Value, start: &mut Value, row: &Value) {
+    if val["name"] == start["name"] {
+        val["name"] = row["name"].clone();
+    }
+    val["enabled"] = row["enabled"].clone();
+    for k in ["name", "enabled"] {
+        start[k] = row[k].clone();
+    }
+}
+
 #[component]
 fn RuleEditor(
     guild: String,
     rule: RwSignal<Option<Value>>,
+    rules: RwSignal<Vec<Value>>,
     dc: RwSignal<Value>,
     done: impl Fn() + Clone + 'static,
 ) -> impl IntoView {
@@ -411,6 +424,15 @@ fn RuleEditor(
     provide_context(crate::form::Start(Signal::derive(move || {
         start.get_value()
     })));
+    let of = id.clone();
+    Effect::new(move |_| {
+        let row = rules.with(|l| l.iter().find(|r| r["id"].as_str() == of.as_deref()).cloned());
+        let Some(row) = row else { return };
+        let (mut v, mut s) = (val.get_untracked(), start.get_value());
+        follow_row(&mut v, &mut s, &row);
+        start.set_value(s);
+        val.set(v);
+    });
     let save = {
         let done = done.clone();
         move || {
@@ -666,15 +688,31 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
         <div class="card empty"><AddButton label="Add new rule" on:click=move |_| picking.set(true) /></div>
         {move || editing.get().map(|_| {
             let done = move || { editing.set(None); load(); };
-            view! { <RuleEditor guild=g.get_value() rule=editing dc=dc done /> }
+            view! { <RuleEditor guild=g.get_value() rule=editing rules dc=dc done /> }
         })}
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{members_in, named};
+    use super::{follow_row, members_in, named};
     use serde_json::json;
+
+    #[test]
+    fn an_open_editor_keeps_the_switch_and_the_name_of_its_row() {
+        let start = json!({"id": "1", "name": "Spam", "enabled": true, "keywords": []});
+        let row = json!({"id": "1", "name": "Links", "enabled": false, "keywords": []});
+        let (mut val, mut was) = (start.clone(), start.clone());
+        val["keywords"] = json!(["a"]);
+        follow_row(&mut val, &mut was, &row);
+        assert_eq!(val, json!({"id": "1", "name": "Links", "enabled": false, "keywords": ["a"]}));
+        assert_eq!(was, row);
+        // A name typed in the editor stays.
+        let (mut val, mut was) = (start.clone(), start);
+        val["name"] = json!("Mine");
+        follow_row(&mut val, &mut was, &row);
+        assert_eq!(val["name"], "Mine");
+    }
 
     #[test]
     fn mentions_become_names() {
