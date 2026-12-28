@@ -1360,7 +1360,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     Effect::new(move |seen: Option<u32>| {
         let n = pushed.get();
         if seen.is_some_and(|s| s != n) {
-            refresh()
+            refresh();
+            // A Save with no Discord steps starts no push, and Layout Guard has a new layout to compare.
+            layout_tick.update(|n| *n += 1);
         }
         n
     });
