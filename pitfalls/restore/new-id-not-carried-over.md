@@ -8,6 +8,10 @@ Seen: restore and undo.
 
 ## Cases
 
+### A channel that was made again left its repeating giveaway off
+
+The delete of a channel switched its giveaway plans off. The restore gave each plan the new channel id, but the plan stayed off and no round started. *Avoid:* a move to a new id also ends what the delete switched off, and only that (`plans::relink_channel`), from the next time of the schedule. *Check:* `restores_deletes_and_lost_rights_reach_plans`.
+
 ### A layout load kept old ids and left channels open to quarantined members
 
 Only the other rewrites ran `after_rewrite` and the quarantine pass, so a layout load left settings on deleted ids and channels with no quarantine deny. *Avoid:* a server rewrite runs inside `as_rewrite` and ends with `after_rewrite`. *Test:* `a_layout_load_moves_settings_and_keeps_quarantine_out`.

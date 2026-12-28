@@ -454,8 +454,6 @@ const CHANNEL_GONE: &str =
     "The channel was deleted. Pick a new channel on the dashboard, and Brim posts the giveaway there.";
 const BAD_PRIZE: &str =
     "The prize breaks a filter of this server (words, scam, phishing or invite links). Change the prize.";
-const PLAN_CHANNEL_GONE: &str =
-    "The channel of this plan was deleted. Pick a channel and turn the plan on again.";
 const NO_ACCESS: &str =
     "Brim cannot post in the channel. Give Brim View Channel, Send Messages and Embed Links there.";
 
@@ -2592,13 +2590,7 @@ pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &std::collections::Has
 
 /// A deleted channel: its running giveaways keep running and wait for staff to pick a channel.
 pub async fn on_channel_delete(app: &App, gid: Id<GuildMarker>, channel: u64) -> Result<()> {
-    plans::channel_gone(
-        &app.pool,
-        gid.get() as i64,
-        channel as i64,
-        PLAN_CHANNEL_GONE,
-    )
-    .await?;
+    plans::channel_gone(&app.pool, gid.get() as i64, channel as i64).await?;
     let ids: Vec<i64> = sqlx::query_scalar(
         "UPDATE giveaways SET message_id = NULL, needs_repost = true, issue = $3
          WHERE guild_id = $1 AND channel_id = $2 AND status = 'running' RETURNING id",

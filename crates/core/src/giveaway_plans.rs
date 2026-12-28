@@ -317,9 +317,20 @@ pub async fn delete(pool: &PgPool, guild: i64, id: i64) -> Result<bool> {
     )
 }
 
-/// A channel that a restore made again.
+/// The issue of a plan that [`channel_gone`] switched off.
+const CHANNEL_GONE: &str =
+    "The channel of this plan was deleted. Pick a channel and turn the plan on again.";
+
+/// The next run of a stored schedule after `now`.
+fn next_run(spec: Option<Value>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    spec.and_then(|s| msgsched::parse(&s, now).ok())
+        .and_then(|s| msgsched::next(&s, now))
+}
+
+/// A channel that a restore made again. A plan that the delete switched off goes on again, from
+/// its next time: the rounds it missed are not made up.
 pub async fn relink_channel(pool: &PgPool, guild: i64, old: i64, new: i64) -> Result<u64> {
-    Ok(sqlx::query(
+    let n = sqlx::query(
         "UPDATE giveaway_plans SET channel_id = $3 WHERE guild_id = $1 AND channel_id = $2",
     )
     .bind(guild)
@@ -327,18 +338,44 @@ pub async fn relink_channel(pool: &PgPool, guild: i64, old: i64, new: i64) -> Re
     .bind(new)
     .execute(pool)
     .await?
-    .rows_affected())
+    .rows_affected();
+    let off: Vec<(i64, Option<Value>)> = sqlx::query_as(
+        "SELECT id, spec FROM giveaway_plans
+         WHERE guild_id = $1 AND channel_id = $2 AND NOT enabled AND issue = $3",
+    )
+    .bind(guild)
+    .bind(new)
+    .bind(CHANNEL_GONE)
+    .fetch_all(pool)
+    .await?;
+    let now = Utc::now();
+    for (id, spec) in off {
+        // A one-time start whose time passed stays off.
+        let Some(next) = next_run(spec, now) else {
+            continue;
+        };
+        sqlx::query(
+            "UPDATE giveaway_plans SET next_at = $2, enabled = true, issue = NULL
+             WHERE id = $1 AND NOT enabled AND issue = $3",
+        )
+        .bind(id)
+        .bind(next)
+        .bind(CHANNEL_GONE)
+        .execute(pool)
+        .await?;
+    }
+    Ok(n)
 }
 
 /// A deleted channel: its plans stop, with the reason on the row.
-pub async fn channel_gone(pool: &PgPool, guild: i64, channel: i64, why: &str) -> Result<u64> {
+pub async fn channel_gone(pool: &PgPool, guild: i64, channel: i64) -> Result<u64> {
     Ok(sqlx::query(
         "UPDATE giveaway_plans SET enabled = false, next_at = NULL, held = false, issue = $3
          WHERE guild_id = $1 AND channel_id = $2 AND enabled",
     )
     .bind(guild)
     .bind(channel)
-    .bind(why)
+    .bind(CHANNEL_GONE)
     .execute(pool)
     .await?
     .rows_affected())
@@ -427,9 +464,7 @@ pub async fn skip_due(tx: &mut sqlx::PgConnection, guild: i64) -> sqlx::Result<(
     .await?;
     let now = Utc::now();
     for (id, spec) in due {
-        let next = spec
-            .and_then(|s| msgsched::parse(&s, now).ok())
-            .and_then(|s| msgsched::next(&s, now));
+        let next = next_run(spec, now);
         sqlx::query(
             "UPDATE giveaway_plans SET next_at = $2, enabled = $3, held = false,
                issue = 'Skipped a run: Brim was not in the server at the time.' WHERE id = $1",
@@ -964,14 +999,28 @@ mod tests {
         assert_eq!(a.extras.ping_roles, [Id::new(6)]);
         assert_eq!(a.channel_id, Some(3));
         assert_eq!(b.req.blocked, vec![Id::new(6)]);
-        assert_eq!(channel_gone(&pool, g, 3, "gone").await.unwrap(), 1);
-        let a = list(&pool, g)
+        let one = || async {
+            let all = list(&pool, g).await.unwrap();
+            all.into_iter().find(|x| x.id == p.id).unwrap()
+        };
+        assert_eq!(channel_gone(&pool, g, 3).await.unwrap(), 1);
+        let a = one().await;
+        assert!(!a.enabled && a.issue.as_deref() == Some(CHANNEL_GONE));
+        // The channel is made again: the plan goes on, from a time to come.
+        relink_channel(&pool, g, 3, 4).await.unwrap();
+        let a = one().await;
+        assert!(a.enabled && a.issue.is_none() && a.next_at > Some(Utc::now()));
+        // A plan that staff switched off stays off.
+        let off = Save {
+            enabled: false,
+            ..s.clone()
+        };
+        save(&pool, g, Some(p.id), &off, 9, Utc::now())
             .await
             .unwrap()
-            .into_iter()
-            .find(|x| x.id == p.id)
             .unwrap();
-        assert!(!a.enabled && a.issue.as_deref() == Some("gone"));
+        relink_channel(&pool, g, 2, 4).await.unwrap();
+        assert!(!one().await.enabled);
         // Lost rights: only the saver of record is paused.
         let again = save(&pool, g, Some(p.id), &s, 9, Utc::now())
             .await
