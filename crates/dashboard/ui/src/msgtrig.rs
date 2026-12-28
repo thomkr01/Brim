@@ -175,6 +175,14 @@ pub fn triggers(
                 std::time::Duration::from_millis(300),
             );
         };
+        // A change of the trigger's words or options asks again.
+        let spec = Memo::new(move |_| r.with(|v| v["spec"].clone()));
+        Effect::new(move |_| {
+            spec.track();
+            if !try_text.get_untracked().is_empty() {
+                run_try()
+            }
+        });
         let chip = move |k: &'static str, i: usize, w: Value| {
             let on = w["on"] != false;
             let t = w["text"].as_str().unwrap_or("").to_string();

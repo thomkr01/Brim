@@ -2402,7 +2402,17 @@ pub fn Embeds(
                 let id = cur.with_untracked(|c| c["id"].clone());
                 spawn_local(async move {
                     match api("POST", &format!("{}/{id}/sends/{send}/delete", base()), Some(json!({}))).await {
-                        Ok(v) => msg.ok(v["done"].as_str().unwrap_or("Copy deleted.")),
+                        Ok(v) => {
+                            // It was the newest copy: the header's Sent mark goes with it.
+                            if v["unsent"] == true {
+                                cur.try_update(|c| {
+                                    if c["id"] == id {
+                                        c["message"] = Value::Null;
+                                    }
+                                });
+                            }
+                            msg.ok(v["done"].as_str().unwrap_or("Copy deleted."))
+                        }
                         Err(e) => msg.err(e),
                     }
                     load_sends(id);

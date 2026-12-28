@@ -583,6 +583,10 @@ async fn api_post(path: String) -> Result<Value, String> {
     api("POST", &path, None).await
 }
 
+/// Counts the pushes that the Edit in Discord card started, so the page below reads again.
+#[derive(Clone, Copy)]
+pub struct Pushed(pub RwSignal<u32>);
+
 #[component]
 pub fn ChannelSetup(guild: String) -> impl IntoView {
     let data = RwSignal::new(Value::Null);
@@ -1349,6 +1353,14 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         if let Ok(h) = poll {
             h.clear()
         }
+    });
+    let pushed = expect_context::<Pushed>().0;
+    Effect::new(move |seen: Option<u32>| {
+        let n = pushed.get();
+        if seen.is_some_and(|s| s != n) {
+            refresh()
+        }
+        n
     });
     // Back to the page after some time away: it may have missed a push.
     // replay: Channel Setup when the window comes back

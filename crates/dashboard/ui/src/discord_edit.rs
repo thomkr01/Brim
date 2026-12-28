@@ -42,6 +42,10 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
     // The first answer came (or failed): until then the page below waits, as the card came after
     // the page showed and moved it down.
     let answered = RwSignal::new(false);
+    // Why the first read failed; there is no card to show it in.
+    let failed = RwSignal::new(None::<String>);
+    // Tells the Channel Setup page below that a Save or Discard started a push.
+    let pushed = expect_context::<crate::channels::Pushed>().0;
     // Channel id -> its answer, while the Save list is open.
     let picks = RwSignal::new(json!({}));
     let load = move || {
@@ -99,6 +103,7 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
                     } else {
                         "Discarded. Brim puts the saved layout back now."
                     });
+                    pushed.update(|n| *n += 1);
                 }
                 saving.set(false);
                 load()

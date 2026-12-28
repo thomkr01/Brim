@@ -809,6 +809,7 @@ fn App() -> impl IntoView {
     provide_context(access);
     let cfg = modules::Cfg::new();
     provide_context(cfg);
+    provide_context(channels::Pushed(RwSignal::new(0)));
     // Newest config request and its server: an older answer or another server's must not show.
     let cfg_seq = std::rc::Rc::new(std::cell::Cell::new(0u32));
     let cfg_guild = std::rc::Rc::new(std::cell::RefCell::new(String::new()));

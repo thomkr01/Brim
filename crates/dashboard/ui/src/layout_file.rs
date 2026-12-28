@@ -70,7 +70,11 @@ fn report(v: &Value) -> Option<AnyView> {
 }
 
 #[component]
-pub fn LayoutCard(guild: String) -> impl IntoView {
+pub fn LayoutCard(
+    guild: String,
+    /// A load ended: it made a backup that the list above must show.
+    changed: Callback<()>,
+) -> impl IntoView {
     let msg = Msg::default();
     let access = expect_context::<Access>();
     let guild = StoredValue::new(guild);
@@ -92,7 +96,15 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
         let g = guild.get_value();
         spawn_local(async move {
             match api("GET", &format!("/api/guilds/{g}/layout-file/state"), None).await {
-                Ok(v) => _ = last.try_set(v),
+                Ok(v) => {
+                    let runs = |v: &Value| matches!(v["state"].as_str(), Some("queued" | "running"));
+                    let Some(old) = last.try_get_untracked() else { return };
+                    let ended = !old.is_null() && old != v && !runs(&v);
+                    last.try_set(v);
+                    if ended {
+                        changed.try_run(());
+                    }
+                }
                 // A read during the run is tried again in 3 seconds.
                 Err(e) if last.try_with_untracked(Value::is_null) == Some(true) => {
                     msg.err(format!("Brim could not read if a layout file is loading now. Reload the page: {e}"))

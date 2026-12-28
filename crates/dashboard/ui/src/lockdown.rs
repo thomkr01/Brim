@@ -349,7 +349,7 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
             <button class="ghost" on:click=move |_| check()>"Check again"</button>
             <Toast msg />
         </div>
-        <Section guild=guild.clone() name="lockdown".to_string() />
+        <Section guild=guild.clone() name="lockdown".to_string() on_save=Callback::new(move |_| check()) />
     }
 }
 

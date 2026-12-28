@@ -1354,13 +1354,16 @@ async fn delete_sent(
         }
     }
     // It was the newest copy: the list's Sent mark must not point at a deleted message.
+    let mut unsent = false;
     if let Some(m) = posted {
-        sqlx::query("update embeds set message_channel = null, message_id = null where id = $1 and guild_id = $2 and message_id = $3")
+        unsent = sqlx::query("update embeds set message_channel = null, message_id = null where id = $1 and guild_id = $2 and message_id = $3")
             .bind(id)
             .bind(guild)
             .bind(m)
             .execute(&st.db)
-            .await?;
+            .await?
+            .rows_affected()
+            > 0;
     }
     audit(
         &st,
@@ -1372,7 +1375,7 @@ async fn delete_sent(
         },
     )
     .await?;
-    Ok(Json(json!({"ok": true, "done": done})))
+    Ok(Json(json!({"ok": true, "done": done, "unsent": unsent})))
 }
 
 /// Edit message: puts the current version of the message into one copy from the Sent log.
@@ -2157,8 +2160,14 @@ mod tests {
         .fetch_one(&st.db)
         .await
         .unwrap();
+        sqlx::query("update embeds set message_channel = 5, message_id = 77 where id = $1")
+            .bind(id)
+            .execute(&st.db)
+            .await
+            .unwrap();
         let r = delete_sent(State(st.clone()), s, Path((g, id, send))).await;
-        assert!(r.is_ok());
+        // It was the newest copy: the page is told that the Sent mark is gone.
+        assert_eq!(r.unwrap().0["unsent"], true);
         assert_eq!(deleted.load(Ordering::Relaxed), 1);
         sqlx::query("delete from embeds where guild_id = $1")
             .bind(g)

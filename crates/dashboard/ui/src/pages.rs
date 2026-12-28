@@ -815,6 +815,9 @@ pub fn Revert(guild: String) -> impl IntoView {
             Err(e) => msg.err(format!("{}: {e}", crate::form::NAMES_FAILED)),
         }
     });
+    // Actions by an Owner, Extra Owner or TA that the server held back; owners may confirm them.
+    let held = RwSignal::new(Vec::<Value>::new());
+    let can_include = RwSignal::new(false);
     let g = guild.clone();
     let newest = crate::common::Newest::new();
     let load = move |_| {
@@ -835,6 +838,9 @@ pub fn Revert(guild: String) -> impl IntoView {
                 Ok(v) => {
                     msg.clear_error();
                     picked.set(vec![]);
+                    // What was held back belongs to the list before this one.
+                    held.set(vec![]);
+                    report.set(String::new());
                     rows.set(v.as_array().cloned().unwrap_or_default());
                     loaded.set(true)
                 }
@@ -842,9 +848,6 @@ pub fn Revert(guild: String) -> impl IntoView {
             }
         })
     };
-    // Actions by an Owner, Extra Owner or TA that the server held back; owners may confirm them.
-    let held = RwSignal::new(Vec::<Value>::new());
-    let can_include = RwSignal::new(false);
     let gs = StoredValue::new(guild.clone());
     let rows = crate::records::named(gs, rows, members, move |rows: &Vec<Value>| {
         rows.iter().map(|r| s(&r["target_id"])).filter(|t| names.with(|n| !n.contains_key(t))).collect()
