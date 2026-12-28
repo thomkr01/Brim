@@ -70,6 +70,8 @@ fn no_text_puts_a_name_in_front_of_a_mention() {
 const HAND_WRITTEN: &[(&str, usize)] = &[
     ("antinuke/src/security.rs", 1),
     ("automod/src/lockdown.rs", 1),
+    ("bot/src/antinuke/report.rs", 2),
+    ("bot/src/antinuke/revert.rs", 1),
     ("bot/src/automod.rs", 1),
     ("bot/src/channel_push.rs", 1),
     ("bot/src/commands.rs", 10),
