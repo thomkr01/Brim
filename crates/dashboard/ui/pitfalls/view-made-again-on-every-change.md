@@ -72,6 +72,10 @@ The Commands rows are `<details>`; a list closure that read the per-command sett
 
 *Avoid:* the list closure reads only what changes the rows themselves (command list, filter, whether the settings loaded). A row reads its own setting in a small closure (`entry("prefix")`), so a save changes two chips and nothing else. A button or tick box inside a `<summary>` stops the click (`stop_propagation`, plus `prevent_default` on a button) or the row opens with it. The settings are for the server last opened: the page names that server in the dialog and shows the controls only to its owners after the settings loaded.
 
+### A row that stayed in a keyed list showed its old state
+
+A list keyed by id draws a known row once. After a second Load, a reverted action in Revert Center kept its old box, and an ended giveaway kept its old winners after a reroll. *Avoid:* put what changes in the key, or read the row again from the list (`pages::now`). Test: none, it needs a browser.
+
 ### A text box typed in place lost the cursor on every key
 
 The Message Builder types on the message itself (`contenteditable`). A view that reads the whole message rebuilds every box on each key, and setting a box's HTML while it has focus puts the cursor at the start.

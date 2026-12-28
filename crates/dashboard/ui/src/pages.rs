@@ -250,7 +250,7 @@ fn refused(v: &Value) -> Option<String> {
 /// runs it (`all`).
 /// The row with this id as the server sent it last: a row keyed by its id shows its new text,
 /// lines and buttons after a reload, without easing out and in.
-fn now(rows: impl Get<Value = Vec<Value>> + Copy + Send + Sync + 'static, r: Value) -> Memo<Value> {
+pub(crate) fn now(rows: impl Get<Value = Vec<Value>> + Copy + Send + Sync + 'static, r: Value) -> Memo<Value> {
     let id = r["id"].clone();
     Memo::new(move |_| {
         rows.get()
@@ -893,11 +893,12 @@ pub fn Revert(guild: String) -> impl IntoView {
         <Show when=move || loaded.get() && rows.with(Vec::is_empty)>
             <p class="muted">"No actions by this member in this time."</p>
         </Show>
-        <For each=move || rows.get() key=|r| s(&r["id"]) let:r>
+        // The reverted flag is in the key: a row that stays in the list is drawn once, so it would keep its old state.
+        <For each=move || rows.get() key=|r| (s(&r["id"]), r["reverted"] == true) let:r>
             {
                 let id = r["id"].as_i64().unwrap_or(0);
                 view! { <div class="card row">
-                    <input type="checkbox" aria-label=format!("select action {id}") disabled=r["reverted"].as_bool().unwrap_or(false) on:change=move |e| picked.update(|p| { p.retain(|x| *x != id); if event_target_checked(&e) { p.push(id) } }) />
+                    <input type="checkbox" aria-label=format!("select action {id}") disabled=r["reverted"].as_bool().unwrap_or(false) prop:checked=move || picked.with(|p| p.contains(&id)) on:change=move |e| picked.update(|p| { p.retain(|x| *x != id); if event_target_checked(&e) { p.push(id) } }) />
                     <b>{match s(&r["action"]).as_str() { "bot_role_cleared" => "Restore bot role permissions".into(), a => crate::common::sentence(a) }}</b>
                     <span class="muted">{
                         let tid = s(&r["target_id"]);

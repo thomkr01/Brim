@@ -657,11 +657,13 @@ pub fn Giveaways(guild: String) -> impl IntoView {
             return ().into_any();
         }
         let row = row_view;
+        // A row that stays in the list is drawn once: it reads its own values again, so that an action shows.
+        let ended_values = Signal::derive(move || ended_rows.with(|l| l.iter().map(|x| x.0.clone()).collect::<Vec<_>>()));
         view! {
             <h2>"Ended"</h2>
             {move || ended_rows.with(|r| r.is_empty()).then(|| view! { <p class="muted">"No ended giveaways yet."</p> })}
             <ul class="stack">
-                <For each=move || ended_rows.get() key=|(r, ..)| r["id"].to_string() children=move |(r, open, appear)| view! { <Grow when=open appear>{row(r.clone())}</Grow> } />
+                <For each=move || ended_rows.get() key=|(r, ..)| r["id"].to_string() children=move |(r, open, appear)| { let cur = crate::pages::now(ended_values, r); view! { <Grow when=open appear>{move || row(cur.get())}</Grow> } } />
                 {move || more.get().then(|| view! { <li class="center"><button class="ghost" disabled=move || busy.get() on:click=move |_| show_older()>"Show older"</button></li> })}
             </ul>
         }
