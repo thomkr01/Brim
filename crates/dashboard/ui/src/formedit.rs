@@ -72,18 +72,19 @@ fn qpos(v: &Value, id: &str) -> Option<usize> {
         .position(|q| q["id"] == id)
 }
 
-fn new_id(v: &Value) -> String {
-    // Above every number in use, so a removed question's id never comes back for another question.
+/// A new question id from the time `now` in milliseconds. A removed question's id must never come
+/// back: the responses keep their answers by id.
+fn new_id(v: &Value, now: u64) -> String {
     let top = qs(v)
         .iter()
         .filter_map(|q| {
             s(&q["id"])
                 .strip_prefix('q')
-                .and_then(|n| n.parse::<u32>().ok())
+                .and_then(|n| n.parse::<u64>().ok())
         })
         .max()
         .unwrap_or(0);
-    format!("q{}", top + 1)
+    format!("q{}", now.max(top + 1))
 }
 
 /// Local "2026-11-29T13:00" of an ISO time; empty when there is none.
@@ -567,7 +568,7 @@ fn Questions(
     let add = move || {
         let k = to_add.get_untracked();
         d.update(|v| {
-            let id = new_id(v);
+            let id = new_id(v, js_sys::Date::now() as u64);
             let mut q = json!({"id": id, "kind": k, "title": "", "required": k != "text"});
             if has_options(k) {
                 q["options"] = json!([{"label": "Option 1"}, {"label": "Option 2"}]);
@@ -739,7 +740,7 @@ fn QRow(
         d.update(|v| {
             if let Some(p) = qpos(v, &id.get_value()) {
                 let mut c = v["body"]["questions"][p].clone();
-                c["id"] = json!(new_id(v));
+                c["id"] = json!(new_id(v, js_sys::Date::now() as u64));
                 if let Some(a) = v["body"]["questions"].as_array_mut() {
                     a.insert(p + 1, c);
                 }
@@ -1057,5 +1058,19 @@ fn DmPreview(d: RwSignal<Value>, guild: String) -> impl IntoView {
                 {crate::discord::bot(&m)}
             }.into_any()
         })}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_removed_question_id_does_not_come_back() {
+        let v = json!({"body": {"questions": [{"id": "q1"}]}});
+        assert_eq!(new_id(&v, 1_700_000_000_000), "q1700000000000");
+        // Two questions in one millisecond, or a clock that is behind: still a new id.
+        let v = json!({"body": {"questions": [{"id": "q1700000000000"}]}});
+        assert_eq!(new_id(&v, 1_700_000_000_000), "q1700000000001");
     }
 }
