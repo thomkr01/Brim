@@ -73,8 +73,8 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
         .bind(guild)
         .execute(&st.db)
         .await?;
-    let saved: Vec<(String, Value, i64, f64)> = sqlx::query_as(
-        "select key, message, updated_by, extract(epoch from updated_at)::float8 from bot_messages
+    let saved: Vec<(String, Value, f64)> = sqlx::query_as(
+        "select key, message, extract(epoch from updated_at)::float8 from bot_messages
          where (guild_id = $1 and key <> all($2)) or (guild_id = 0 and key = any($2))",
     )
     .bind(guild)
@@ -138,8 +138,7 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
                 "buttons": added.get(d.key.as_str()),
                 "required": names(d, &d.required), "what": d.what, "in_text": botmsg::in_text(d),
                 "message": mine.map(|r| &r.1),
-                "updated_by": mine.map(|r| r.2.to_string()),
-                "updated_at": mine.map(|r| r.3 as i64),
+                "updated_at": mine.map(|r| r.2 as i64),
                 "undo_until": undo.iter().find(|u| u.0 == d.key).map(|u| u.1 as i64 + 86_400),
             })
         })
@@ -1320,6 +1319,19 @@ mod tests {
         let read = |key| server_copy(&st, g, botmsg::find(key).unwrap(), key);
         assert_eq!(read(PANEL).await.unwrap(), Some(json!({"content": "x"})));
         assert_eq!(read(locked).await.unwrap(), None);
+        // Viewers read the list, and do not see who on the staff saved a message.
+        let rows = list(State(st.clone()), s.clone(), Path(g)).await.unwrap().0;
+        let saved: Vec<&Value> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| !r["message"].is_null())
+            .collect();
+        assert!(!saved.is_empty());
+        assert!(
+            saved.iter().all(|r| r.get("updated_by").is_none()),
+            "{saved:?}"
+        );
         for key in [PANEL, locked] {
             sqlx::query("delete from bot_messages where guild_id = $1 and key = $2")
                 .bind(botmsg::copy_guild(key, g))

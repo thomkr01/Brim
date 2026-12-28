@@ -44,29 +44,40 @@ pub(crate) fn lines_view(s: &Spec, now: DateTime<Utc>) -> Vec<Value> {
         .collect()
 }
 
-async fn list(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
+pub(crate) async fn list(
+    State(st): State<AppState>,
+    s: Sess,
+    Path((guild, id)): Path<(i64, i64)>,
+) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(i64, bool, Option<i64>, Value, Option<DateTime<Utc>>, Option<String>, Option<DateTime<Utc>>, i64)> =
-        sqlx::query_as(
-            "select id, enabled, channel_id, spec, next_at, issue, last_run, created_by from message_rules
+    let rows: Vec<(
+        i64,
+        bool,
+        Option<i64>,
+        Value,
+        Option<DateTime<Utc>>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    )> = sqlx::query_as(
+        "select id, enabled, channel_id, spec, next_at, issue, last_run from message_rules
              where embed_id = $1 and guild_id = $2 and kind = 'schedule' order by id",
-        )
-        .bind(id)
-        .bind(guild)
-        .fetch_all(&st.db)
-        .await?;
+    )
+    .bind(id)
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
     let now = Utc::now();
     Ok(Json(json!(rows
         .into_iter()
-        .map(|(rid, on, ch, spec, next, issue, last, by)| {
+        .map(|(rid, on, ch, spec, next, issue, last)| {
             let lines = msgsched::parse(&spec, now)
                 .map(|p| lines_view(&p, now))
                 .unwrap_or_default();
             json!({
                 "id": rid, "enabled": on, "channel": ch.map(|c| c.to_string()), "spec": spec,
                 "next": next.map(|n| n.timestamp()), "issue": issue, "last_run": last.map(|l| l.timestamp()),
-                "created_by": by.to_string(), "lines": lines,
+                "lines": lines,
             })
         })
         .collect::<Vec<_>>())))

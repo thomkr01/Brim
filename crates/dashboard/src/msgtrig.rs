@@ -36,8 +36,8 @@ pub fn routes() -> Router<AppState> {
 async fn list(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(i64, bool, Value, Option<String>, Option<DateTime<Utc>>, i64)> = sqlx::query_as(
-        "select id, enabled, spec, issue, last_run, created_by from message_rules
+    let rows: Vec<(i64, bool, Value, Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "select id, enabled, spec, issue, last_run from message_rules
          where embed_id = $1 and guild_id = $2 and kind = 'trigger' order by id",
     )
     .bind(id)
@@ -46,9 +46,9 @@ async fn list(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64,
     .await?;
     Ok(Json(json!(rows
         .into_iter()
-        .map(|(rid, on, spec, issue, last, by)| json!({
+        .map(|(rid, on, spec, issue, last)| json!({
             "id": rid, "enabled": on, "spec": spec, "issue": issue,
-            "last_run": last.map(|l| l.timestamp()), "created_by": by.to_string(),
+            "last_run": last.map(|l| l.timestamp()),
         }))
         .collect::<Vec<_>>())))
 }
@@ -296,6 +296,22 @@ mod tests {
         .fetch_one(&st.db)
         .await
         .unwrap();
+        sqlx::query(
+            "insert into message_rules (embed_id, guild_id, kind, enabled, spec, created_by, updated_by)
+             values ($1, $2, 'schedule', false, '{}', 7, 7)",
+        )
+        .bind(id)
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        // Viewers read both lists, and do not see which staff account made a rule.
+        let triggers = list(State(st.clone()), s.clone(), Path((g, id))).await;
+        let times = msgrules::list(State(st.clone()), s.clone(), Path((g, id))).await;
+        for rows in [triggers.unwrap().0, times.unwrap().0] {
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            assert!(rows[0].get("created_by").is_none(), "{rows}");
+        }
         let other = msgrules::delete_rule(&st, &s, (g, id, rule), "schedule").await;
         assert!(matches!(other, Err(ApiError::NotFound)), "{other:?}");
         let _ = delete(State(st.clone()), s, Path((g, id, rule)))
