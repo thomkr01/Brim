@@ -534,7 +534,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.fill('.rule input[aria-label="time zone"]', 'Europe/Oslo');
     await page.dispatchEvent('.rule input[aria-label="time zone"]', 'change');
     await page.selectOption('.rule select[aria-label="kind of time"]', 'weekly');
-    await page.click('.rule .chipset button:text-is("Mon")');
+    // Monday is picked from the start. The first click must count, also right after typing the zone.
     await page.click('.rule .chipset button:text-is("Fri")');
     await page.waitForSelector('.rule .nexts:has-text("Mon")', { timeout: 5000 }).catch(() => failed.push('schedules: no next runs shown'));
     await page.screenshot({ path: `${out}/schedule_edit.png` });
