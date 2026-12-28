@@ -512,7 +512,7 @@ fn Bell(route: ReadSignal<Vec<String>>) -> impl IntoView {
         // Opening the bell shows the verdicts once; the next fetch no longer lists them.
         if !appeals.get_untracked().is_empty() {
             spawn_local(async move {
-                let _ = api("POST", "/api/appeal/notifications", None).await;
+                let _ = crate::common::api_quiet("POST", "/api/appeal/notifications", None).await;
             });
         }
         let Some(g) = guild() else { return rows.set(Some(Ok(vec![]))) };

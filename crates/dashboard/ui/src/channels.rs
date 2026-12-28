@@ -647,9 +647,11 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     // The press of Push is on its way to the server.
     let pushing = RwSignal::new(false);
     let queued = StoredValue::new(false);
-    let sender = StoredValue::new_local(None::<Box<dyn Fn(&'static str)>>);
-    let send = move |method: &'static str| sender.with_value(|f| f.as_ref().map(|f| f(method)));
-    let send_now = move |method: &'static str| {
+    let sender = StoredValue::new_local(None::<Box<dyn Fn(&'static str, bool)>>);
+    let send = move |method: &'static str| sender.with_value(|f| f.as_ref().map(|f| f(method, false)));
+    // The edits made while a save ran. Sent by the page, so a refusal shown just now stays (`api_quiet`).
+    let send_rest = move || sender.with_value(|f| f.as_ref().map(|f| f("PUT", true)));
+    let send_now = move |method: &'static str, rest: bool| {
         if pending.get_untracked() {
             queued.set_value(true);
             return;
@@ -675,7 +677,11 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         let sent_then = sent.clone();
         run_act(
             async move {
-                let r = api(method, &p, body).await;
+                let r = if rest {
+                    crate::common::api_quiet(method, &p, body).await
+                } else {
+                    api(method, &p, body).await
+                };
                 pending.set(false);
                 // The refused edit is already in the local draft: show the server's draft again,
                 // with the edits made while it was on its way (the local draft less what was sent).
@@ -696,7 +702,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                             if let (true, Some(l)) = (keep, later) {
                                 v["draft"] = l;
                                 data.set(v);
-                                send("PUT");
+                                send_rest();
                             } else {
                                 data.set(v);
                             }
@@ -724,7 +730,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                     v["draft"] = crate::draft_merge::merge(Some(&v["draft"]), Some(&sent_draft), Some(&local))
                         .unwrap_or(local);
                     data.set(v);
-                    send("PUT");
+                    send_rest();
                 } else {
                     data.set(v);
                 }

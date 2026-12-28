@@ -904,6 +904,7 @@ fn request(method: &str, path: &str) -> gloo_net::http::RequestBuilder {
 
 /// A page that opens waits for the answer (`pageload`).
 pub async fn api(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    write_starts(method, path);
     let _page = crate::pageload::Call::new();
     api_quiet(method, path, body).await
 }
@@ -951,6 +952,7 @@ pub async fn post_fresh(g: &str, path: &str, mut body: Value) -> Result<Value, S
 
 /// [`api`] with a file (or other blob) as the raw body, for image uploads.
 pub async fn api_file(method: &str, path: &str, file: web_sys::Blob) -> Result<Value, String> {
+    write_starts(method, path);
     let _page = crate::pageload::Call::new();
     let make = || request(method, path).body(file.clone());
     send(|| make().map_err(|e| e.to_string())).await
@@ -1833,10 +1835,12 @@ impl Msg {
         self.stay.set(true);
         self.text.set(e.into())
     }
-    /// The server refused an action: [`Msg::err`] that the read after it does not take away.
+    /// The server refused an action: [`Msg::err`] that the read after it does not take away. The next write does
+    /// ([`write_starts`]).
     pub fn refused(self, e: impl Into<String>) {
         self.err(e);
-        self.action.set(true)
+        self.action.set(true);
+        REFUSED.with_borrow_mut(|r| r.push(self));
     }
     pub fn clear(self) {
         self.text.set(String::new())
@@ -1854,6 +1858,27 @@ impl Msg {
     /// Whether the page that owns this toast is gone; reading its signals would panic then.
     pub fn text_disposed(self) -> bool {
         self.text.is_disposed()
+    }
+}
+
+thread_local! {
+    /// The toasts that got a refusal since the last write.
+    static REFUSED: RefCell<Vec<Msg>> = const { RefCell::new(vec![]) };
+}
+
+/// A request is about to go. When it changes something, the refusals of the writes before it go: after a good
+/// answer they would read as its answer, and no page has to remember that.
+fn write_starts(method: &str, path: &str) {
+    // A question sent as a POST changes nothing, and the page sends some of them by itself.
+    let asks = crate::inflight::asks(path) || path.ends_with("-preview") || path.ends_with("/batch");
+    if method == "GET" || asks {
+        return;
+    }
+    for m in REFUSED.take() {
+        // Not when the toast says another thing by now, or its page is gone.
+        if m.bad.try_get_untracked() == Some(true) && m.action.try_get_untracked() == Some(true) {
+            m.clear();
+        }
     }
 }
 
@@ -3218,6 +3243,24 @@ mod tests {
         msg.err("The list could not be read.");
         msg.clear_error();
         assert_eq!(msg.text.get_untracked(), "");
+    }
+
+    #[test]
+    fn a_new_write_takes_the_old_refusal_away() {
+        let (msg, other) = (super::Msg::default(), super::Msg::default());
+        msg.refused("The name is taken.");
+        super::write_starts("GET", "/api/guilds/1/categories");
+        super::write_starts("POST", "/api/guilds/1/messages/preview");
+        assert_eq!(msg.text.get_untracked(), "The name is taken.");
+        super::write_starts("POST", "/api/guilds/1/categories");
+        assert_eq!(msg.text.get_untracked(), "");
+        // Only a refusal goes: what a write said after it and a failed read stay.
+        msg.refused("The name is taken.");
+        msg.ok("Added.");
+        other.err("The list could not be read.");
+        super::write_starts("PUT", "/api/guilds/1/categories");
+        assert_eq!(msg.text.get_untracked(), "Added.");
+        assert_eq!(other.text.get_untracked(), "The list could not be read.");
     }
 
     #[test]
