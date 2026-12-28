@@ -16,6 +16,10 @@ Seen: Channel Setup and Auto Setup, restore and undo.
 
 `drop_named` deleted every text channel named like a log channel (`#mod-logs`, `#reports`, `#appeals`, ...) or `#verify-here` that the config did not use, and `quarantine_role` deleted every unused role named Quarantine, before it made a new one. The code cannot tell a leftover of an earlier Brim setup from a channel or role the server made itself, and anti-nuke ignores the bot's own deletes. *Avoid:* a setup never deletes a channel or role it did not make in this run. It takes over the oldest unused one with that name (`oldest_unused`). A log channel is moved into its category and its overwrites are replaced in full by the category's current ones (only adding denies left an old allow or Manage Permissions reading the logs). `#verify-here` gets the overwrites a new one would. Their messages stay. A Quarantine role must pass the same `unfit` check as a picked one (not @everyone, not managed, below the bot). No member may hold it (`ops::held_roles`; a held one would lock its members out with no quarantine row, case or release). It is stripped of its permissions. Other same-named ones are left alone.
 
+### Discard in Edit in Discord made a second copy of a remade channel.
+
+Discard and the Save list compared the saved layout with the server by id only, so a channel that an anti-nuke revert had made again counted as deleted. Layout Guard matched by id and then name. *Avoid:* everything that compares a saved image with the server first moves it to today's ids (`discord_edit::as_now`, the match of `brim_antinuke::plan`). Test `discord_edit::tests::save_and_discard_know_a_remade_channel_and_a_locked_one` (dashboard).
+
 ### Restore kept every channel named "server-locked" and put recreated channels at the bottom.
 
 A nuker could name spam channels `server-locked` to keep them through a panic restore, and created channels got no position. *Avoid:* keep the notice channel by the id the lock saved (`Snapshot.locked_channel`), never by name. After the channel loop, one `update_guild_channel_positions` call puts created channels at their image positions, as roles already were.

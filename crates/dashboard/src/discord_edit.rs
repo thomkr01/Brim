@@ -17,7 +17,10 @@ use axum::{
 };
 use brim_antinuke::{ChannelImg, Image, CATEGORY};
 use brim_core::discord_edit::{self as mode, Mode, Pick};
-use brim_core::push::{channels::normalized, layout as pl};
+use brim_core::push::{
+    channels::{normalized, World},
+    layout as pl,
+};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -66,6 +69,24 @@ async fn saved(st: &AppState, guild: i64) -> Result<Option<(i32, Image)>, ApiErr
     }))
 }
 
+/// The channels Save and Discard work on, and the saved layout with today's ids. A channel that
+/// Brim made again (an anti-nuke revert, the Revert Center, a backup load) is no deletion: its new
+/// id stands in the layout.
+fn scope(m: &Mode, w: &World, saved: Option<(i32, Image)>) -> (Vec<u64>, Option<(i32, Image)>) {
+    let old = saved.as_ref().map_or(&[][..], |s| &s.1.channels[..]);
+    let ids = mode::ids(&m.touched, &w.channels, old, &w.temp.open);
+    let saved = saved.map(|(version, image)| {
+        let live = Image {
+            guild: w.ctx.guild,
+            roles: w.ctx.roles.clone(),
+            channels: w.channels.clone(),
+            ..Default::default()
+        };
+        (version, mode::as_now(&image, &live, &m.made))
+    });
+    (ids, saved)
+}
+
 /// A display name of a member, or their id.
 async fn name_of(st: &AppState, user: i64) -> String {
     match st.discord.user(user).await {
@@ -93,11 +114,8 @@ async fn state(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
     }
     if let Some(m) = m.filter(|m| m.unsaved()) {
         let (w, _) = channels::world_live(&st, guild).await?;
-        let saved = saved(&st, guild)
-            .await?
-            .map(|s| s.1.channels)
-            .unwrap_or_default();
-        let ids = mode::ids(&m.touched, &w.channels, &saved, &w.temp.open);
+        let (ids, saved) = scope(&m, &w, saved(&st, guild).await?);
+        let saved = saved.map(|s| s.1.channels).unwrap_or_default();
         let verified = !w.ctx.setup.main_roles.is_empty();
         out["changes"] = json!(mode::changes(&ids, &w.channels, &saved, &m.made, &w.ctx));
         out["verified"] = json!(verified);
@@ -284,12 +302,11 @@ pub(crate) async fn run(
         ));
     }
     let (w, l) = channels::world_live(st, guild).await?;
-    let saved = saved(st, guild).await?;
+    let (ids, saved) = scope(&m, &w, saved(st, guild).await?);
     let saved_ch = saved
         .as_ref()
         .map(|s| s.1.channels.clone())
         .unwrap_or_default();
-    let ids = mode::ids(&m.touched, &w.channels, &saved_ch, &w.temp.open);
     let mut draft = match picks {
         Some(p) => {
             mode::save_draft(&ids, &w.channels, &m.made, &w.ctx, p).map_err(ApiError::BadRequest)?
@@ -384,12 +401,12 @@ async fn take_in(
     st: &AppState,
     guild: i64,
     l: &crate::ops::Live,
-    w: &brim_core::push::channels::World,
+    w: &World,
     before: &Image,
     ids: &[u64],
     tree: &[brim_core::push::channels::Node],
 ) -> Result<Option<Image>, ApiError> {
-    let after = Image {
+    let mut after = Image {
         channels: tree
             .iter()
             .filter(|n| !n.deleted)
@@ -397,6 +414,12 @@ async fn take_in(
             .collect(),
         ..Default::default()
     };
+    // A channel locked alone keeps its access from before the lock in the saved layout.
+    if !brim_core::push::live::backup_image(&st.db, guild, &mut after).await? {
+        return Err(ApiError::Busy(
+            "Brim is protecting the server now. Nothing was saved. Try again when it ends.",
+        ));
+    }
     let mut t = crate::discord::Touched {
         channels: ids.iter().copied().collect(),
         ..Default::default()
@@ -556,4 +579,134 @@ pub(crate) async fn fix(
         return Ok(json!({"ok": true}));
     }
     run(st, s, guild, level, Some(&HashMap::new())).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Save and Discard while one channel is locked, after Brim made a deleted channel again:
+    /// no second copy, and the lock's deny stays out of the saved layout and out of the push.
+    #[tokio::test]
+    async fn save_and_discard_know_a_remade_channel_and_a_locked_one() {
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_704_000_000).await else {
+            return;
+        };
+        // `talk` was renamed by the starter and then locked; `log` was deleted and made again.
+        let (talk, was, now) = (g + 1, g + 2, g + 3);
+        let app = Router::new().fallback(move |uri: axum::http::Uri| async move {
+            let body = match uri.path().rsplit('/').next() {
+                Some("roles") => json!([{"id": g.to_string(), "name": "@everyone",
+                    "permissions": "0", "position": 0}]),
+                Some("channels") => json!([
+                    {"id": talk.to_string(), "type": 0, "name": "chat", "position": 0,
+                     "permission_overwrites": [
+                        {"id": g.to_string(), "type": 0, "allow": "0", "deny": "2048"}]},
+                    {"id": now.to_string(), "type": 0, "name": "log", "position": 1}]),
+                Some("@me") => json!({"id": "1"}),
+                Some("1") => json!({"roles": []}),
+                _ => json!({"id": g.to_string(), "owner_id": "7", "name": "T"}),
+            };
+            body.to_string()
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let clean = || async {
+            for t in [
+                "discord_edit",
+                "server_layouts",
+                "lock_snapshots",
+                "channel_drafts",
+                "scheduled_jobs",
+            ] {
+                let sql = format!("DELETE FROM {t} WHERE guild_id = $1");
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(g)
+                    .execute(&st.db)
+                    .await
+                    .unwrap();
+            }
+        };
+        clean().await;
+        let ch = |id: i64, name: &str, position: i64| ChannelImg {
+            more: Default::default(),
+            id: id as u64,
+            name: name.into(),
+            kind: 0,
+            parent: None,
+            position,
+            topic: None,
+            nsfw: false,
+            overwrites: vec![],
+        };
+        let layout = Image {
+            guild: g as u64,
+            channels: vec![ch(talk, "talk", 0), ch(was, "log", 1)],
+            ..Default::default()
+        };
+        sqlx::query(
+            "INSERT INTO server_layouts (guild_id, version, image, source, created_by)
+             VALUES ($1, 1, $2, 'import', 7)",
+        )
+        .bind(g)
+        .bind(sqlx::types::Json(&layout))
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let lock = json!({"kind": {"Channel": talk}, "role_perms": [],
+            "channel_denies": [[talk, g]], "join_lock": false, "invites_paused": false});
+        sqlx::query(
+            "INSERT INTO lock_snapshots (guild_id, kind, snapshot, state)
+             VALUES ($1, 'channel', $2::jsonb, 'locked')",
+        )
+        .bind(g)
+        .bind(lock.to_string())
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let mode_again = || async {
+            sqlx::query(
+                "INSERT INTO discord_edit (guild_id, started_by, ends_at, state, touched)
+                 VALUES ($1, 7, now(), 'ended', $2)
+                 ON CONFLICT (guild_id) DO UPDATE SET state = 'ended', touched = $2",
+            )
+            .bind(g)
+            .bind(vec![talk, was])
+            .execute(&st.db)
+            .await
+            .unwrap();
+        };
+
+        mode_again().await;
+        let done = run(&st, &s, g, Level::Owner, None).await.unwrap();
+        // One step: the old name back. No second `log`, and nothing on the lock.
+        assert_eq!(done["steps"], 1, "{done}");
+        let (draft, _) = channels::load(&st, g).await.unwrap();
+        assert_eq!(draft.items.len(), 1, "{:?}", draft.items);
+        assert!(draft.items[&talk.to_string()].access.is_none());
+
+        for t in ["channel_drafts", "scheduled_jobs"] {
+            let sql = format!("DELETE FROM {t} WHERE guild_id = $1");
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(g)
+                .execute(&st.db)
+                .await
+                .unwrap();
+        }
+        mode_again().await;
+        run(&st, &s, g, Level::Owner, Some(&HashMap::new()))
+            .await
+            .unwrap();
+        let (_, after) = saved(&st, g).await.unwrap().unwrap();
+        let got: Vec<_> = after
+            .channels
+            .iter()
+            .map(|c| (c.id as i64, c.name.as_str(), c.overwrites.len()))
+            .collect();
+        assert!(got.contains(&(talk, "chat", 0)), "{got:?}");
+        assert!(got.contains(&(now, "log", 0)), "{got:?}");
+        assert_eq!(got.len(), 2, "{got:?}");
+        clean().await;
+    }
 }

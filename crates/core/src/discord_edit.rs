@@ -7,7 +7,7 @@
 //! The one rule of what the mode lets through is [`spares`]. Protection goes first: while Brim
 //! protects the server, nothing is let through, and the mode ends.
 use crate::push::channels::{access_of, Access, Ctx, Draft, Item};
-use brim_antinuke::{ChannelImg, CATEGORY};
+use brim_antinuke::{ChannelImg, Image, CATEGORY};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -348,6 +348,28 @@ pub fn ids(
     out.retain(|id| !temp.contains(id));
     out.sort_unstable();
     out.dedup();
+    out
+}
+
+/// The saved layout with the ids of now: a role or channel that was made again has a new id.
+/// Matched as a restore matches (by id, then by name), never to a channel the starter made
+/// (`made`). The old id of a remade channel is then in neither list, so Save and Discard skip it.
+pub fn as_now(saved: &Image, live: &Image, made: &[i64]) -> Image {
+    let mut others = live.clone();
+    others.channels.retain(|c| !is_made(made, c.id));
+    let map = brim_antinuke::plan(saved, &others, &HashSet::new(), false).id_map;
+    let now = |id: u64| map.get(&id).copied().unwrap_or(id);
+    let mut out = saved.clone();
+    for c in &mut out.channels {
+        c.id = now(c.id);
+        c.parent = c.parent.map(now);
+        for o in c.overwrites.iter_mut().filter(|o| o.is_role) {
+            o.target = now(o.target);
+        }
+    }
+    for r in &mut out.roles {
+        r.id = now(r.id);
+    }
     out
 }
 
