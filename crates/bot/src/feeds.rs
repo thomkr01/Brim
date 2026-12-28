@@ -957,10 +957,11 @@ pub(crate) async fn events_round(
             );
         let _ = send_log(app, guild as u64, LogKind::Webhook, log).await;
     }
-    // The Messages module is off: its GitHub and GitLab events are not posted, now or later.
+    // The Messages module is off: its GitHub and GitLab events are not posted, now or later. A
+    // Send latest still posts.
     sqlx::query(
         "update feed_events e set done = true from feeds f
-         where f.id = e.feed_id and not e.done
+         where f.id = e.feed_id and not e.done and e.delivery not like 'gh:%:latest:%'
            and (select c.config->'modules'->>'messages' from guild_config c
                 where c.guild_id = f.guild_id order by c.version desc limit 1) = 'false'",
     )
@@ -1248,6 +1249,44 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
+    }
+
+    /// The Messages module stops the automatic posts only: a Send latest still posts.
+    #[tokio::test]
+    async fn send_latest_of_a_github_feed_posts_with_messages_off() {
+        let Some(t) = crate::test_support::T::new(764).await else {
+            return;
+        };
+        let cfg = serde_json::json!({"modules": {"messages": false}});
+        t.server_config(0, t.owner(), cfg).await;
+        let (g, id) = (t.g(0).get(), t.base as i64);
+        t.set(|m| {
+            m.owners.insert(g, t.owner());
+            m.text_channels.insert(700, (g, false));
+        });
+        sqlx::query(
+            "insert into feeds (id, guild_id, channel_id, kind, target, send_as_bot, created_by)
+             values ($1, $2, 700, 'github', '', true, 1)",
+        )
+        .bind(id)
+        .bind(g as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "insert into feed_events (feed_id, delivery, event, vars)
+             values ($1, 'a-guid', 'push', '{}'), ($1, 'gh:1:latest:5', 'push', '{}')",
+        )
+        .bind(id)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        super::events_round(&t.app, false, &mut std::collections::HashMap::new())
+            .await
+            .unwrap();
+        assert_eq!(t.calls("POST /channels/700/messages"), 1);
+        t.exec("DELETE FROM feeds WHERE guild_id = $1").await;
+        t.cleanup().await;
     }
 
     /// The job the dashboard queues for a followed repository that stopped posts the same log.

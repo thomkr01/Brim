@@ -16,7 +16,7 @@ Seen: Message Builder, other modules.
 
 ### A module switch was read only by the dashboard.
 
-Stickies, feed rounds, GitHub events and form answers still ran with Messages or Forms off. *Avoid:* every runner of a module's parts reads the switch itself (see "A module switch must reach every reader of its parts").
+Stickies, feed rounds, GitHub events and form answers still ran with Messages or Forms off. *Avoid:* every runner of a module's parts reads the switch itself (see "A module switch must reach every reader of its parts"). A Send latest that a person asked for still posts: the event runner once marked its GitHub event done with the rest. Test: `send_latest_of_a_github_feed_posts_with_messages_off`.
 
 ### A queued trigger answer or `/tag` post still went out after Messages was turned off.
 
