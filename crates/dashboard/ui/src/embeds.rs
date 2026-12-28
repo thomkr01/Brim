@@ -2338,7 +2338,10 @@ pub fn Embeds(
                 spawn_local(async move {
                     match api("POST", &format!("{}/{id}/delete", base()), Some(json!({}))).await {
                         Ok(v) => {
-                            open.set(false);
+                            // Another message can be open by now: it stays, with what was typed.
+                            if cur.try_with_untracked(|c| c["id"] == id) == Some(true) {
+                                open.set(false);
+                            }
                             match v["left"].as_u64().unwrap_or(0) {
                                 0 => msg.ok("Deleted."),
                                 n => msg.err(format!("Deleted. {n} posted copies stay in Discord: Brim cannot reach their channel. Delete them in Discord.")),
