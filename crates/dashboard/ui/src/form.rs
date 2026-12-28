@@ -857,7 +857,9 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             let export = move || format!("data:text/plain;charset=utf-8,{}", js_sys::encode_uri_component(&strs(&get()).join("\n")));
             // Merges a text file (one entry per line, `#` comments skipped) into the list.
             let import = move |e: leptos::ev::Event| {
-                let Some(file) = event_target::<web_sys::HtmlInputElement>(&e).files().and_then(|l| l.get(0)) else { return };
+                let input = event_target::<web_sys::HtmlInputElement>(&e);
+                let Some(file) = input.files().and_then(|l| l.get(0)) else { return };
+                input.set_value("");
                 spawn_local(async move {
                     let Ok(text) = wasm_bindgen_futures::JsFuture::from(file.text()).await else { return };
                     if p.is_disposed() { return }

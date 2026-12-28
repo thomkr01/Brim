@@ -713,7 +713,7 @@ pub fn Recent(guild: String) -> impl IntoView {
         }
         view! {
             <div class="card"><ul class="stat-recent">{rows.into_iter().map(|r| {
-                let at = r["at"].as_str().unwrap_or("").chars().take(16).collect::<String>().replace('T', " ");
+                let at = crate::datareq::when(&r["at"]);
                 let n = r["n"].as_i64().filter(|n| *n != 1).map(|n| format!(" × {n}")).unwrap_or_default();
                 let case = r["case_no"].as_i64().map(|c| view! { " "<a href=format!("#/{guild}/cases/{c}")>{format!("case\u{a0}#{c}")}</a> });
                 view! { <li><span class="muted">{at}</span>" "<b>{display_name(r["kind"].as_str().unwrap_or(""))}</b>{n}<span class="muted">" · "{display_name(r["feature"].as_str().unwrap_or(""))}</span>{case}</li> }

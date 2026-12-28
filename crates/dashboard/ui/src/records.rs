@@ -760,7 +760,7 @@ pub fn ModStats(guild: String) -> impl IntoView {
                             <ul>{move || detail.get().into_iter().map(|r| {
                                 let t = s(&r["target_id"]);
                                 let case = r["case_no"].as_i64().map(|n| format!(" (case\u{a0}#{n})")).unwrap_or_default();
-                                let at = s(&r["at"]).chars().take(16).collect::<String>().replace('T', " ");
+                                let at = crate::datareq::when(&r["at"]);
                                 view! { <li><span class="muted">{at}</span>" "<b>{sentence(&s(&r["kind"]))}</b>" "{who(names, t)}{case}<span class="muted">{format!(" · {}", s(&r["source"]))}</span></li> }
                             }).collect_view()}</ul>
                         </Show>
