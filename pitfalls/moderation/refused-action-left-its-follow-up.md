@@ -16,6 +16,10 @@ The temp ban queued its `unban` job before `create_ban` and left it when Discord
 
 A punishment typed as a reply stored the replied message as verified proof but read it after the ban, and the ban deletes the member's last messages (7 days by default). *Avoid:* read what a punishment is about before it runs (`proof::replied` in `confirm::Pending::run`); store it after the case exists.
 
+### A refused warn-point punishment hid the warn from the logs.
+
+A filter warn returned with `?` when the punishment its points reached was refused, so the Auto Mod log of the warn and the deleted message was never sent, and the Join Gate skipped its log the same way. *Avoid:* keep the result of a follow-up punishment, log what already happened, then return it. Test: `a_warn_with_a_refused_punishment_is_still_logged`.
+
 ### An early timeout lift could lose the member's main roles.
 
 `timeout_roles::on_member_update` deleted the `restore_main_roles` job (DELETE ... RETURNING) then called `restore`; a Discord error left no job and no roles. *Avoid:* when a claim deletes the job first, a failed run queues the payload again. (The scheduler path keeps the row until the run succeeds.)

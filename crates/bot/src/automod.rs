@@ -1548,6 +1548,7 @@ async fn filter_action(
 ) -> Result<()> {
     let uid = m.author.id;
     remove(app, &cfg.automod, m).await;
+    let mut acted = Ok(());
     if action != FilterAction::Delete && cfg.automod.strike.reset_heat_on_timeout {
         if let Some((s, _)) = app.heat.lock().unwrap().get_mut(&(gid.get(), uid.get())) {
             s.value = 0.0;
@@ -1602,7 +1603,8 @@ async fn filter_action(
                 }
                 anyhow::Ok(())
             };
-            counted.await.map_err(punished)?;
+            // A refused warn-point punishment still leaves the warn and the delete: log them.
+            acted = counted.await;
         }
         FilterAction::Timeout | FilterAction::Kick | FilterAction::Ban => {
             let (kind, timed) = match action {
@@ -1654,6 +1656,7 @@ async fn filter_action(
         ),
     )
     .await
+    .and(acted)
     .map_err(punished)
 }
 

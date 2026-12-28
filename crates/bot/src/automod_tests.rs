@@ -1232,6 +1232,48 @@ async fn a_native_warn_is_logged() {
     t.cleanup().await;
 }
 
+/// A warn-point ban that Discord refuses does not hide the warn: Auto Mod and the Join Gate log it.
+#[tokio::test]
+async fn a_warn_with_a_refused_punishment_is_still_logged() {
+    let Some(t) = T::new(121).await else { return };
+    let (gid, member) = (t.g(0), t.base + 6);
+    let cfg = json!({"automod": {"enabled": true,
+            "filters": {"scam_links": {"enabled": true, "action": "warn"}}},
+        "misc": {"auto_warn_actions": true, "warn_actions": [{"points": 1, "action": "ban"}]},
+        "logging": {"routes": {"auto_mod": "88", "join_gate": "89"}}});
+    t.server_config(0, t.owner(), cfg).await;
+    t.set(|m| {
+        m.members.insert((gid.get(), member), vec![]);
+        m.members.insert((gid.get(), member + 1), vec![]);
+        m.fail_put = true;
+    });
+    for ch in [88, 89] {
+        t.app
+            .log_public
+            .lock()
+            .unwrap()
+            .insert((gid, Id::new(ch)), (false, std::time::Instant::now()));
+    }
+    let _ = on_message(&t.app, &post(&t, "100", member, SCAM), false).await;
+    assert_eq!(t.calls(&format!("PUT /guilds/{gid}/bans/{member}")), 1);
+    assert_eq!(t.calls("has been warned!"), 1);
+    let cfg = t.app.cfg(gid.get()).await.unwrap();
+    let action = brim_automod::join::Action::Warn;
+    let done = crate::joingate::punish(
+        &t.app,
+        &cfg,
+        gid,
+        member + 1,
+        action,
+        "why",
+        Default::default(),
+    )
+    .await;
+    assert!(done.is_err());
+    assert_eq!(t.calls("POST /channels/89/messages"), 1);
+    self::done(t).await;
+}
+
 /// With the auto timeouts off a heat strike is logged as a strike, never as a timeout.
 #[test]
 fn strikes_off_logs_no_timeout() {

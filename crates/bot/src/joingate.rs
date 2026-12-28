@@ -1450,7 +1450,11 @@ async fn act(
                 },
             )
             .await?;
-            warn_actions(app, cfg, gid, uid).await?;
+            // The warn landed, also when its warn-point punishment fails.
+            if let Err(e) = warn_actions(app, cfg, gid, uid).await {
+                finish(app, cfg, gid, user, (action, why, detail), None).await;
+                return Err(e);
+            }
         }
         Action::Timeout(..=-1) => return Ok(()),
         // The server keeps refusing Brim, or Brim may not take the raid's action: sending more
