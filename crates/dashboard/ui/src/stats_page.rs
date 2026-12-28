@@ -149,6 +149,20 @@ impl Layout {
         })
     }
 
+    /// Adds the server's own card `it`. A change of the premade card `from` is a copy that takes
+    /// its place among the `shown` cards.
+    fn add(&mut self, it: Item, from: Option<&Item>, shown: Vec<String>) {
+        if let Some(f) = from.filter(|f| f.premade) {
+            self.hidden.push(f.id.clone());
+            // The order as shown: the stored one names only cards that were moved.
+            self.order = shown;
+            if let Some(p) = self.order.iter_mut().find(|o| **o == f.id) {
+                *p = it.id.clone();
+            }
+        }
+        self.custom.push(it);
+    }
+
     /// The premade cards that are not hidden, then the server's own: the ones to ask the counts for.
     fn candidates(&self, owner: bool) -> Vec<Item> {
         let first: &[Premade] = if owner { OWNER_PREMADE } else { &[] };
@@ -505,16 +519,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                     *c = it;
                 }
             }
-            None => {
-                l.custom.push(it);
-                // A change of a premade card is a copy that takes its place.
-                if let Some(f) = e.from.as_ref().filter(|f| f.premade) {
-                    l.hidden.push(f.id.clone());
-                    if let Some(p) = l.order.iter_mut().find(|o| **o == f.id) {
-                        *p = id;
-                    }
-                }
-            }
+            None => l.add(it, e.from.as_ref(), shown_ids()),
         }
         save(l, "Saved.", true);
     };
@@ -775,6 +780,20 @@ mod tests {
             Layout::from_json(&json!({"custom": [{"id": 5}]})),
             Layout::default()
         );
+    }
+
+    #[test]
+    fn a_changed_premade_card_takes_its_place() {
+        let ever = ["raid".to_string()];
+        let mut l = Layout::default();
+        let before = l.shown(&ever, false);
+        let shown: Vec<String> = before.iter().map(|i| i.id.clone()).collect();
+        let mut e = Edit::of(&before[0]);
+        e.title = "Mine".into();
+        l.add(e.item("c1".into()), e.from.as_ref(), shown);
+        let after = l.shown(&ever, false);
+        assert_eq!(ids(&after)[0], "c1");
+        assert_eq!(ids(&after)[1..], ids(&before)[1..]);
     }
 
     #[test]
