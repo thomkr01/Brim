@@ -1,5 +1,5 @@
 use crate::{
-    access::Level,
+    access::{self, Level},
     api::{self, Res},
     auth::Sess,
     channel_access, schema, store, way_in, ApiError, AppState,
@@ -1241,6 +1241,24 @@ pub(crate) async fn make_catch(
     Ok(())
 }
 
+/// [`make_catch`] turns the Protection module on: a person who saves it asks that switch first, so
+/// Discord gets no channel for one who may not.
+pub(crate) async fn may_switch_on_catch(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    config: &Value,
+) -> Result<(), ApiError> {
+    if config["modules"]["protection"] != false {
+        return Ok(());
+    }
+    let mut on = config.clone();
+    on["modules"]["protection"] = json!(true);
+    let (min, step_up) = access::config_bar(config, &on);
+    api::require(st, s, guild, min, step_up).await?;
+    Ok(())
+}
+
 /// One golden channel setup at a time per server: two at once made two channels. Held until the
 /// caller's commit, then ended with [`Held::done`].
 pub(crate) async fn catch_lock(st: &AppState, guild: i64) -> Result<Held, ApiError> {
@@ -1265,6 +1283,7 @@ async fn catch_channel(
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur));
     }
+    may_switch_on_catch(&st, &s, guild, &config).await?;
     let held = catch_lock(&st, guild).await?;
     let (made, t) = crate::discord::recording(make_catch(&st, guild, &mut config)).await;
     let saved = async {
@@ -3571,6 +3590,42 @@ mod tests {
             .unwrap();
         made.unwrap();
         assert_eq!(c["tickets"]["category"], "21 22");
+    }
+
+    /// The golden channel setup turns Protection on, so it asks what that switch asks: with Panic
+    /// Mode set up, only the owner or an Extra Owner moves it.
+    #[tokio::test]
+    async fn the_golden_channel_setup_asks_the_module_bar() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_861_000_000).await else {
+            return;
+        };
+        sqlx::query("insert into trusted_admins (guild_id, user_id) values ($1, 32)")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        st.discord.memo.lock().unwrap().insert(
+            format!("/guilds/{g}/members/32"),
+            (std::time::Instant::now(), Some(json!({"roles": []}))),
+        );
+        let (version, _) = store::current(&st.db, g).await.unwrap();
+        let off = json!({"modules": {"protection": false}, "panic": {"executors": 3}});
+        let mut tx = st.db.begin().await.unwrap();
+        let version = store::commit(&mut tx, g, version, &off, 7).await.unwrap();
+        tx.commit().await.unwrap();
+        let admin = Sess { user_id: 32, ..s };
+        let b = serde_json::from_value(json!({"expected_version": version})).unwrap();
+        let r = catch_channel(State(st.clone()), admin, Path(g), Json(b)).await;
+        sqlx::query("delete from trusted_admins where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        assert!(
+            matches!(r, Err(ApiError::Forbidden(_))),
+            "{:?}",
+            r.map(|r| r.0)
+        );
     }
 
     /// A Channel Setup push waits while the log channels are set up.

@@ -63,3 +63,6 @@ Lock, unlock and lock update on the dashboard needed only Editor, so a member co
 ### Some switches weaken a protection when they go on.
 
 The first "only turns on" rule let any switch go from off to on at Editor level. But `joinraid.suspicious_only`, `joingate.require_all`, `joingate.exclude_trusted_bots` and `logging.ignore_embeds` make a protection weaker when on. *Avoid:* only an `enabled` switch going on counts as turning a protection on (`bars::only_turns_on`). Every other change of a protection has the Trusted Admin with 2FA bar. A route that writes a protection outside the section save (for example a new Discord AutoMod rule with a punishment) asks the same bar.
+### The golden channel setup turned Protection on without its bar
+
+The setup makes the channel and turns the Protection module on with it, and asked only Trusted Admin with 2FA. With Panic Mode set up, the Modules page lets only the owner or an Extra Owner move that switch. *Avoid:* a setup that turns a module on asks `access::config_bar` for that switch before it makes anything in Discord. Test: `the_golden_channel_setup_asks_the_module_bar`.

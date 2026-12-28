@@ -1879,6 +1879,7 @@ async fn setup_fix(
                 true => "made the golden channel again",
                 false => "turned on the golden channel",
             };
+            crate::sections::may_switch_on_catch(st, s, guild, &config).await?;
             let held = crate::sections::catch_lock(st, guild).await?;
             let made = crate::sections::make_catch(st, guild, &mut config).await;
             let version = match made {
