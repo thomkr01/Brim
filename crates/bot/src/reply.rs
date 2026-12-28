@@ -889,6 +889,19 @@ pub async fn dm_msg(
     vars: &[(&str, &str)],
     rows: &[Component],
 ) -> bool {
+    dm_msg_with(app, gid, user, key, vars, "", rows).await
+}
+
+/// [`dm_msg`] that always says `keep`: a server's own copy that does not show it gets it below.
+pub async fn dm_msg_with(
+    app: &App,
+    gid: Option<Id<GuildMarker>>,
+    user: Id<UserMarker>,
+    key: &str,
+    vars: &[(&str, &str)],
+    keep: &str,
+    rows: &[Component],
+) -> bool {
     let read = async {
         match gid {
             Some(g) if botmsg::find(key).is_some_and(|d| !d.locked) => {
@@ -900,7 +913,22 @@ pub async fn dm_msg(
     };
     let stored = WHO.scope((user, None), read).await;
     let (text, embeds) = parts(&botmsg::render(key, stored.as_ref(), vars));
+    let text = keeping(text, &embeds, keep);
     send_dm(app, user, &text, &embeds, rows).await
+}
+
+/// `text`, with `keep` as its last line when neither it nor an embed says so already.
+fn keeping(text: String, embeds: &[Embed], keep: &str) -> String {
+    let said = |t: &str| t.contains(keep);
+    let shown = said(&text)
+        || embeds.iter().any(|e| {
+            e.description.as_deref().is_some_and(said) || e.fields.iter().any(|f| said(&f.value))
+        });
+    match (shown, text.is_empty()) {
+        (true, _) => text,
+        (false, true) => keep.to_string(),
+        (false, false) => format!("{text}\n{keep}"),
+    }
 }
 
 /// The line a quarantine DM without a reason gets while tickets are on: tickets stay open to
@@ -1338,6 +1366,22 @@ mod tests {
     /// The dashboard's preview shows the whole edited message, or its first embed for the entries of
     /// `botmsg::one_embed`. So a sender may take one embed only for those: any other sends the text
     /// above the embeds and every embed.
+    #[test]
+    fn a_copy_without_the_note_gets_it_below() {
+        let vars = [
+            ("guild.name", "S"),
+            ("ban", ", so you were banned"),
+            ("next", "Appeal: x"),
+        ];
+        let of = |stored: Option<Value>| {
+            let (text, embeds) = parts(&botmsg::render("verify.banned", stored.as_ref(), &vars));
+            keeping(text, &embeds, "Appeal: x")
+        };
+        assert_eq!(of(None), "");
+        assert_eq!(of(Some(json!({"content": "Out."}))), "Out.\nAppeal: x");
+        assert_eq!(of(Some(json!({"content": "{next}"}))), "Appeal: x");
+    }
+
     #[test]
     fn a_message_is_sent_as_the_preview_shows_it() {
         for d in botmsg::defs().iter().filter(|d| !d.locked) {

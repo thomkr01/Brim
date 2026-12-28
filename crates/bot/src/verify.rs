@@ -1789,8 +1789,10 @@ async fn remove(
         FailAction::Ban => {
             let server = guild_name(app, gid).await;
             let note = crate::appeals::note(&cfg.appeals, &cfg.misc.ban_appeal_message, gid);
-            let (dm_key, vars) = banned_msg(&server, note.as_deref().unwrap_or_default());
-            let dm = crate::reply::dm_msg(app, Some(gid), user, dm_key, &vars, &[]);
+            let note = note.as_deref().unwrap_or_default();
+            let (dm_key, vars) = banned_msg(&server, note);
+            // The appeal note goes out also with a server's own text that does not show it.
+            let dm = crate::reply::dm_msg_with(app, Some(gid), user, dm_key, &vars, note, &[]);
             let ban = app.http.create_ban(gid, user);
             let call = async {
                 match reason {

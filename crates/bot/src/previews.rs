@@ -454,7 +454,7 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/raiders/review.rs", 2),
     ("bot/src/raiders/tasks.rs", 1),
     ("bot/src/reaction_roles.rs", 4),
-    ("bot/src/reply.rs", 8),
+    ("bot/src/reply.rs", 10),
     ("bot/src/reports.rs", 8),
     ("bot/src/scheduler.rs", 1),
     ("bot/src/settings/mod.rs", 1),
@@ -486,6 +486,7 @@ fn every_send_with_buttons_is_known() {
         "send_log_rows(",
         "send_log_link(",
         "dm_msg(",
+        "dm_msg_with(",
         "send_dm(",
         "\"components\":",
     ];
