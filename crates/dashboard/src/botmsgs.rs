@@ -237,16 +237,7 @@ async fn shown(
     if botmsg::HIDDEN.contains(&key.as_str()) {
         return Err(ApiError::NotFound);
     }
-    let stored: Option<Value> = match d.locked {
-        true => None,
-        false => {
-            sqlx::query_scalar("select message from bot_messages where guild_id = $1 and key = $2")
-                .bind(botmsg::copy_guild(&key, guild))
-                .bind(&key)
-                .fetch_optional(&st.db)
-                .await?
-        }
-    };
+    let stored = server_copy(&st, guild, d, &key).await?;
     let server = st
         .discord
         .guild_name(guild)
@@ -355,6 +346,40 @@ pub(crate) async fn stored(
     )
 }
 
+/// Saves `message` as the edited copy of `key` under `guild`.
+async fn save_stored(
+    db: impl sqlx::PgExecutor<'_>,
+    guild: i64,
+    key: &str,
+    message: &Value,
+    by: i64,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "insert into bot_messages (guild_id, key, message, updated_by) values ($1, $2, $3, $4)
+         on conflict (guild_id, key) do update set message = $3, updated_by = $4, updated_at = now()",
+    )
+    .bind(guild)
+    .bind(key)
+    .bind(message)
+    .bind(by)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The server's copy of `key`, as a preview or test shows it: a locked entry never reads one.
+async fn server_copy(
+    st: &AppState,
+    guild: i64,
+    d: &botmsg::Def,
+    key: &str,
+) -> Result<Option<Value>, ApiError> {
+    if d.locked {
+        return Ok(None);
+    }
+    stored(&st.db, botmsg::copy_guild(key, guild), key).await
+}
+
 /// The editable message behind `key`, or why not.
 fn editable(key: &str) -> Result<&'static botmsg::Def, ApiError> {
     let d = botmsg::find(key).ok_or(ApiError::NotFound)?;
@@ -438,16 +463,7 @@ async fn save(
     let scope = botmsg::copy_guild(&key, guild);
     let mut tx = st.db.begin().await?;
     let old = stored(&mut *tx, scope, &key).await?;
-    sqlx::query(
-        "insert into bot_messages (guild_id, key, message, updated_by) values ($1, $2, $3, $4)
-         on conflict (guild_id, key) do update set message = $3, updated_by = $4, updated_at = now()",
-    )
-    .bind(scope)
-    .bind(&key)
-    .bind(&m)
-    .bind(s.user_id)
-    .execute(&mut *tx)
-    .await?;
+    save_stored(&mut *tx, scope, &key, &m, s.user_id).await?;
     // A new edit replaces what Undo would bring back.
     sqlx::query("delete from bot_messages_undo where guild_id = $1 and key = $2")
         .bind(scope)
@@ -582,16 +598,7 @@ async fn undo(State(st): State<AppState>, s: Sess, Path((guild, key)): Path<(i64
             "nothing to undo: the 24 hours have passed or the message was edited since".into(),
         ));
     };
-    sqlx::query(
-        "insert into bot_messages (guild_id, key, message, updated_by) values ($1, $2, $3, $4)
-         on conflict (guild_id, key) do update set message = $3, updated_by = $4, updated_at = now()",
-    )
-    .bind(scope)
-    .bind(&key)
-    .bind(&back)
-    .bind(s.user_id)
-    .execute(&mut *tx)
-    .await?;
+    save_stored(&mut *tx, scope, &key, &back, s.user_id).await?;
     tx.commit().await?;
     let line = if d.strict() {
         change_line(d, "undid the revert of", old.as_ref(), Some(&back))
@@ -746,16 +753,7 @@ async fn kit_import(
         .await?;
         for k in &keys {
             let m = stored_shape(&kit["messages"][k]);
-            sqlx::query(
-                "insert into bot_messages (guild_id, key, message, updated_by) values ($1, $2, $3, $4)
-                 on conflict (guild_id, key) do update set message = $3, updated_by = $4, updated_at = now()",
-            )
-            .bind(guild)
-            .bind(k)
-            .bind(&m)
-            .bind(s.user_id)
-            .execute(&mut *tx)
-            .await?;
+            save_stored(&mut *tx, guild, k, &m, s.user_id).await?;
         }
     }
     tx.commit().await?;
@@ -852,15 +850,7 @@ async fn test(
             }
             Some(m)
         }
-        // A locked key never reads a stored copy.
-        None if d.locked => None,
-        None => {
-            sqlx::query_scalar("select message from bot_messages where guild_id = $1 and key = $2")
-                .bind(botmsg::copy_guild(&key, guild))
-                .bind(&key)
-                .fetch_optional(&st.db)
-                .await?
-        }
+        None => server_copy(&st, guild, d, &key).await?,
     };
     static LAST: Mutex<Option<HashMap<i64, Instant>>> = Mutex::new(None);
     {
@@ -1312,5 +1302,31 @@ mod tests {
         )
         .is_err());
         assert!(kit_plan(&json!({"kit": "brim-messages", "version": 1}), &[]).is_err());
+    }
+
+    /// A preview reads the server's copy of an entry, and never that of a locked one.
+    #[tokio::test]
+    async fn a_locked_entry_has_no_server_copy() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_965_000_000).await else {
+            return;
+        };
+        let locked = botmsg::HIDDEN[0];
+        for key in [PANEL, locked] {
+            let scope = botmsg::copy_guild(key, g);
+            save_stored(&st.db, scope, key, &json!({"content": "x"}), s.user_id)
+                .await
+                .unwrap();
+        }
+        let read = |key| server_copy(&st, g, botmsg::find(key).unwrap(), key);
+        assert_eq!(read(PANEL).await.unwrap(), Some(json!({"content": "x"})));
+        assert_eq!(read(locked).await.unwrap(), None);
+        for key in [PANEL, locked] {
+            sqlx::query("delete from bot_messages where guild_id = $1 and key = $2")
+                .bind(botmsg::copy_guild(key, g))
+                .bind(key)
+                .execute(&st.db)
+                .await
+                .unwrap();
+        }
     }
 }
