@@ -485,7 +485,9 @@ pub fn audit(e: &AuditLogEntry) -> Option<Entry> {
 
     // Logs link the channel of channel and thread logs, except when it is gone.
     let link = match (kind, e.guild_id, channel.or(e.target_id.map(Id::get))) {
-        (LogKind::Channel | LogKind::Thread, Some(g), Some(c)) if !deleted => {
+        (LogKind::Channel | LogKind::Thread, Some(g), Some(c))
+            if !matches!(a, A::ChannelDelete | A::ThreadDelete) =>
+        {
             Some((GO_CHANNEL, format!("https://discord.com/channels/{g}/{c}")))
         }
         _ => None,
@@ -848,6 +850,24 @@ mod tests {
             d.ends_with("**Settings**\n▸ **Channel:** <#30> *`30`*\n▸ **Type:** Incoming"),
             "{d}"
         );
+    }
+
+    #[test]
+    fn a_delete_that_keeps_its_channel_keeps_the_button() {
+        let link = |v| {
+            let e: AuditLogEntry = serde_json::from_value(v).unwrap();
+            audit(&e).unwrap().link.map(|l| l.1)
+        };
+        let here = Some("https://discord.com/channels/9/30".to_string());
+        let overwrite = serde_json::json!({"action_type": 15, "id": "1", "guild_id": "9",
+            "user_id": "10", "target_id": "30", "options": {"id": "40", "type": "0"}});
+        assert_eq!(link(overwrite), here);
+        let stage = serde_json::json!({"action_type": 85, "id": "1", "guild_id": "9",
+            "user_id": "10", "target_id": "60", "options": {"channel_id": "30"}});
+        assert_eq!(link(stage), here);
+        let channel = serde_json::json!({"action_type": 12, "id": "1", "guild_id": "9",
+            "user_id": "10", "target_id": "30"});
+        assert_eq!(link(channel), None);
     }
 
     #[test]

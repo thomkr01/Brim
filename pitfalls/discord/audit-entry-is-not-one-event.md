@@ -13,6 +13,10 @@ Seen: Discord calls.
 Events run in parallel tasks and Discord sends a channel update for every edit (a rename too), so a ChannelUpdate handled after the bot's own PATCH can still carry the old slowmode. Auto slowmode read that as "staff changed it" and put it back, undoing its own slowmode.
 *Avoid:* don't decide from an event field when the bot itself writes that field. Read the live value (`GET channel`) and compare with both the old and the bot's value (`slowmode::staff_value`), or skip the event when a later compare-and-set already handles it (the off job reverts only its own value). `enforce_quarantine` and `catch::keep_top` act on event values too, but their writes are idempotent, so a stale event only repeats them.
 
+### An action name that ends in Delete was read as a gone channel
+
+The log left out "Go to Channel" for each action that ends in `Delete`, also the removal of an overwrite and the end of a stage, where the channel stays. *Avoid:* name the actions that remove the thing. *Test:* `a_delete_that_keeps_its_channel_keeps_the_button`.
+
 ### Brim took off the reaction of a pick that worked.
 
 After a successful pick the list of reactions to take off was empty, and an empty list meant "the pick's own". The ReactionRemove then took the role that was just given. *Avoid:* take a reaction off only for a role that was replaced or refused. *Check:* `a_reaction_gives_the_role_and_taking_it_back_takes_the_role`.
