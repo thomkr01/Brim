@@ -463,10 +463,8 @@ async fn joined(
     }
     store::clear_empty(&app.pool, row.channel_id).await?;
     if row.owner_id == user.get() as i64 {
-        store::clear_claimable(&app.pool, row.channel_id).await?;
         if row.claimable_since.is_some() {
-            // The owner is back: Claim goes from the panel.
-            crate::temp_voice_panel::refresh(app, ch).await;
+            owner_back(app, ch).await?;
         }
     } else if row.empty_since.is_some() {
         // It stood empty and someone else came in: the owner is away.
@@ -562,6 +560,13 @@ pub(crate) async fn end_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Resul
     end(app, gid, ch).await
 }
 
+/// The owner is inside again: no claim is open, and Claim goes from the panel.
+async fn owner_back(app: &App, ch: Id<ChannelMarker>) -> Result<()> {
+    store::clear_claimable(&app.pool, ch.get() as i64).await?;
+    crate::temp_voice_panel::refresh(app, ch).await;
+    Ok(())
+}
+
 /// The job that gives a channel to the member who was inside longest, when the owner stayed away.
 pub(crate) async fn claim_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
     let Some(ch) = channel_of(p) else {
@@ -577,17 +582,16 @@ pub(crate) async fn claim_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
         return Ok(());
     }
     let mut people = inside(app, gid, ch);
+    if people.iter().any(|u| u.get() as i64 == row.owner_id) {
+        // The owner is back inside: nothing to give. Asked before the sort: after a restart the
+        // join times are gone.
+        return owner_back(app, ch).await;
+    }
     {
         let j = JOINED.lock().unwrap_or_else(|e| e.into_inner());
         people.sort_by_key(|u| (j.get(&(gid.get(), u.get())).copied().unwrap_or(0), u.get()));
     }
     for u in people.into_iter().take(5) {
-        if u.get() as i64 == row.owner_id {
-            // The owner is back inside: nothing to give.
-            store::clear_claimable(&app.pool, row.channel_id).await?;
-            crate::temp_voice_panel::refresh(app, ch).await;
-            return Ok(());
-        }
         // Never a bot, and never someone Brim cannot find.
         if !http_err::member(&app.http, gid, u)
             .await?
@@ -690,9 +694,12 @@ pub(crate) async fn restart(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> 
             // Also when `empty_since` is set already: the job may be lost, and it is idempotent.
             store::mark_empty(&app.pool, r.channel_id).await?;
             jobs::enqueue(&app.pool, g, END_JOB, json!({"channel": r.channel_id}), at).await?;
-        } else if !here.iter().any(|u| u.get() as i64 == r.owner_id)
-            && store::mark_claimable(&app.pool, r.channel_id).await?
-        {
+        } else if here.iter().any(|u| u.get() as i64 == r.owner_id) {
+            // They came back while Brim was down.
+            if r.claimable_since.is_some() {
+                owner_back(app, ch).await?;
+            }
+        } else if store::mark_claimable(&app.pool, r.channel_id).await? {
             jobs::enqueue(
                 &app.pool,
                 g,
@@ -938,6 +945,55 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+        t.cleanup().await;
+    }
+
+    /// The owner came back while Brim was down: no join event told of it, so the join times are
+    /// gone and the sort cannot know who was inside longest. The channel stays theirs.
+    #[tokio::test]
+    async fn an_owner_back_inside_after_a_restart_keeps_the_channel() {
+        let Some(t) = T::new(703).await else { return };
+        server(&t, json!({})).await;
+        // The other member's id is lower than the owner's: first in a sort with no join times.
+        let (a, owner) = (member(&t, 1), member(&t, 2));
+        voice(&t, owner, Some(CREATE)).await;
+        wait_for(&t, 1).await;
+        voice(&t, owner, Some(first(&t))).await;
+        voice(&t, a, Some(first(&t))).await;
+        voice(&t, owner, None).await;
+        let jobs = t.take(CLAIM_JOB).await;
+        // The restart: the voice states say the owner is inside, the join times are empty.
+        t.app
+            .logger
+            .lock()
+            .unwrap()
+            .voice_update(t.g(0), Id::new(owner), Some(Id::new(first(&t))));
+        for u in [a, owner] {
+            JOINED.lock().unwrap().remove(&(t.g(0).get(), u));
+        }
+        let channel: Value = json!({"id": first(&t).to_string(), "type": 2, "name": "x",
+            "guild_id": t.g(0).to_string()});
+        t.set(|m| {
+            m.channels.insert(t.g(0).get(), json!([channel]));
+        });
+        let row = |t: &T| {
+            let (pool, ch) = (t.app.pool.clone(), first(t) as i64);
+            async move { store::get(&pool, ch).await.unwrap().unwrap() }
+        };
+        restart(&t.app, t.g(0)).await.unwrap();
+        assert!(row(&t).await.claimable_since.is_none(), "no claim is open");
+        // The claim job that was due before the restart finds nothing to give, also when the
+        // restart pass did not come first.
+        sqlx::query(
+            "UPDATE temp_voice_channels SET claimable_since = now() - interval '61 seconds'",
+        )
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        claim_job(&t.app, t.g(0), &jobs[0].1).await.unwrap();
+        let after = row(&t).await;
+        assert_eq!(after.owner_id, owner as i64);
+        assert!(after.claimable_since.is_none());
         t.cleanup().await;
     }
 

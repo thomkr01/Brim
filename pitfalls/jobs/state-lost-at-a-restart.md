@@ -8,6 +8,10 @@ Seen: jobs, login and MCP.
 
 ## Cases
 
+### A claim job sorted by join times that a restart emptied.
+
+The owner of a temporary channel left (a claim job was due), Brim restarted, and the owner joined again while it was down. No event cleared the claim, the join times were empty, so the sort fell back to user ids and a member with a lower id got the channel while the owner sat in it. *Avoid:* ask the live state first (is the owner inside?) before anything that kept state decides, and settle it in the restart pass too. Test `temp_voice::tests::an_owner_back_inside_after_a_restart_keeps_the_channel`.
+
 ### A lost gateway session lost its audit entries.
 
 Discord replays missed events only on a resume. After a new session (`Ready`) the audit entries made in the gap never arrived, so a nuke during a reconnect was never counted. *Avoid:* `audit_catchup::saw_audit` keeps the newest audit id per guild; `on_ready` runs anti-nuke on the entries after it (`catch_up_audit`). The last handled id is saved in `audit_seen`, loaded before the gateway (`load_audit_seen`), so the first `Ready` after a restart reads entries made while the bot was down too.
