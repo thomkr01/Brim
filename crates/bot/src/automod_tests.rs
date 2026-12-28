@@ -1156,6 +1156,31 @@ async fn a_start_syncs_the_keyword_rule_only_when_it_differs() {
     t.cleanup().await;
 }
 
+/// A warn for a hit of a Discord AutoMod rule is in the Auto Mod log, as any other punishment.
+#[tokio::test]
+async fn a_native_warn_is_logged() {
+    let Some(t) = T::new(831).await else { return };
+    let gid = t.g(0);
+    let cfg = json!({"discord_automod": {"actions": {"77": ["warn"]}},
+        "logging": {"routes": {"auto_mod": "88"}}});
+    t.server_config(0, t.owner(), cfg).await;
+    t.set(|m| {
+        m.rules
+            .insert(gid.get(), vec![native_rule(gid.get(), &["x"])]);
+        m.members.insert((gid.get(), t.base + 6), vec![]);
+    });
+    t.app
+        .log_public
+        .lock()
+        .unwrap()
+        .insert((gid, Id::new(88)), (false, std::time::Instant::now()));
+    crate::native::on_guild_create(&t.app, gid).await.unwrap();
+    let hit = native_hit(gid.get(), 77, t.base + 6);
+    crate::native::on_native_hit(&t.app, &hit).await.unwrap();
+    assert_eq!(t.calls("has been warned!"), 1);
+    t.cleanup().await;
+}
+
 /// With the auto timeouts off a heat strike is logged as a strike, never as a timeout.
 #[test]
 fn strikes_off_logs_no_timeout() {

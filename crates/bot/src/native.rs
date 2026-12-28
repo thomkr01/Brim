@@ -544,6 +544,18 @@ async fn remove(
     Ok(true)
 }
 
+/// The Auto Mod log of what Brim did for a hit.
+async fn log_hit(app: &App, e: &AutoModerationActionExecution, done: FilterAction) -> Result<()> {
+    let uid = e.user_id;
+    let name = match app.http.user(uid).await {
+        Ok(r) => r.model().await.map_or(uid.to_string(), |u| u.name),
+        Err(_) => uid.to_string(),
+    };
+    let hit = (e.channel_id.map_or(0, |c| c.get()), e.content.as_str());
+    let log = filter_log(&name, done, "Discord AutoMod rule", hit, uid.get());
+    send_log(app, e.guild_id.get(), LogKind::AutoMod, log).await
+}
+
 /// The reason of a native rule's cases and bans.
 const WHY: &str = "discord automod rule";
 
@@ -584,7 +596,9 @@ async fn native_action(
             )
             .await?;
             crate::proof::verified(app, gid, case_no, &copy(e)).await;
-            warn_actions(app, cfg, gid, uid).await?;
+            let acted = warn_actions(app, cfg, gid, uid).await;
+            log_hit(app, e, FilterAction::Warn).await?;
+            acted?;
         }
         BotAction::Timeout | BotAction::Kick | BotAction::Ban => {
             // A punishment from a native hit is one like any other: case and log. One at a time per
@@ -607,14 +621,7 @@ async fn native_action(
                 crate::automod::auto_case(app, gid, uid, kind, WHY, timed, "discord_automod")
                     .await?;
             crate::proof::verified(app, gid, case_no, &copy(e)).await;
-            let name = match app.http.user(uid).await {
-                Ok(r) => r.model().await.map_or(uid.to_string(), |u| u.name),
-                Err(_) => uid.to_string(),
-            };
-            let ch = e.channel_id.map_or(0, |c| c.get());
-            let hit = (ch, e.content.as_str());
-            let log = filter_log(&name, done, "Discord AutoMod rule", hit, uid.get());
-            send_log(app, gid.get(), LogKind::AutoMod, log).await?;
+            log_hit(app, e, done).await?;
         }
         BotAction::Lock => {
             let sub = cfg
