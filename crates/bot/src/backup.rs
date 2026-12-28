@@ -2010,7 +2010,7 @@ mod tests {
         let image = Image {
             channels: vec![ChannelImg {
                 more: Default::default(),
-                id: 5,
+                id: t.base + 5,
                 name: "staff-chat".into(),
                 kind: 0,
                 parent: None,
@@ -2040,6 +2040,23 @@ mod tests {
         );
         // An image taken after off holds access given later: it stays.
         assert_eq!(former.image(image.clone(), at(4_000_000_000)), image);
+        // A ticket that staff closed does not come back; one that only lost its channel does.
+        for (closed_by, kept) in [(Some(2_i64), 0), (None, 1)] {
+            sqlx::query("INSERT INTO tickets (guild_id, number, user_id, channel_id, status, closed_by) VALUES ($1, 1, 2, $3, 'closed', $2)")
+                .bind(gi)
+                .bind(closed_by)
+                .bind(image.channels[0].id as i64)
+                .execute(&t.app.pool)
+                .await
+                .unwrap();
+            let now = Former::of(&t.app.pool, gi).await.unwrap();
+            assert_eq!(now.image(image.clone(), before).channels.len(), kept);
+            sqlx::query("DELETE FROM tickets WHERE guild_id = $1")
+                .bind(gi)
+                .execute(&t.app.pool)
+                .await
+                .unwrap();
+        }
         // The Staff role again, or a permit role now: guarded, so it keeps its access.
         sqlx::query(
             "INSERT INTO level_roles (guild_id, level, role_id) VALUES ($1, 'staff', 1000)",

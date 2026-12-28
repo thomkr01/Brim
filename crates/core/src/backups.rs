@@ -10,14 +10,23 @@ use sqlx::PgPool;
 /// stopped being it holds the Staff role's channel access, and the role is no longer guarded, so
 /// anyone with Manage Roles could hand that access out. Every read of a backup image for a
 /// restore drops those overwrites ([`Former::strip`]); later grants stay.
-pub struct Former(Vec<(u64, DateTime<Utc>)>);
+/// [`Former::image`] also drops the channels of tickets closed since: Brim deleted them, and a
+/// restore must not make them again.
+pub struct Former(Vec<(u64, DateTime<Utc>)>, Vec<i64>);
 
 impl Former {
     pub async fn of(pool: &PgPool, guild: i64) -> sqlx::Result<Self> {
         let rows = crate::permits::former_staff_roles(pool, guild).await?;
-        Ok(Self(
-            rows.into_iter().map(|(r, at)| (r as u64, at)).collect(),
-        ))
+        // Someone closed it: a ticket that ended only because its channel went comes back.
+        let closed = sqlx::query_scalar(
+            "SELECT channel_id FROM tickets
+             WHERE guild_id = $1 AND status = 'closed' AND closed_by IS NOT NULL AND channel_id IS NOT NULL",
+        )
+        .bind(guild)
+        .fetch_all(pool)
+        .await?;
+        let roles = rows.into_iter().map(|(r, at)| (r as u64, at)).collect();
+        Ok(Self(roles, closed))
     }
 
     /// Drops from `overwrites` (of an image taken at `taken`) the former Staff roles' ones.
@@ -27,6 +36,7 @@ impl Former {
     }
 
     pub fn image(&self, mut image: Image, taken: DateTime<Utc>) -> Image {
+        image.channels.retain(|c| !self.1.contains(&(c.id as i64)));
         for c in &mut image.channels {
             self.strip(&mut c.overwrites, taken);
         }

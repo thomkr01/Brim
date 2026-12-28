@@ -1,12 +1,16 @@
 # Code did not know all ticket channels
 
-When: Code asks if a channel belongs to a ticket, or handles each message in one.
+When: Code asks if a channel belongs to a ticket, restores channels, or handles each message in one.
 Do: Use `brim_core::sections::ticket_categories`. Return before the query when the server has no tickets there.
 Why: Panels can have their own category.
 Check: none for the whole kind, because each test covers one case. The cases name their tests.
 Seen: tickets.
 
 ## Cases
+
+### A backup load made the channels of closed tickets again.
+
+A backup taken while a ticket was open still held its channel, and a load after the close made it again, empty, with nothing to close it. *Avoid:* a restore reads each image through `backups::Former::image`, which drops the channels of tickets that someone closed. Test: `a_restore_gives_a_former_staff_role_no_access`.
 
 ### A ticket lookup ran for every message in any category.
 
