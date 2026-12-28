@@ -334,8 +334,8 @@ async fn submit(
 /// The member's own appeals with their status and the staff reply.
 async fn mine(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let rows: Vec<MineRow> = sqlx::query_as(
-        "select id, kind, status, reply, created_at, answers from appeals
-         where guild_id = $1 and user_id = $2 order by created_at desc limit 20",
+        "select id, kind, status, case when status <> 'dismissed' then reply end, created_at, answers
+         from appeals where guild_id = $1 and user_id = $2 order by created_at desc limit 20",
     )
     .bind(guild)
     .bind(s.user_id)
@@ -585,11 +585,7 @@ async fn decide(
         tx.commit().await?;
         return Ok(Json(json!({"queued": true})));
     }
-    let status = match (b.dismiss, b.accept) {
-        (true, _) => "dismissed",
-        (_, true) => "accepted",
-        _ => "denied",
-    };
+    let status = if b.dismiss { "dismissed" } else { "denied" };
     let reply = b.reply.trim().chars().take(1000).collect::<String>();
     sqlx::query(
         "update appeals set status = $2, decided_by = $3, reply = nullif($4, ''), decided_at = now() where id = $1",
@@ -606,7 +602,6 @@ async fn decide(
     tx.commit().await?;
     let word = match status {
         "dismissed" => "Dismissed",
-        "accepted" => "Approved",
         _ if b.blacklist => "Denied and blacklisted",
         _ => "Denied",
     };
@@ -616,27 +611,16 @@ async fn decide(
     }
     close_log(&st, guild, id, &decision).await;
     if !b.dismiss {
-        let verdict = if b.accept { "approved" } else { "denied" };
         let (id_s, reply_s) = (id.to_string(), reply.to_string());
         let vars = [
             ("kind", kind.as_str()),
             ("id", id_s.as_str()),
-            ("verdict", verdict),
+            ("verdict", "denied"),
             ("reply", reply_s.as_str()),
         ];
         if let Err(e) = st
             .discord
-            .dm(
-                &st.db,
-                Some(guild),
-                user,
-                if b.accept {
-                    "dm.appeal_approved"
-                } else {
-                    "dm.appeal_denied"
-                },
-                &vars,
-            )
+            .dm(&st.db, Some(guild), user, "dm.appeal_denied", &vars)
             .await
         {
             tracing::warn!(?e, "appeal verdict DM failed");
@@ -914,6 +898,34 @@ mod tests {
             .execute(&mut *c)
             .await
             .unwrap();
+    }
+
+    /// Runs only on a scratch Postgres. A dismiss tells the member nothing, its text included.
+    #[tokio::test]
+    async fn a_dismissed_appeal_shows_no_staff_reply() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_852_000_000).await else {
+            return;
+        };
+        for status in ["dismissed", "denied"] {
+            sqlx::query("insert into appeals (guild_id, user_id, username, kind, status, reply, answers) values ($1, $2, 'm', 'ban', $3, 'note', '[]')")
+                .bind(g)
+                .bind(s.user_id)
+                .bind(status)
+                .execute(&st.db)
+                .await
+                .unwrap();
+        }
+        let rows = mine(State(st.clone()), s.clone(), Path(g)).await.unwrap().0;
+        for r in rows.as_array().unwrap() {
+            let want = if r["status"] == "denied" {
+                json!("note")
+            } else {
+                Value::Null
+            };
+            assert_eq!(r["reply"], want, "{r}");
+        }
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 
     /// Runs only on a scratch Postgres. The appeal blacklist needs the appeals permit perm, as its page does.
