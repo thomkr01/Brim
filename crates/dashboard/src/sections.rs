@@ -2400,6 +2400,24 @@ pub(crate) async fn remake_gone(
     made
 }
 
+/// The ids saved in `section` that [`remake_gone`] makes again when they are deleted.
+pub(crate) fn remade(config: &Value, section: &str) -> Vec<u64> {
+    let logs = LOG_CHANNELS.iter().map(|(p, _)| p.to_vec());
+    let parts = [["tickets", "category"], ["tickets", "log_channel"]];
+    let events = config["logging"]["events"].as_object();
+    logs.chain(parts.iter().map(|p| p.to_vec()))
+        .filter(|p| p[0] == section)
+        .map(|p| at(config, &p))
+        .chain(
+            events
+                .filter(|_| section == "logging")
+                .into_iter()
+                .flat_map(|e| e.values()),
+        )
+        .filter_map(|v| v.as_str()?.parse().ok())
+        .collect()
+}
+
 /// A saved id of something deleted in Discord.
 fn gone(v: &Value, alive: &(dyn Fn(&Value) -> bool + Sync)) -> bool {
     !v.is_null() && v != "" && !alive(v)

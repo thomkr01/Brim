@@ -471,18 +471,36 @@ pub(crate) async fn overview_rows(
             && p.channel_id
                 .is_some_and(|c| !l.image.channels.iter().any(|x| x.id as i64 == c));
         if running && (p.gone || channel_gone) {
-            out.push(row(
+            let (detail, again) = match channel_gone {
+                true => (
+                    format!(
+                        "The channel of the post “{}” was deleted in Discord. Open Reaction roles and post it in another channel.",
+                        p.name
+                    ),
+                    None,
+                ),
+                false => (
+                    format!(
+                        "The post “{}” was deleted in Discord, so its buttons do nothing. Brim can post it again in the same channel.",
+                        p.name
+                    ),
+                    Some(("Post it again", format!("rr_repost:{}", p.id))),
+                ),
+            };
+            let mut gone = row(
                 format!("rr_gone_{}", p.id),
                 Severity::Warn,
                 "A reaction role post is gone",
-                format!(
-                    "The post “{}” was deleted in Discord, so its buttons do nothing. Brim can post it again in the same channel.",
-                    p.name
-                ),
-                Some(("Post it again", format!("rr_repost:{}", p.id))),
+                detail,
+                again,
                 None,
                 vec![],
-            ));
+            );
+            if channel_gone {
+                gone["page"] = json!("reaction_roles");
+                gone["page_label"] = json!("Open Reaction roles");
+            }
+            out.push(gone);
         }
     }
     let made = store::made(&st.db, guild).await?;

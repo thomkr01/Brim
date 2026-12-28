@@ -21,9 +21,6 @@ pub(crate) const BOT_IN: &str = "bot_in";
 /// The [`Fix::setting`] that makes deleted log channels, the appeals channel and the Tickets parts
 /// again (`sections::remake_gone`).
 pub(crate) const GONE_AGAIN: &str = "gone_again";
-/// The sections whose deleted channels that Fix makes again.
-const REMADE: &[&str] = &["logging", "appeals", "tickets"];
-
 /// Sections whose broken setting leaves the server open: their rows are red.
 const PROTECTION: &[&str] = &[
     "antinuke",
@@ -187,7 +184,7 @@ pub(crate) async fn rows(
     if !l.image.channels.is_empty() && !l.image.roles.is_empty() {
         let picks = picks(config);
         out.extend(log_readers(st, guild, l).await?);
-        out.extend(gone(&picks, l));
+        out.extend(gone(config, &picks, l));
         out.extend(given(st, guild, config, l).await?);
         out.extend(bot_access(&picks, l));
         out.extend(level_gone(st, guild, l).await?);
@@ -315,7 +312,7 @@ pub(crate) async fn hide_log(
 
 /// Settings that point at a channel, category or role that is gone or of the wrong kind, one row
 /// per page; ticket categories with no room for a new ticket.
-fn gone(picks: &[Pick], l: &Live) -> Vec<Value> {
+fn gone(config: &Value, picks: &[Pick], l: &Live) -> Vec<Value> {
     use crate::schema::Ref;
     let chan = |id: u64| l.image.channels.iter().find(|c| c.id == id);
     let mut out = vec![];
@@ -323,15 +320,22 @@ fn gone(picks: &[Pick], l: &Live) -> Vec<Value> {
     sections.dedup();
     for k in sections {
         let (mut deleted, mut wrong) = (vec![], vec![]);
+        // "Make it again" only where it makes every deleted one.
+        let makes = crate::sections::remade(config, k);
+        let mut remade = true;
         for (_, title, kind, id, _, _) in picks.iter().filter(|p| p.0 == k && !p.4) {
             let what = the(title);
             match kind {
                 Ref::Role if !l.image.roles.iter().any(|r| r.id == *id) => {
+                    remade = false;
                     deleted.push(format!("{what} role"))
                 }
                 Ref::Role => {}
                 _ => match chan(*id) {
-                    None => deleted.push(what),
+                    None => {
+                        remade &= makes.contains(id);
+                        deleted.push(what)
+                    }
                     Some(c) if *kind == Ref::Category && c.kind != CATEGORY => {
                         wrong.push(format!("{what} is a channel, not a category"))
                     }
@@ -349,7 +353,6 @@ fn gone(picks: &[Pick], l: &Live) -> Vec<Value> {
             Severity::Warn
         };
         if !deleted.is_empty() {
-            let remade = REMADE.contains(&k) && deleted.iter().all(|d| !d.ends_with(" role"));
             out.push(row(
                 format!("setting_gone_{k}"),
                 sev,
@@ -1110,6 +1113,52 @@ mod tests {
         ])
     }
 
+    /// "Make it again" stands only when the Fix makes everything that was deleted: a ticket
+    /// panel's own category is picked by hand.
+    #[test]
+    fn a_deleted_panel_category_has_no_fix() {
+        let channels = json!([
+            {"id": "40", "type": 4, "name": "Support", "position": 0, "permission_overwrites": []},
+            {"id": "30", "type": 0, "name": "ticket-logs", "position": 1, "permission_overwrites": []}
+        ]);
+        let l = live(roles(8), channels, setup());
+        let row = |category: &str, panel: &str| {
+            let config = json!({"tickets": {"enabled": true, "category": category,
+                "log_channel": "30", "panels": [{"id": "a", "category": panel}]}});
+            gone(&config, &picks(&config), &l).remove(0)
+        };
+        assert!(row("40", "77")["fix"].is_null());
+        assert!(row("76", "77")["fix"].is_null());
+        assert_eq!(row("76", "40")["fix"]["setting"], GONE_AGAIN);
+    }
+
+    /// A menu whose channel is gone cannot be posted there again: the row leads to the page.
+    #[tokio::test]
+    async fn a_reaction_post_without_a_channel_offers_no_repost() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_964_000_000).await else {
+            return;
+        };
+        sqlx::query("insert into reaction_posts (guild_id, name, message, menus, channel_id, message_id) values ($1, 'Colours', '{}', '[]', 555, 556)")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let channels = json!([{"id": "30", "type": 0, "name": "a", "position": 0, "permission_overwrites": []}]);
+        let l = live(roles(8), channels, setup());
+        let config =
+            json!({"modules": {"reaction_roles": true}, "reaction_roles": {"enabled": true}});
+        let rows = crate::reaction_roles::overview_rows(&st, g, &config, &l)
+            .await
+            .unwrap();
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+        let row = rows
+            .iter()
+            .find(|r| r["title"] == "A reaction role post is gone");
+        let row = row.expect("a row");
+        assert!(row["fix"].is_null(), "{row}");
+        assert_eq!(row["page"], "reaction_roles");
+    }
+
     /// One server with each problem: a log channel a role reads, deleted and
     /// wrong-kind picks, and Brim without Administrator shut out of the log channel.
     #[test]
@@ -1141,7 +1190,7 @@ mod tests {
         // The off section, the ignored list and the quarantine role (its own row) are left out.
         assert!(p.iter().all(|x| x.0 != "verification" && x.3 != 98));
         assert!(p.iter().any(|x| x.3 == 96 && x.4));
-        let g = gone(&p, &l);
+        let g = gone(&config, &p, &l);
         let ids: Vec<&str> = g.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["setting_kind_tickets", "setting_gone_logging"]);
         assert_eq!(g[0]["severity"], "warn");
@@ -1202,7 +1251,7 @@ mod tests {
         }
         let l = live(roles(1 << 3), json!(list), setup());
         let config = json!({"tickets": {"enabled": true, "category": "40"}});
-        let g = gone(&picks(&config), &l);
+        let g = gone(&config, &picks(&config), &l);
         assert_eq!(g.len(), 1);
         assert_eq!(g[0]["id"], "ticket_category_full");
     }
