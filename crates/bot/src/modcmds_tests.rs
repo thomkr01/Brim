@@ -376,6 +376,7 @@ async fn verify_of_a_listed_member_keeps_the_list_off_them() {
     // The default result embed drops the first line, so the explanation is not on it.
     let shown = result_embed_text("verify", done);
     assert!(shown.contains("so no role was added"), "{shown}");
+    assert!(shown.contains("Released from quarantine"), "{shown}");
     assert!(crate::raiders::allowed(&t.app, t.g(0), user).await.unwrap());
     let case = "SELECT count(*) FROM cases WHERE guild_id = $1 AND kind = 'unquarantine'";
     assert_eq!(t.count(case).await, 1, "the release is on record");
@@ -417,7 +418,8 @@ async fn a_bot_kicked_in_place_of_a_quarantine_is_named_in_the_result() {
         false,
     );
     let shown = result_embed_text("quarantine", Box::pin(r).await.unwrap());
-    assert!(shown.contains("could not be quarantined"), "{shown}");
+    let both = "could not be quarantined, so it was kicked";
+    assert!(shown.contains(both), "{shown}");
     t.cleanup().await;
 }
 

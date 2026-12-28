@@ -50,4 +50,4 @@ After a confirmed `t!purge` the result edited the question, which was among the 
 
 ### The default result embed of `verify` and `quarantine` dropped why the action was another one.
 
-The embed shows the member and lines 2 and later of a reply, so "no role was added" and "the bot could not be quarantined" on line 1 were lost. *Avoid:* put such an explanation on its own line. Tests: `verify_of_a_listed_member_keeps_the_list_off_them`, `a_bot_kicked_in_place_of_a_quarantine_is_named_in_the_result`.
+The embed shows the member and lines 2 and later of a reply, so "no role was added" and "the bot could not be quarantined" on line 1 were lost. The same commands then dropped the action itself ("Kicked", "Released from quarantine"). *Avoid:* every fact of another action stands from line 2 on. Tests: `verify_of_a_listed_member_keeps_the_list_off_them`, `a_bot_kicked_in_place_of_a_quarantine_is_named_in_the_result`.

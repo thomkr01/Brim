@@ -1298,7 +1298,9 @@ pub async fn run(
                 told = d;
                 let done = r?;
                 if done.applied == antinuke::Applied::Kicked {
-                    let text = format!("Kicked <@{user}>\nThe bot could not be quarantined");
+                    let text = format!(
+                        "Kicked <@{user}>\nThe bot could not be quarantined, so it was kicked"
+                    );
                     ("kick", user, None, None, text)
                 } else {
                     let inv = json!({"op":"unquarantine","user":user});
@@ -1353,7 +1355,7 @@ pub async fn run(
                 } else if held.is_some() {
                     // The quarantine ended, so it goes on record as `unquarantine` does.
                     // Line 2: the result embed drops the first line.
-                    let text = format!("Released <@{user}> from quarantine\nNo verification role Brim may give, so no role was added");
+                    let text = format!("Released <@{user}> from quarantine\nReleased from quarantine. No verification role Brim may give, so no role was added");
                     ("unquarantine", user, None, None, text)
                 } else {
                     return plain("Set the verification roles on the dashboard first: none of them is a role Brim may give");
