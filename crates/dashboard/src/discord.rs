@@ -144,6 +144,13 @@ pub fn made_before(path: &str, id: u64) {
     });
 }
 
+/// Whether an edit of a role was noted by the [`recording`] around the caller.
+pub fn wrote_a_role() -> bool {
+    TOUCHED
+        .try_with(|t| !t.lock().unwrap().role_fields.is_empty())
+        .unwrap_or(false)
+}
+
 /// Runs `f` and notes every Discord write it makes, also in tasks it awaits (not in ones it spawns).
 pub async fn recording<F: std::future::Future>(f: F) -> (F::Output, Touched) {
     recording_on(Touched::default(), f).await

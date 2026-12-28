@@ -564,6 +564,12 @@ async fn first_part(
     let mut save = config.clone();
     save["verification"]["enabled"] = was.clone();
     if save == *c {
+        // A backup means a role or a channel changed in Discord, so History still gets its line.
+        if backup.is_some() {
+            let what =
+                "repaired the role and the channel access of Verification from the security score";
+            log_by(st, s, guild, &save, None, what).await;
+        }
         return Ok((None, backup));
     }
     let mut tx = st.db.begin().await?;

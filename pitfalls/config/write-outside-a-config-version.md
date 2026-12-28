@@ -12,6 +12,12 @@ Seen: dashboard server.
 
 `log_change` posted the line to the config-changes log channel and kept nothing, so a server with no such channel (or a deleted one) had no record of who changed what. *Avoid:* `log_change` takes who made the change (`by`, 0 for Brim itself) and stores every line in `dashboard_audit` before it posts (migration 4031, 90 days, removed with the server's data). The dashboard role may insert but not update those rows. A new record of who did what is stored first and posted second.
 
+### A repair in Discord alone left no History line
+
+The Repair of the members' role returned before its log when no setting changed, so History and the backup it took were not named anywhere.
+*Avoid:* a History line follows a change in Discord too, not only a new settings version.
+*Check:* `a_repair_of_the_role_alone_goes_to_history` (crates/dashboard/src/auto_setup/runs.rs).
+
 ### A save after a Discord call lost the race to an unrelated save.
 
 `set_bot_actions` read the config, and after the AutoMod rule was made in Discord, committed with that version; any save in between answered 409 and the rule had no bot actions. *Avoid:* a config write that follows a side effect reads the version under the config lock in its own transaction (`store::locked`). Keep Discord calls outside that lock.

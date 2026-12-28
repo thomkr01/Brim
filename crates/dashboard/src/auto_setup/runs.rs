@@ -3100,6 +3100,32 @@ async fn a_server_with_a_dangerous_member_role_gets_a_way_out() {
     all_ok(&w.run(one_click()).await);
 }
 
+/// A Repair that only changes the role in Discord saves no settings, and still says what it did.
+#[tokio::test]
+async fn a_repair_of_the_role_alone_goes_to_history() {
+    let Some(w) = World::new(251, with_member()).await else {
+        return;
+    };
+    let had = perms(&w.d.state().await, "@everyone");
+    all_ok(&w.run(one_click()).await);
+    let role = format!("/guilds/{}/roles/{}", w.g, main_role(&w.config().await));
+    let old = json!({"permissions": had.to_string()});
+    w.d.as_owner("PATCH", &role, old).await;
+    w.st.discord.memo.lock().unwrap().clear();
+    let lines = async || -> Vec<String> {
+        sqlx::query_scalar("select text from dashboard_audit where guild_id = $1 order by id")
+            .bind(w.g)
+            .fetch_all(&w.st.db)
+            .await
+            .unwrap()
+    };
+    let (before, version) = (lines().await.len(), w.config().await);
+    assert!(w.press("way_in").await.is_ok());
+    assert_eq!(w.config().await, version, "no setting changed");
+    let new = lines().await.split_off(before);
+    assert!(new.iter().any(|l| l.contains("repaired")), "{new:?}");
+}
+
 /// Brim could give the role to nobody, and people joined since: once it can, a setup and the Repair
 /// count everyone who is here now, or those people lose the channels. A pass that ended well stays.
 #[tokio::test]

@@ -8,6 +8,12 @@ Seen: jobs.
 
 ## Cases
 
+### One held server Brim left failed the whole server list
+
+The list asked Discord for the level on every server of a rescue claim. For a server Brim had left, that read is an error, so the person saw no server at all.
+*Avoid:* a loop over servers from any table keeps only those Brim is in (`api::bot_in`) before it reads Discord.
+*Check:* `a_held_server_brim_left_does_not_fail_the_server_list` (crates/dashboard/src/api.rs).
+
 ### The member total counted servers that Brim left
 
 `stats::fold` left a server in `guild_left` out of `servers_total`, but not out of `members_total`, so the owner totals counted its members until the purge. *Avoid:* each query over all servers leaves `guild_left` out, also the second query of one function. *Test:* `members_are_counted`.

@@ -8,6 +8,12 @@ Seen: dashboard server, web app.
 
 ## Cases
 
+### "Make it again" made nothing and kept the row
+
+The row counted the channel of an event sign-up log, which Brim never makes again. The Fix cleared the dead id, made nothing, and answered ok without a save.
+*Avoid:* a Fix saves when the settings changed, not only when it made something.
+*Check:* `a_deleted_event_sign_up_log_channel_leaves_the_settings` (crates/dashboard/src/ops.rs).
+
 ### A feature needed a setting on another page, and nothing said so.
 
 Reports need a channel set on the Logging page. Without it, members were told "Reports are not set up" and staff saw only "No reports.". Root cause: the need lived in the bot's code only. *Avoid:* a part that cannot work without a setting elsewhere gets an Overview row (`overview_on.rs`) with the same rule as the bot, a Fix where Brim can make the missing thing, and an empty state that names the setting with a link.

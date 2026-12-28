@@ -1934,7 +1934,14 @@ async fn setup_fix(
             }
             let what = match crate::sections::member_role(st, guild, &mut config).await? {
                 Some(_) => "set the Member role as the main role",
-                None if config == before => return done(json!({"ok": true})),
+                None if config == before => {
+                    // The role itself can be repaired with no setting to save.
+                    if crate::discord::wrote_a_role() {
+                        let what = "repaired the main role from the security score";
+                        log_by(st, s, guild, &config, None, what).await;
+                    }
+                    return done(json!({"ok": true}));
+                }
                 None => "matched the main roles and the verification roles",
             };
             let version = save_fix(st, s, guild, cur, &config, what).await?;
