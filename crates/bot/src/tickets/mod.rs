@@ -613,15 +613,17 @@ async fn server(app: &App, gid: Id<GuildMarker>) -> Result<Option<Server>> {
     }
 }
 
-/// Discord's upload limit for a bot without boosts, per message; files past it are linked instead.
+/// Discord's upload limit per file without a boost (a DM never has one); a larger file is linked.
+const FILE_MAX: u64 = 20 << 20;
+/// The most that is copied of one message's files; the rest is linked.
 const COPY_MAX: u64 = 25 << 20;
 
 /// Copies of a message's files, to post them again elsewhere, and the ones left as a link (past
-/// [`COPY_MAX`] in total, or the download failed).
+/// [`FILE_MAX`], past [`COPY_MAX`] in total, or the download failed).
 async fn download<'a>(app: &App, list: &'a [Uploaded]) -> (Vec<Attachment>, Vec<&'a Uploaded>) {
     let (mut out, mut linked, mut total) = (vec![], vec![], 0);
     for (i, a) in list.iter().enumerate() {
-        if total + a.size > COPY_MAX {
+        if a.size > FILE_MAX || total + a.size > COPY_MAX {
             linked.push(a);
             continue;
         }
@@ -1204,6 +1206,28 @@ pub(crate) fn new_ticket_log(user: &User, panel: Option<&str>, kind: Option<&str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file past Discord's upload limit is linked, so the rest of the message still goes.
+    #[tokio::test]
+    async fn a_file_past_the_upload_limit_is_linked() {
+        let Some(t) = crate::test_support::T::new(181).await else {
+            return;
+        };
+        let url = format!("http://{}/api/v10/guilds/{}/channels", t.addr, t.g(0));
+        let file = |size: u64| -> Uploaded {
+            serde_json::from_value(json!({"id": "1", "filename": "a.mp4", "size": size,
+                "url": url, "proxy_url": url}))
+            .unwrap()
+        };
+        let list = [file(21 << 20), file(12 << 20)];
+        let (copied, linked) = download(&t.app, &list).await;
+        assert_eq!(copied.len(), 1);
+        assert_eq!(
+            linked.iter().map(|a| a.size).collect::<Vec<_>>(),
+            [21 << 20]
+        );
+        t.cleanup().await;
+    }
 
     #[test]
     fn ticket_is_hidden_from_everyone_but_bot_and_staff() {

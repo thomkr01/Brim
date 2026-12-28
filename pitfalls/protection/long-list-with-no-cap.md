@@ -18,6 +18,12 @@ Ticket and modmail relays copied attachments with `.bytes` then `to_vec` (twice 
 The anti-nuke breach log and `/revert` reply listed every kicked member; a large nuke passed Discord's embed or message limit and was refused.
 *Avoid:* lists of users in a log or reply go through `antinuke::capped` (10, then "and N more"). The nuke report and owner DM already use it.
 
+### A total cap let one file past Discord's limit
+
+Ticket copies were capped at 25 MiB for a whole message, but Discord takes at most 20 MiB per file without a boost. One large file failed the upload, and with it the whole message.
+*Avoid:* check the limit for one item as well as the total, against Discord's "Uploading Files".
+*Check:* `a_file_past_the_upload_limit_is_linked` (crates/bot/src/tickets/mod.rs).
+
 ### Hourly log files had no size cap.
 
 A storm of errors could grow one hour's file to gigabytes on the volume Postgres shares. *Avoid:* `log::Capped` stops each hourly file at 100 MB with one notice line (stdout, capped by Docker, still has every line); 24 files keep the total bounded.

@@ -1260,7 +1260,7 @@ pub(crate) struct T {
     pub(crate) app: Arc<App>,
     pub(crate) mock: Arc<StdMutex<Mock>>,
     pub(crate) base: u64,
-    addr: String,
+    pub(crate) addr: String,
 }
 
 fn app_at(
