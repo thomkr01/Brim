@@ -1320,28 +1320,13 @@ async fn delete_sent(
     let done = match posted {
         None => "It was already deleted in Discord, so only its row in the Sent log went.",
         Some(m) => {
-            // A DM copy lives in the member's DM channel, not in the channel of the row.
-            let at = match dm {
-                Some(u) => discord(
-                    &st,
-                    Method::POST,
-                    "/users/@me/channels",
-                    Some(json!({"recipient_id": u.to_string()})),
-                )
-                .await
-                .ok()
-                .flatten()
-                .and_then(|c| c["id"].as_str()?.parse::<i64>().ok()),
-                None => Some(channel),
-            };
-            let r = match (at, hook) {
-                // The member cannot be reached any more: nobody can delete that DM, so only the row goes.
-                (None, _) => Ok(()),
-                (Some(c), Some(h)) => crate::msghooks::delete(&st, guild, h, c, m).await,
-                (Some(c), None) => discord(
+            // The row of a DM copy holds the member's DM channel.
+            let r = match hook {
+                Some(h) => crate::msghooks::delete(&st, guild, h, channel, m).await,
+                None => discord(
                     &st,
                     Method::DELETE,
-                    &format!("/channels/{c}/messages/{m}"),
+                    &format!("/channels/{channel}/messages/{m}"),
                     None,
                 )
                 .await
@@ -1355,11 +1340,7 @@ async fn delete_sent(
                     "Brim could not delete that copy in Discord: it needs View Channel in that channel, and Manage Messages too when the copy's webhook was deleted. The row stays.".into()
                 }));
             }
-            if dm.is_some() && at.is_none() {
-                "Discord no longer opens a DM with that member, so Brim cannot delete it there. Only its row in the Sent log went."
-            } else {
-                "Copy deleted in Discord and removed from the Sent log."
-            }
+            "Copy deleted in Discord and removed from the Sent log."
         }
     };
     sqlx::query("delete from message_sends where id = $1")
@@ -2137,6 +2118,53 @@ mod tests {
             ),
             ["12", "34", "56"]
         );
+    }
+
+    /// The Sent log row holds the DM channel, so the delete works when Discord answers the DM
+    /// channel lookup with an error.
+    #[tokio::test]
+    async fn a_dm_copy_is_deleted_in_the_channel_of_its_row() {
+        use super::delete_sent;
+        use axum::extract::{Path, State};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_967_600_000).await else {
+            return;
+        };
+        let deleted = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = deleted.clone();
+        let mock = axum::Router::new().route(
+            "/channels/5/messages/77",
+            axum::routing::delete(move || async move {
+                seen.fetch_add(1, Ordering::Relaxed);
+                axum::http::StatusCode::NO_CONTENT
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, mock).await });
+        let id: i64 = sqlx::query_scalar(
+            "insert into embeds (guild_id, name, message, updated_by) values ($1, 'dm', '{}', 7) returning id",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        let send: i64 = sqlx::query_scalar(
+            "insert into message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail, dm_user) values ($1, $2, 5, 77, '{}', 7, 'DM', 8) returning id",
+        )
+        .bind(id)
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        let r = delete_sent(State(st.clone()), s, Path((g, id, send))).await;
+        assert!(r.is_ok());
+        assert_eq!(deleted.load(Ordering::Relaxed), 1);
+        sqlx::query("delete from embeds where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
     }
 
     /// Save, list and the 100 cap on a scratch Postgres (returns early without DATABASE_URL).

@@ -12,6 +12,10 @@ Seen: Message Builder.
 
 The body last sent was kept in memory, so the next save did not touch the message. *Avoid:* a delete event of a Brim post drops what memory says about it. *Test:* `the_public_channel_gets_its_button_back_and_keeps_a_locks_denies`.
 
+### A DM copy that could not be looked up lost its row
+
+The delete asked Discord for the member's DM channel again and read every error as "cannot be reached", so the row went and the DM stayed. *Avoid:* the row holds the DM channel; delete there and keep the row when that fails. *Test:* `a_dm_copy_is_deleted_in_the_channel_of_its_row`.
+
 ### A report post did not change when staff decided on the dashboard.
 
 *Avoid:* store the post's channel and message id at post time and edit it from one bot job (`report_post`); appeal log edits go through one job (`appeal_log`) for the same reason.
