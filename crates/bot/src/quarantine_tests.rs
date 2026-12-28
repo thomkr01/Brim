@@ -4737,13 +4737,16 @@ async fn a_new_quarantine_role_reaches_the_members_held() {
     server(&t, 0, an(Q)).await;
     let (g, gid) = (t.g(0).get(), t.g(0));
     let (a, b, left) = (t.base * 10 + 1, t.base * 10 + 2, t.base * 10 + 3);
-    for u in [a, b, left] {
+    // Released by hand in Discord: the row is still there.
+    let freed = t.base * 10 + 4;
+    for u in [a, b, left, freed] {
         row(&t, 0, u, &[ROLE as i64]).await;
     }
     t.set(|m| {
         m.roles.get_mut(&g).unwrap().push((NEW_Q, false, 0, 6));
         m.members.insert((g, a), vec![Q, BOOST]);
         m.members.insert((g, b), vec![Q]);
+        m.members.insert((g, freed), vec![ROLE]);
     });
     crate::antinuke::role_saved(&t.app, gid, None)
         .await
@@ -4781,6 +4784,7 @@ async fn a_new_quarantine_role_reaches_the_members_held() {
     run().await.unwrap();
     assert_eq!(roles(&t, 0, a), Some(vec![BOOST, NEW_Q]));
     assert_eq!(roles(&t, 0, b), Some(vec![NEW_Q]));
+    assert_eq!(roles(&t, 0, freed), Some(vec![ROLE]));
     // The same role saved again queues nothing.
     sqlx::query("INSERT INTO guild_config (guild_id, version, config) SELECT $1, max(version) + 1, $2 FROM guild_config WHERE guild_id = $1")
         .bind(g as i64)

@@ -361,7 +361,7 @@ async fn move_walk(
         let Some(last) = held.last().copied() else {
             return Ok(());
         };
-        let moved = move_step(app, gid, &held, role, old).await;
+        let moved = move_step(app, gid, &held, (role, old), &info).await;
         free_released(app, gid, &held, role).await?;
         moved?;
         after = last;
@@ -374,11 +374,22 @@ async fn move_step(
     app: &App,
     gid: Id<GuildMarker>,
     held: &[i64],
-    role: Id<RoleMarker>,
-    old: Option<Id<RoleMarker>>,
+    (role, old): (Id<RoleMarker>, Option<Id<RoleMarker>>),
+    info: &crate::hierarchy::GuildInfo,
 ) -> Result<()> {
     const WHY: &str = "The server has a new Quarantine role";
     for user in held.iter().filter_map(|u| Id::new_checked(*u as u64)) {
+        let Some(m) = crate::http_err::member(&app.http, gid, user).await? else {
+            continue;
+        };
+        // A row stays after a release by hand: only a member still held in Discord gets the role.
+        let still_held = match old {
+            Some(old) => m.roles.contains(&old),
+            None => m.roles.iter().all(|r| info.managed.contains(r)),
+        };
+        if !still_held {
+            continue;
+        }
         let give = app.http.add_guild_member_role(gid, user, role);
         if let Err(e) = give.reason(WHY).await {
             // They left: a rejoin quarantines them with the new role.
