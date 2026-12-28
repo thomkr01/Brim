@@ -151,6 +151,10 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                         update.try_set(String::new());
                         note.try_set(false);
                     }
+                    // The locked channel leaves the picker.
+                    if path == "lock" {
+                        channel.try_set(String::new());
+                    }
                     load();
                     // replay: the locks after a press
                     set_timeout(load, std::time::Duration::from_secs(6));
