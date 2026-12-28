@@ -8,6 +8,10 @@ Seen: web app.
 
 ## Cases
 
+### A box that went away kept its text
+
+Withdraw on the appeal page took the "Add to your appeal" box away and kept its text, so every link asked about text that no one could see. *Avoid:* an action that takes a box away clears it, and a refused action leaves the box while it holds text. Test: none, it needs a browser.
+
 ### A cancelled 1-click setup dropped the choices of the steps
 
 1-click setup wrote the recommended values into the draft before it asked its questions. A person who pressed Cancel and went on with "Choose myself" found all earlier choices gone.

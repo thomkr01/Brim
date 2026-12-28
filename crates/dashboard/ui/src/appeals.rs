@@ -247,6 +247,8 @@ pub fn AppealForm(guild: String) -> impl IntoView {
         })
     };
     load_info();
+    // More for the open appeal: as often as the member wants until it is decided.
+    let more = RwSignal::new(String::new());
     let withdraw = move |_| {
         let url = format!("/api/appeal/{}/withdraw", g.get_value());
         let call = guard(sending, async move { api("POST", &url, None).await });
@@ -255,6 +257,8 @@ pub fn AppealForm(guild: String) -> impl IntoView {
                 // The page of before the appeal: the form to send a new one.
                 Ok(_) => {
                     done.try_set(false);
+                    // Its box is gone: the text would still ask "Discard it?" on every link.
+                    more.try_set(String::new());
                     load_mine();
                     load_info()
                 }
@@ -262,16 +266,16 @@ pub fn AppealForm(guild: String) -> impl IntoView {
                 Err(e) => {
                     msg.refused(e);
                     load_mine();
-                    // A new form takes the place of the answers: not while one is typed in.
-                    if answers.try_with_untracked(|a| a.iter().all(|t| t.trim().is_empty())) == Some(true) {
+                    // A new page takes the place of the boxes: not while one is typed in.
+                    if answers.try_with_untracked(|a| a.iter().all(|t| t.trim().is_empty())) == Some(true)
+                        && more.try_with_untracked(|t| t.trim().is_empty()) == Some(true)
+                    {
                         load_info()
                     }
                 }
             }
         })
     };
-    // More for the open appeal: as often as the member wants until it is decided.
-    let more = RwSignal::new(String::new());
     let add = move |_| {
         sending.set(true);
         spawn_local(async move {
