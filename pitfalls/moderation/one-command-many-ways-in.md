@@ -12,6 +12,10 @@ Seen: login and MCP, moderation, permits, tickets.
 
 `r` is unquarantine for moderators and reply in a ticket; `c` is purge and close. Ticket aliases are not in `general::CMDS`, so the lookup fell to the moderation aliases and a ticket error was framed as `cmd.purge`. *Avoid:* `reply::command_key` takes the sender's family (`mod_first`): moderation senders use `prefix::alias`, ticket senders `ticket_alias`, general senders `general::lookup`; a test holds `r`/`c` for both. A frame goes on the first embed only. A reply over 5500 characters in total is sent as built (Discord counts all embeds together). A result that edits an earlier message (lock) must be framed too. Confirm questions stay unframed, so a frame without `{text}` cannot hide what is being confirmed. Check every `create_message`/`update_response` that answers a command.
 
+### A listed prefix command reached no dispatcher.
+
+`security` had its catalog row and its answer, but not its name in the list of `general::try_run`, so `t!security` did nothing. *Avoid:* add the name to `ANSWERED`. Test: `every_listed_prefix_command_is_reached`.
+
 ### A member without a permit could make the bot search for and answer hundreds of names.
 
 `commands::run` looked up each name and replied per miss before any permit check, and automod waits for that loop. *Avoid:* check the invoker's permit perm before any lookup, look up at most `MAX_NAMES` (10) names, give the missed names one reply.

@@ -1168,6 +1168,12 @@ pub(crate) use msgs::*;
 pub use commands::{blocked_page, close_all, on_message, snippets_page};
 pub use dm::on_dm;
 
+/// Whether the ticket side reads `w` as one of its commands.
+#[cfg(test)]
+pub(crate) fn is_ticket_word(w: &str) -> bool {
+    commands::ticket_word(w).is_some()
+}
+
 /// Ticket buttons, menus and modals: panel tickets first, then the DM ticket flow.
 pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     Ok(panel::handle(app, i).await? || dm::handle(app, i).await?)

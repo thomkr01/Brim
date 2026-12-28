@@ -1261,6 +1261,27 @@ async fn tshoot_lockdown(app: &App, gid: Id<GuildMarker>, by: Id<UserMarker>) ->
     ))
 }
 
+/// The commands [`try_run`] answers.
+const ANSWERED: &[&str] = &[
+    "about",
+    "commands",
+    "dashboard",
+    "help",
+    "invite",
+    "invites",
+    "giveaway",
+    "ping",
+    "voice",
+    "info",
+    "roleinfo",
+    "serverinfo",
+    "config",
+    "ncases",
+    "raider",
+    "tshoot",
+    "security",
+];
+
 /// Handles the commands above and `COMMAND -h`; false for anything else.
 pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool> {
     let Some(gid) = msg.guild_id else {
@@ -1303,25 +1324,7 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
     let Some(&(name, _, perm, ..)) = lookup(&first) else {
         return Ok(false);
     };
-    if !matches!(
-        name,
-        "about"
-            | "commands"
-            | "dashboard"
-            | "help"
-            | "invite"
-            | "invites"
-            | "giveaway"
-            | "ping"
-            | "voice"
-            | "info"
-            | "roleinfo"
-            | "serverinfo"
-            | "config"
-            | "ncases"
-            | "raider"
-            | "tshoot"
-    ) {
+    if !ANSWERED.contains(&name) {
         return Ok(false);
     }
     let owner = app.guild_info(gid).await?.owner;
@@ -1704,6 +1707,27 @@ mod tests {
             assert_eq!(slash_words(n, &[]), Some(vec![n.to_string()]));
             assert!(definitions().iter().any(|d| d.name == n), "{n}");
         }
+    }
+
+    /// Some dispatcher reaches every prefix command the catalog lists, under every name.
+    #[test]
+    fn every_listed_prefix_command_is_reached() {
+        let reached = |w: &str| {
+            let run = crate::prefix::alias(w).0;
+            lookup(w).is_some_and(|c| ANSWERED.contains(&c.0))
+                || w == "whitelist"
+                || settings::module(w).is_some()
+                || crate::tickets::is_ticket_word(w)
+                || crate::commands::KNOWN.contains(&run)
+                || run == "proof"
+        };
+        let lost: Vec<&str> = CMDS
+            .iter()
+            .filter(|c| !c.4.ends_with("(slash command)"))
+            .flat_map(|c| std::iter::once(c.0).chain(c.1.iter().copied()))
+            .filter(|w| !reached(w))
+            .collect();
+        assert_eq!(lost, Vec::<&str>::new());
     }
 
     /// The command lists agree: every prefix command the bot answers and every slash command it
