@@ -47,6 +47,12 @@ impl Drop for Sending {
     }
 }
 
+/// Whether a POST to `path` only asks something. Its answer can change while an older one is still
+/// on its way, so it is sent again.
+pub fn asks(path: &str) -> bool {
+    ["/check", "/preview", "/try"].iter().any(|end| path.ends_with(end))
+}
+
 /// Runs `send`, or waits for the same request (`key`) that is on its way.
 pub async fn once(key: String, send: impl Future<Output = Answer>) -> Answer {
     if let Some(sent) = SENT.with_borrow(|m| m.get(&key).cloned()) {
@@ -137,6 +143,12 @@ mod tests {
         let mut d = pin!(once("POST /x {}".into(), waits(&on, &sent)));
         assert!(d.as_mut().poll(&mut cx).is_pending());
         assert_eq!(sent.get(), 3);
+    }
+
+    #[test]
+    fn a_question_is_no_action() {
+        assert!(asks("/api/guilds/1/wizard/auto-setup/check"));
+        assert!(!asks("/api/guilds/1/embeds/2/delete"));
     }
 
     #[test]

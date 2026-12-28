@@ -918,6 +918,10 @@ pub async fn api_quiet(method: &str, path: &str, body: Option<Value>) -> Result<
     let answer = send(|| make().map_err(|e| e.to_string()));
     match (method, &body) {
         ("GET", _) => crate::inflight::newest(path, answer).await,
+        // A question sent as a POST: a press never waits for the older answer.
+        (_, Some(b)) if crate::inflight::asks(path) => {
+            crate::inflight::newest(&format!("{method} {path} {b}"), answer).await
+        }
         (_, Some(b)) => crate::inflight::once(format!("{method} {path} {b}"), answer).await,
         (_, None) => crate::inflight::once(format!("{method} {path}"), answer).await,
     }

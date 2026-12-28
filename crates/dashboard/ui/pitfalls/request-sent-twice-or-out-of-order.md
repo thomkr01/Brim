@@ -26,7 +26,7 @@ Send and Edit message started a request on every click, so a quick double click 
 ### A double press on a page with no pending state ran the action twice
 
 Duplicate, Save as template, delete and some other buttons had no pending state, so a double press sent two requests.
-*Avoid:* every request goes through `common::api_quiet`, where `inflight::once` gives the second press the answer of the first. `inflight::newest` gives an older read of the same address the newer answer. A button still needs its pending state, so that the person sees that something runs.
+*Avoid:* every request goes through `common::api_quiet`, where `inflight::once` gives the second press the answer of the first. `inflight::newest` gives an older read of the same address the newer answer. A button still needs its pending state, so that the person sees that something runs. A POST that only asks (`inflight::asks`: check, preview, try) is not joined: a press waited for the older check that hung, and got its old answer.
 *Check:* the tests in `crates/dashboard/ui/src/inflight.rs`.
 
 ### A page did not see work that another tab started
