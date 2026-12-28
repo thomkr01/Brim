@@ -1,6 +1,6 @@
 //! Tests of `raiders`. The DB tests run only when DATABASE_URL points at a scratch Postgres, with
 //! the mock Discord in `test_support`.
-use super::{join::*, review::*, tasks::*, *};
+use super::{join::*, review::*, *};
 use crate::owner::live_owner;
 use crate::test_support::{BOT_OWNER, ME, T};
 use anyhow::Context;
@@ -44,11 +44,12 @@ fn evidence_detail_is_counts_and_ids_only() {
 
 #[test]
 fn a_scan_is_queued_only_when_the_list_turns_on() {
-    assert!(turned_on(&[true]));
-    assert!(turned_on(&[true, false]));
-    assert!(!turned_on(&[true, true]), "already on before");
-    assert!(!turned_on(&[false, true]));
-    assert!(!turned_on(&[]));
+    use crate::settings::newest_on;
+    assert!(newest_on(&[true]));
+    assert!(newest_on(&[true, false]));
+    assert!(!newest_on(&[true, true]), "already on before");
+    assert!(!newest_on(&[false, true]));
+    assert!(!newest_on(&[]));
 }
 
 #[test]

@@ -198,20 +198,10 @@ pub async fn scan_job(app: &App, gid: Id<GuildMarker>, walk: &Walk) -> Result<()
 /// A saved config that turns the list on (`version`, compared with the version before it; the
 /// newest when unknown) queues the member scan, unless one is waiting.
 pub async fn on_saved(app: &App, gid: Id<GuildMarker>, version: Option<i32>) -> Result<()> {
-    // The saved version and the one before it, not the newest two: a second quick save must not
-    // hide that this one turned the list on.
-    let on: Vec<bool> = sqlx::query_scalar(
-        "SELECT COALESCE((config->'raider_list'->>'enabled')::boolean, false)
-           AND COALESCE((config->'raider_list'->>'scan_members')::boolean, true)
-           AND coalesce(config->'modules'->>'server_joins', 'true') <> 'false'
-         FROM guild_config WHERE guild_id = $1 AND ($2::int IS NULL OR version <= $2)
-         ORDER BY version DESC LIMIT 2",
-    )
-    .bind(gid.get() as i64)
-    .bind(version)
-    .fetch_all(&app.pool)
-    .await?;
-    if !turned_on(&on) {
+    let on = "COALESCE((config->'raider_list'->>'enabled')::boolean, false)
+        AND COALESCE((config->'raider_list'->>'scan_members')::boolean, true)
+        AND coalesce(config->'modules'->>'server_joins', 'true') <> 'false'";
+    if !crate::settings::turned_on(app, gid, version, on).await? {
         return Ok(());
     }
     brim_core::jobs::enqueue_once(
@@ -222,11 +212,6 @@ pub async fn on_saved(app: &App, gid: Id<GuildMarker>, version: Option<i32>) -> 
     )
     .await?;
     Ok(())
-}
-
-/// The newest version scans and the one before it did not (or there was none).
-pub(super) fn turned_on(newest_first: &[bool]) -> bool {
-    matches!(newest_first, [true] | [true, false])
 }
 
 /// `raider_lift` {user} in one server, once the entry is removed: undoes the list's ban (if it is

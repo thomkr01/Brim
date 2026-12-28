@@ -191,16 +191,8 @@ pub const ENFORCE_SWEEP: &str = "enforce_permits_sweep";
 /// Queues [`ENFORCE_SWEEP`] when the saved `version` turned "Remove dangerous roles" on: until
 /// then, members who already held such a role kept it until their roles changed.
 pub async fn enforce_on_saved(app: &App, gid: Id<GuildMarker>, version: Option<i32>) -> Result<()> {
-    let on: Vec<bool> = sqlx::query_scalar(
-        "SELECT COALESCE((config->'misc'->>'enforce_permits')::boolean, false)
-         FROM guild_config WHERE guild_id = $1 AND ($2::int IS NULL OR version <= $2)
-         ORDER BY version DESC LIMIT 2",
-    )
-    .bind(gid.get() as i64)
-    .bind(version)
-    .fetch_all(&app.pool)
-    .await?;
-    if matches!(on.as_slice(), [true] | [true, false]) {
+    let on = "COALESCE((config->'misc'->>'enforce_permits')::boolean, false)";
+    if crate::settings::turned_on(app, gid, version, on).await? {
         brim_core::jobs::enqueue_once(
             &app.pool,
             gid.get() as i64,

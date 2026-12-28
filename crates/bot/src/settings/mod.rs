@@ -961,6 +961,33 @@ pub(crate) async fn append(
     Ok(())
 }
 
+/// Whether the saved `version` (the newest when unknown) turned a switch on: `on`, an SQL boolean
+/// over `config`, holds in it and did not in the version before it, if there was one.
+pub(crate) async fn turned_on(
+    app: &App,
+    gid: Id<GuildMarker>,
+    version: Option<i32>,
+    on: &'static str,
+) -> Result<bool> {
+    // The saved version and the one before it, not the newest two: a second quick save must not
+    // hide that this one turned the switch on.
+    let sql = format!(
+        "SELECT {on} FROM guild_config WHERE guild_id = $1 AND ($2::int IS NULL OR version <= $2)
+         ORDER BY version DESC LIMIT 2"
+    );
+    let on: Vec<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(gid.get() as i64)
+        .bind(version)
+        .fetch_all(&app.pool)
+        .await?;
+    Ok(newest_on(&on))
+}
+
+/// The newest version is on and the one before it was not (or there was none).
+pub(crate) fn newest_on(newest_first: &[bool]) -> bool {
+    matches!(newest_first, [true] | [true, false])
+}
+
 /// Every prefix word that opens a settings panel.
 pub(crate) fn words() -> impl Iterator<Item = &'static str> {
     maps::MODULES.iter().flat_map(|m| m.names.iter().copied())
