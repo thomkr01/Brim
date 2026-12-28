@@ -1181,40 +1181,9 @@ pub(crate) async fn fix(
     out
 }
 
-/// A Fix that writes channel overwrites. It holds the Channel Setup draft lock, shared, while it
-/// runs: a waiting push pauses meanwhile and then sends its own state, so the two never write
-/// over each other (O10).
-fn writes_overwrites(setting: Option<&str>) -> bool {
-    use crate::{channel_access as ca, overview};
-    [
-        overview::LOG_READERS,
-        overview::BOT_IN,
-        QUARANTINE_CHANNELS,
-        ca::STAFF_ACCESS,
-        STANDARD_ACCESS,
-        KEEP_STAFF,
-        PRIVATE,
-        overview::GONE_AGAIN,
-        MOD_LOG,
-        LOG_FALLBACK,
-        crate::overview_on::REPORT_LOG,
-        brim_antinuke::security::CATCH_FILES,
-        QUARANTINE_ROLE,
-        EVERYONE_TO_MAIN,
-        crate::way_in::WAY_IN,
-        // Turning verification on runs the same Fix as `WAY_IN`.
-        "enable_verification",
-    ]
-    .iter()
-    .any(|k| setting == Some(*k))
-}
-
+/// Runs a Fix under the Channel Setup draft lock, shared: many write channel overwrites. A waiting
+/// push pauses meanwhile and then sends its own state, so the two never write over each other (O10).
 async fn fix_in(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
-    // The overwrite strip (a role and a channel, no setting) writes overwrites too.
-    let strip = b.role_id.is_some() && b.setting.is_none();
-    if !strip && !writes_overwrites(b.setting.as_deref()) {
-        return fix_run(st, s, guild, b).await;
-    }
     // Access first: someone without it must not pause a push.
     require(&st, &s, guild, Level::Admin, true).await?;
     let held = crate::channels::hold_shared(&st, guild).await?;
@@ -1335,11 +1304,8 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
                 "The quarantine role was deleted in Discord. Use the quarantine role fix first to set up a new one.".into(),
             ));
         }
-        // A push that read a channel before its deny would write the old access back: it waits.
-        let held = crate::channels::hold_shared(&st, guild).await?;
         // Only adds the deny; Backups is not needed to undo a stricter quarantine.
         let failed = crate::sections::quarantine_channels(&st, guild, role, &c).await;
-        crate::channels::release_pushes(held).await;
         let failed = failed.ok_or_else(|| {
             ApiError::BadRequest(
                 "Brim could not read the server's channels from Discord. Try again in a minute."
@@ -1882,9 +1848,6 @@ async fn setup_fix(
     let done = |v: Value| Ok(Some(Json(v)));
     match setting {
         QUARANTINE_ROLE => {
-            // As above: a push waits, or it writes the old access back.
-            let held = crate::channels::hold_shared(st, guild).await?;
-            let saved = async {
             // A picked or taken-over role loses its permissions: back it up first.
             let l = live(st, guild, &config).await?;
             let backup = backup(st, guild, &l).await?;
@@ -1909,10 +1872,6 @@ async fn setup_fix(
                 return Err(ApiError::BadRequest("Brim made the quarantine role, but could not read the server's channels from Discord to deny it there. Press Fix again in a minute.".into()));
             };
             done(json!({"ok": true, "version": version, "failed": failed, "backup": backup}))
-            }
-            .await;
-            crate::channels::release_pushes(held).await;
-            saved
         }
         CATCH_CHANNEL => {
             // Makes a new channel only: nothing to back up.
@@ -3260,20 +3219,6 @@ mod tests {
             assert_eq!(c["lockdown"]["main_roles"], json!([]));
         }
         wipe(&st, g).await;
-    }
-
-    /// Every Fix that writes overwrites holds the draft lock, so a waiting push pauses.
-    #[test]
-    fn fixes_that_write_overwrites_hold_the_draft_lock() {
-        for k in [
-            QUARANTINE_ROLE,
-            QUARANTINE_CHANNELS,
-            EVERYONE_TO_MAIN,
-            crate::way_in::WAY_IN,
-            "enable_verification",
-        ] {
-            assert!(writes_overwrites(Some(k)), "{k}");
-        }
     }
 
     /// A Discord stand-in for the score fixes: answers the reads `live` makes and records each
