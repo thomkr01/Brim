@@ -450,13 +450,16 @@ impl Staff {
             .collect()
     }
 
-    /// Of the roles, those whose default permit holds `perm`: a setup that makes the permits must
-    /// already count them.
-    fn with(&self, perm: &str) -> Vec<String> {
-        STAFF
+    /// The setup's own ticket staff, before [`Self::save`] stores them: the level roles, and the
+    /// roles whose default permit holds Manage Tickets when the setup makes the permits.
+    fn tickets(&self) -> Vec<String> {
+        let permits = STAFF
             .iter()
-            .filter(|(_, _, perms, _)| self.fresh && perms.contains(&perm))
-            .filter_map(|(name, ..)| self.made.of(name).cloned())
+            .filter(|(_, _, perms, _)| self.fresh && perms.contains(&"tickets"))
+            .map(|(name, ..)| *name);
+        permits
+            .chain(brim_core::permits::ROLE_LEVELS)
+            .filter_map(|name| self.made.of(name).cloned())
             .collect()
     }
 
@@ -1335,20 +1338,24 @@ pub(crate) async fn ticket_channels(
     ticket_channels_for(st, guild, config, vec![]).await
 }
 
-/// [`ticket_channels`], also for the roles `more` of permits that are not saved yet.
+/// [`ticket_channels`], also for the staff roles `more` that are not saved yet.
 async fn ticket_channels_for(
     st: &AppState,
     guild: i64,
     config: &mut Value,
     more: Vec<String>,
 ) -> Result<String, ApiError> {
-    // Staff are the roles of permits with Manage Tickets (owner decision 11-15: permits only).
-    let mut staff: Vec<String> = brim_core::permits::roles_with(&st.db, guild, "tickets")
+    let mut staff: Vec<String> = brim_core::permits::ticket_staff_roles(&st.db, guild)
         .await?
         .iter()
         .map(i64::to_string)
-        .chain(more)
         .collect();
+    // Discord refuses a channel with an overwrite for a deleted role. A failed read keeps them all.
+    let roles = format!("/guilds/{guild}/roles");
+    if let Ok(Value::Array(live)) = st.discord.call(Method::GET, &roles, None).await {
+        staff.retain(|r| live.iter().any(|l| l["id"] == r.as_str()));
+    }
+    staff.extend(more);
     staff.sort_unstable();
     staff.dedup();
     // One rule with the bot's maker (`brim_core::push::access::ticket_category`).
@@ -1620,7 +1627,7 @@ pub(crate) async fn module_part(
     let parts = Parts::of(stored, config);
     match part {
         "tickets" if parts.tickets => {
-            ticket_channels_for(st, guild, config, staff.with("tickets")).await?;
+            ticket_channels_for(st, guild, config, staff.tickets()).await?;
         }
         "voice" if parts.voice => voice_channels(st, guild, config).await?,
         "voice" if parts.off => voice_cleanup(st, guild, stored, config).await,
@@ -3481,6 +3488,50 @@ mod tests {
         for more in [&[0, 0][..], &[2, 2], &[4, 4, 4], &[0, 15], &[5]] {
             assert!(!super::as_discord_made(&of(more)), "{more:?}");
         }
+    }
+
+    /// The Tickets category lets in the saved ticket staff and the ones the setup just made, and
+    /// names no role that was deleted: Discord would refuse the channel.
+    #[tokio::test]
+    async fn the_ticket_category_lets_in_the_level_roles() {
+        let Some((mut st, _, g)) = crate::api::g3_handler_tests::setup(9_967_000_000).await else {
+            return;
+        };
+        let app = axum::Router::new()
+            .route(
+                "/guilds/{id}/roles",
+                axum::routing::get(|| async { Json(json!([{"id": "21"}])) }),
+            )
+            .route(
+                "/guilds/{id}/channels",
+                axum::routing::post(|Json(b): Json<Value>| async move {
+                    let mut roles: Vec<String> = b["permission_overwrites"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|o| o["type"] == 0 && o["allow"] != "0")
+                        .filter_map(|o| Some(o["id"].as_str()?.to_string()))
+                        .collect();
+                    roles.sort();
+                    Json(json!({"id": roles.join(" ")}))
+                }),
+            );
+        st.discord.api = mock_state(app).await.discord.api;
+        // 20 was deleted in Discord.
+        sqlx::query("insert into level_roles (guild_id, level, role_id) values ($1, 'owner', 20), ($1, 'trusted_admin', 21)")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let mut c = json!({"tickets": {"log_channel": "5"}});
+        let made = ticket_channels_for(&st, g, &mut c, vec!["22".into()]).await;
+        sqlx::query("delete from level_roles where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        made.unwrap();
+        assert_eq!(c["tickets"]["category"], "21 22");
     }
 
     /// Auto Setup and "Set up log channels" never make the log channels beside each other.

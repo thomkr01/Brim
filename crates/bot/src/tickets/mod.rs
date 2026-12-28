@@ -68,16 +68,11 @@ fn overwrites(gid: Id<GuildMarker>, bot: u64, staff: &[u64]) -> Vec<PermissionOv
         .collect()
 }
 
-/// Roles of permits with Manage Tickets: the only ticket staff (owner decision 11-15, no access roles).
+/// The ticket staff's roles that the server still has ([`permits::ticket_staff_roles`]).
 async fn staff_roles(app: &App, gid: Id<GuildMarker>) -> Result<Vec<u64>> {
-    let mut v: Vec<u64> = permits::roles_with(&app.pool, gid.get() as i64, "tickets")
-        .await?
-        .into_iter()
-        .map(|r| r as u64)
-        .collect();
-    v.sort_unstable();
-    v.dedup();
-    Ok(live_roles(app, gid, v).await)
+    let roles = permits::ticket_staff_roles(&app.pool, gid.get() as i64).await?;
+    let roles = roles.into_iter().map(|r| r as u64).collect();
+    Ok(live_roles(app, gid, roles).await)
 }
 
 /// `live_roles` over role ids.

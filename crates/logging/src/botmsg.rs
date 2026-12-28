@@ -242,7 +242,7 @@ const TICKET_REPLIES: &[(&str, &str, &[&str], bool, &str)] = &[
     ("category_exists", "ticket category already exists", &[], true, "A ticket category already exists. Please delete that category and try again."),
     ("already_set_up", "tickets already set up", &[], true, "The bot has already been set up."),
     ("category_made", "category made", &[], false, "Successfully created the category."),
-    ("set_up", "tickets set up", &["prefix"], false, "Everything has been set up! Next up, you can give your staff access to tickets with a permit that has Manage Tickets (the server owner, Extra Owners and Trusted Admins always have full access). You can also test things out by direct messaging me. Check out more information and configurations with `{prefix}help`."),
+    ("set_up", "tickets set up", &["prefix"], false, "Everything has been set up! Next up, you can give your staff access to tickets with a permit that has Manage Tickets (the server owner always sees them, Extra Owners and Trusted Admins see them through the Owner and Trusted Admin roles). You can also test things out by direct messaging me. Check out more information and configurations with `{prefix}help`."),
     // Permit refusals, usage lines and caps of the ticket commands.
     ("no_reply_access", "no access to reply to tickets", &[], true, "You do not have access to reply to tickets, so your message was not sent."),
     ("admin_only", "command is for Owner, EO and TA", &["command"], true, "Only the server owner, Extra Owners and Trusted Admins can use `{command}`."),

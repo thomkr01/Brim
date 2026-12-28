@@ -825,7 +825,7 @@ pub const WEAK_PERMS: &[&str] = &[
 /// Whitelist flags of the same kind. Not `automod`: an automod-immune role lets raid accounts skip spam heat and slowmode (owner decision).
 pub const WEAK_WHITELIST: &[&str] = &["words", "links", "reports"];
 
-/// Roles of the guild's permits that hold `perm` (staff for tickets).
+/// Roles of the guild's permits that hold `perm`.
 pub async fn roles_with(pool: &sqlx::PgPool, guild_id: i64, perm: &str) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar(
         "SELECT DISTINCT r.role_id FROM permit_roles r JOIN permits p ON p.id = r.permit_id
@@ -835,6 +835,18 @@ pub async fn roles_with(pool: &sqlx::PgPool, guild_id: i64, perm: &str) -> sqlx:
     .bind(perm)
     .fetch_all(pool)
     .await
+}
+
+/// Who the ticket channels, the ticket category and the ticket log let in: the roles of the permits
+/// with Manage Tickets, and the Owner and Trusted Admin level roles (owner decision 2026-11-15).
+/// The common Staff role is not one: its members need not hold Manage Tickets.
+pub async fn ticket_staff_roles(pool: &sqlx::PgPool, guild_id: i64) -> sqlx::Result<Vec<i64>> {
+    let mut all = roles_with(pool, guild_id, "tickets").await?;
+    let levels = level_roles(pool, guild_id).await?.into_iter();
+    all.extend(levels.filter(|(l, _)| l != STAFF).map(|(_, r)| r));
+    all.sort_unstable();
+    all.dedup();
+    Ok(all)
 }
 
 /// The member's permit, as (rank, perms, whitelist, limits). Only one permit counts, never a
@@ -1468,6 +1480,12 @@ mod tests {
         run("DELETE FROM permits WHERE guild_id = $1 AND name = 'Moderators'").await;
         let (no_mod_admin, no_mod_helper) = (has(11).await, has(13).await);
         let row = staff_role(&pool, gid).await.unwrap();
+        // Ticket channels: Manage Tickets, and the Owner and Trusted Admin roles, not the Staff one.
+        run("UPDATE permits SET perms = '{tickets}' WHERE guild_id = $1 AND name = 'Helpers'")
+            .await;
+        run("INSERT INTO permit_roles (permit_id, guild_id, role_id) SELECT id, $1, 800 + rank FROM permits WHERE guild_id = $1").await;
+        run("INSERT INTO level_roles (guild_id, level, role_id) VALUES ($1, 'owner', 901), ($1, 'trusted_admin', 902)").await;
+        let tickets = ticket_staff_roles(&pool, gid).await.unwrap();
         for t in ["permits", "trusted_admins", "extra_owners", "level_roles"] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DELETE FROM {t} WHERE guild_id = $1"
@@ -1481,6 +1499,7 @@ mod tests {
         assert!(h11 && !h13 && h14 && h1);
         assert!(no_mod_admin && !no_mod_helper);
         assert_eq!(row, Some((900, true)));
+        assert_eq!(tickets, [800, 901, 902]);
     }
 
     #[tokio::test]

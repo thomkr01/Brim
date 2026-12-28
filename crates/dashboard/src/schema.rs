@@ -2008,7 +2008,7 @@ fn build() -> Vec<Value> {
         ),
         hp(
             ti(fg("General", "category", "category"), "Ticket category"),
-            "The server owner and the roles of permits with Manage Tickets see and answer every ticket. Extra Owners and Trusted Admins see a ticket channel only through such a role or a Discord permission.",
+            "The server owner, the Owner and Trusted Admin roles and the roles of permits with Manage Tickets see and answer every new ticket. Without an Owner or Trusted Admin role, Extra Owners and Trusted Admins need one of the other roles or a Discord permission to see it.",
         ),
         hp(
             ti(
