@@ -389,6 +389,7 @@ async fn not_alt_add(
     Json(b): Json<NotAltBody>,
 ) -> Res {
     api::staff(&st, &s, guild, &["cases"]).await?;
+    unlocked(&st, &s, guild).await?;
     let user = user_id(&b.user_id)?;
     let mut others = vec![];
     for o in b.others.iter().take(25) {
@@ -422,6 +423,7 @@ async fn not_alt_remove(
     Path((guild, user, other)): Path<(i64, i64, i64)>,
 ) -> Res {
     api::staff(&st, &s, guild, &["cases"]).await?;
+    unlocked(&st, &s, guild).await?;
     sqlx::query(
         "delete from alt_allowed where guild_id = $1
            and user_id = least($2::bigint, $3::bigint) and other_id = greatest($2::bigint, $3::bigint)",
@@ -1168,7 +1170,7 @@ async fn note_log(st: &AppState, guild: i64, log: NoteLog) {
     }
 }
 
-/// The bot runs every note command through `commands::gated`, so its panic lock holds here too.
+/// The bot runs its mod commands through `commands::gated`, so its panic lock holds here too.
 async fn unlocked(st: &AppState, s: &Sess, guild: i64) -> Result<(), ApiError> {
     crate::appeals::mod_lock_guard(st, s, guild, &mut *st.db.acquire().await?).await
 }
@@ -1463,6 +1465,7 @@ async fn blacklist_add(
     Json(b): Json<NoteBody>,
 ) -> Res {
     api::staff(&st, &s, guild, &["reports"]).await?;
+    unlocked(&st, &s, guild).await?;
     let user = user_id(&b.user_id)?;
     // Staff typed or picked this ID: a kept entry of a deleted person matches it again.
     brim_core::persondata::return_person(&st.db, user).await?;
@@ -1481,6 +1484,7 @@ async fn blacklist_remove(
     Path((guild, user)): Path<(i64, i64)>,
 ) -> Res {
     api::staff(&st, &s, guild, &["reports"]).await?;
+    unlocked(&st, &s, guild).await?;
     // Staff typed or picked this ID: a kept entry of a deleted person matches it again.
     brim_core::persondata::return_person(&st.db, user).await?;
     sqlx::query("delete from report_blacklist where guild_id = $1 and user_id = $2")
@@ -1524,6 +1528,44 @@ mod tests {
             brim_core::cases::KINDS
         );
         assert!(ui.contains(&line), "ui/src/records.rs must hold: {line}");
+    }
+
+    /// Runs only on a scratch Postgres. Panic mode's mod lock holds for these staff writes too.
+    #[tokio::test]
+    async fn panic_locks_the_report_blacklist_and_the_alt_pairs() {
+        let Some((st, mut s, g)) = crate::api::g3_handler_tests::setup(9_892_500_000).await else {
+            return;
+        };
+        s.user_id = 8;
+        st.discord.memo.lock().unwrap().insert(
+            format!("/guilds/{g}/members/8"),
+            (
+                std::time::Instant::now() + std::time::Duration::from_secs(60),
+                Some(json!({"roles": []})),
+            ),
+        );
+        sqlx::query("with p as (insert into permits (guild_id, name, rank, perms) values ($1, 'P', 1, '{dashboard_view,reports,cases}') returning id)
+                     insert into permit_members (permit_id, guild_id, user_id) select id, $1, 8 from p")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        sqlx::query("insert into scheduled_jobs (guild_id, kind, payload, run_at) values ($1, 'panic_end', '{\"lock_mod_commands\": true}', now())")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let note = || Json(serde_json::from_value(json!({"user_id": "5"})).unwrap());
+        let pair = Json(serde_json::from_value(json!({"user_id": "5", "others": ["6"]})).unwrap());
+        for r in [
+            blacklist_add(State(st.clone()), s.clone(), Path(g), note()).await,
+            blacklist_remove(State(st.clone()), s.clone(), Path((g, 5))).await,
+            not_alt_add(State(st.clone()), s.clone(), Path(g), pair).await,
+            not_alt_remove(State(st.clone()), s.clone(), Path((g, 5, 6))).await,
+        ] {
+            assert!(format!("{r:?}").contains("panic mode"), "{r:?}");
+        }
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 
     /// Runs only when DATABASE_URL points at a scratch Postgres.

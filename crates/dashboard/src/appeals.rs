@@ -466,6 +466,7 @@ async fn ask(
     Json(b): Json<Text>,
 ) -> Res {
     reviewer(&st, &s, guild).await?;
+    mod_lock_guard(&st, &s, guild, &mut *st.db.acquire().await?).await?;
     let label = "Question from staff";
     add_entry(&st, guild, Err(id), label, &b.text)
         .await?
@@ -967,6 +968,17 @@ mod tests {
             .await;
             assert_eq!(r.is_ok(), ok, "{perms:?}");
         }
+        // Panic mode's mod lock: no question goes to the member.
+        sqlx::query("insert into scheduled_jobs (guild_id, kind, payload, run_at) values ($1, 'panic_end', '{\"lock_mod_commands\": true}', now())")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let text = Json(Text {
+            text: "why?".into(),
+        });
+        let r = ask(State(st.clone()), s.clone(), Path((g, 1)), text).await;
+        assert!(format!("{r:?}").contains("panic mode"), "{r:?}");
         brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 
