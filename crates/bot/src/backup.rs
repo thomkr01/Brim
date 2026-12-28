@@ -164,6 +164,35 @@ pub async fn track_created(
     id: u64,
     actor: Id<UserMarker>,
 ) -> Result<()> {
+    let any: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backups WHERE guild_id = $1)")
+        .bind(gid.get() as i64)
+        .fetch_one(&app.pool)
+        .await?;
+    if !any {
+        return Ok(());
+    }
+    // All reads come before the row lock: a burst of waiters holds the whole pool, and a read
+    // under the lock then gets no connection.
+    // Unread counts as not immune: nothing dangerous goes in on a doubt.
+    let mask = match app.is_immune(gid, actor).await {
+        Ok(true) => 0,
+        _ => DANGEROUS_PERMS,
+    };
+    let (role, channel) = if action == Action::RoleCreate {
+        let roles = crate::hierarchy::ranked(gid, app.http.roles(gid).await?.models().await?);
+        let Some(r) = roles.into_iter().find(|r| r.id.get() == id) else {
+            return Ok(());
+        };
+        let mut r = role_img(r);
+        r.permissions &= !mask;
+        (Some(r), None)
+    } else {
+        let mut c = channel_img(app.http.channel(Id::new(id)).await?.model().await?);
+        for o in &mut c.overwrites {
+            o.allow &= !mask;
+        }
+        (None, Some(c))
+    };
     let mut tx = app.pool.begin().await?;
     let row: Option<(i64, Json<Image>)> = sqlx::query_as(
         "SELECT id, image FROM backups WHERE guild_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE",
@@ -174,31 +203,12 @@ pub async fn track_created(
     let Some((row_id, Json(mut image))) = row else {
         return Ok(());
     };
-    // Unread counts as not immune: nothing dangerous goes in on a doubt.
-    let mask = match app.is_immune(gid, actor).await {
-        Ok(true) => 0,
-        _ => DANGEROUS_PERMS,
-    };
-    if action == Action::RoleCreate {
-        let roles = crate::hierarchy::ranked(gid, app.http.roles(gid).await?.models().await?);
-        match roles.into_iter().find(|r| r.id.get() == id) {
-            Some(r) if !image.roles.iter().any(|x| x.id == id) => {
-                let mut r = role_img(r);
-                r.permissions &= !mask;
-                image.roles.push(r)
-            }
-            _ => return Ok(()),
-        }
-    } else {
-        let c = app.http.channel(Id::new(id)).await?.model().await?;
-        if image.channels.iter().any(|x| x.id == id) {
-            return Ok(());
-        }
-        let mut c = channel_img(c);
-        for o in &mut c.overwrites {
-            o.allow &= !mask;
-        }
+    if let Some(r) = role.filter(|r| !image.roles.iter().any(|x| x.id == r.id)) {
+        image.roles.push(r);
+    } else if let Some(c) = channel.filter(|c| !image.channels.iter().any(|x| x.id == c.id)) {
         image.channels.push(c);
+    } else {
+        return Ok(());
     }
     sqlx::query("UPDATE backups SET image = $1 WHERE id = $2")
         .bind(Json(&image))
@@ -2121,6 +2131,55 @@ mod tests {
         assert_eq!((slow(a), slow(b)), (Some(5), Some(60)));
         t.exec("DELETE FROM auto_slowmode WHERE guild_id = $1")
             .await;
+        t.exec("DELETE FROM backups WHERE guild_id = $1").await;
+        t.cleanup().await;
+    }
+
+    /// The reads come before the row lock: a burst of new channels once held every database
+    /// connection on the lock while its holder waited for one.
+    #[tokio::test]
+    async fn a_new_role_is_read_before_the_backup_row_is_locked() {
+        let Some(t) = crate::test_support::T::new(33).await else {
+            return;
+        };
+        let cfg = serde_json::json!({"backups": {"enabled": true}});
+        t.server_config(0, t.owner(), cfg).await;
+        let (gid, role) = (t.g(0), t.base + 31);
+        t.exec("DELETE FROM backups WHERE guild_id = $1").await;
+        save(&t.app, gid, Some(7)).await.unwrap();
+        t.set(|m| {
+            m.roles.insert(gid.get(), vec![(role, false, 0, 1)]);
+        });
+        let before = t.calls("/roles");
+        let mut held = t.app.pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM backups WHERE guild_id = $1 FOR UPDATE")
+            .bind(gid.get() as i64)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let actor = Id::new(t.owner());
+        let add = track_created(&t.app, gid, Action::RoleCreate, role, actor);
+        let read = async {
+            for _ in 0..200 {
+                if t.calls("/roles") > before {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let read = t.calls("/roles") > before;
+            held.rollback().await.unwrap();
+            read
+        };
+        let (added, read) = tokio::join!(add, read);
+        added.unwrap();
+        assert!(read, "the role is read while the row is still locked");
+        let Json(image): Json<Image> =
+            sqlx::query_scalar("SELECT image FROM backups WHERE guild_id = $1")
+                .bind(gid.get() as i64)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        assert!(image.roles.iter().any(|r| r.id == role));
         t.exec("DELETE FROM backups WHERE guild_id = $1").await;
         t.cleanup().await;
     }

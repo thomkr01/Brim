@@ -39,7 +39,9 @@ The claim job read the expired place, then spent seconds on member checks; a Cla
 ### No row lock across Discord calls.
 
 The Raider List lift held `SELECT … FOR UPDATE` on its action row while it unbanned, so a slow Discord held the lock for the HTTP timeout and a second run waited. The lock was only there to make the case and notice happen once, which a claim does without waiting.
-*Avoid:* read without a lock, make the Discord call (it must be safe to repeat: the unban checks the ban is still the list's), then claim with `DELETE … ` and act on `rows_affected == 1`; only the claimer writes the case and log. A lift that gives up after its last try posts "Raider List removal failed" to the mod log (`raiders::lift_gave_up`). Left as is: `appeals` decide (a person's click) and `backup::track_created` (needs the lock; short GET).
+*Avoid:* read without a lock, make the Discord call (it must be safe to repeat: the unban checks the ban is still the list's), then claim with `DELETE … ` and act on `rows_affected == 1`; only the claimer writes the case and log. A lift that gives up after its last try posts "Raider List removal failed" to the mod log (`raiders::lift_gave_up`). Left as is: `appeals` decide (a person's click).
+
+`backup::track_created` also read the creator's level and the new object under its row lock. About 10 new roles at once then held every pool connection on the lock, and the holder could not get one for its read. *Avoid:* do every read before `begin`; test `a_new_role_is_read_before_the_backup_row_is_locked`.
 
 ### Temporary voice channels: a delete and a press ran at once and left access rows, or a channel got two owners.
 
