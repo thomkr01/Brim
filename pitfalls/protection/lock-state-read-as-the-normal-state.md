@@ -76,6 +76,10 @@ Anti-nuke read the active locks, asked who made the change, and then wrote the l
 
 *Check:* `a_set_back_never_closes_what_an_unlock_opened`, `new_channels_do_not_finish_a_cut_lock`.
 
+### A settings save during a blind lock opened the public ticket channel
+
+The save put the usual overwrites back over the denies of the lock. *Avoid:* a writer of overwrites on a channel that exists asks `protecting::now` first and queues the work again. *Test:* `the_public_channel_gets_its_button_back_and_keeps_a_locks_denies`.
+
 ### An unlock lifted invite and DM pauses the lock did not set.
 
 The unlock sent `pause_invites(None)`, which clears both pauses, so the owner's own 24 h pause (or one a Discord AutoMod rule set) ended with a 10-minute lock. *Avoid:* before a lock pauses invites, `plan_now` reads the guild's `incidents_data` into the snapshot's `prior_pauses`, and the unlock puts back each end still ahead (`set_pauses`). A failed read, or one slower than 2 s, does not stop the lock; that unlock lifts both, as before.

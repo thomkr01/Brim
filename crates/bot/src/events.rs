@@ -843,15 +843,18 @@ async fn forget_log_channel(app: &App, gid: Id<GuildMarker>, c: &Channel) -> Res
     send_log(app, gid.get(), LogKind::Server, embed).await
 }
 
-/// A deleted message may be a giveaway card or a reaction role post. One read tells whether any
-/// is, so a server with neither pays one statement per delete, not two.
+/// A deleted message may be a giveaway card, a reaction role post or a ticket panel. One read tells
+/// whether any is, so a server with none pays one statement per delete.
 async fn posts_deleted(app: &App, gid: Id<GuildMarker>, ids: &[i64]) -> Result<()> {
-    let (giveaway, reaction): (bool, bool) = sqlx::query_as(
+    let (giveaway, reaction, panel): (bool, bool, bool) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM giveaways WHERE guild_id = $1 AND message_id = ANY($2) AND status = 'running'),
-                EXISTS (SELECT 1 FROM reaction_posts WHERE guild_id = $1 AND message_id = ANY($2))",
+                EXISTS (SELECT 1 FROM reaction_posts WHERE guild_id = $1 AND message_id = ANY($2)),
+                EXISTS (SELECT 1 FROM ticket_panel_posts WHERE guild_id = $1 AND message_id = ANY($2)
+                        AND posted_by = $3)",
     )
     .bind(gid.get() as i64)
     .bind(ids)
+    .bind(app.me.get() as i64)
     .fetch_one(&app.pool)
     .await?;
     if giveaway {
@@ -859,6 +862,9 @@ async fn posts_deleted(app: &App, gid: Id<GuildMarker>, ids: &[i64]) -> Result<(
     }
     if reaction {
         crate::reaction_roles::on_message_delete(app, gid, ids).await?;
+    }
+    if panel {
+        crate::tickets::public::on_delete(app, gid, ids).await?;
     }
     Ok(())
 }

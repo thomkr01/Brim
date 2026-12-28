@@ -24,6 +24,8 @@ use twilight_model::{
 };
 
 pub(crate) const NAME: &str = "open-a-ticket";
+/// How long a change of the channel waits while Brim protects the server.
+const AFTER_PROTECTION: i64 = 300;
 
 /// One check at a time per server, so two saves in a row never make two channels.
 static LOCKS: LazyLock<Keyed<u64>> = LazyLock::new(Default::default);
@@ -245,11 +247,18 @@ pub async fn ensure(app: &App, gid: Id<GuildMarker>) -> Result<Option<Id<Channel
         if key(&ows) != key(ch.permission_overwrites.as_deref().unwrap_or_default())
             || ch.parent_id != Some(category)
         {
-            app.http
-                .update_channel(ch.id)
-                .parent_id(Some(category))
-                .permission_overwrites(&ows)
-                .await?;
+            if crate::protecting::now(app, gid).await?.is_some() {
+                // A lock holds denies of its own here: looked at again until it is over.
+                let at = crate::app::now_secs() + AFTER_PROTECTION;
+                let g = gid.get() as i64;
+                brim_core::jobs::enqueue_once(&app.pool, g, crate::app::FOLLOW_JOB, at).await?;
+            } else {
+                app.http
+                    .update_channel(ch.id)
+                    .parent_id(Some(category))
+                    .permission_overwrites(&ows)
+                    .await?;
+            }
         }
         sync_post(
             app,
@@ -360,6 +369,37 @@ pub async fn is_public(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) -
 // shortcut: kept in memory, so the first save after a restart edits the post once; a column if that matters.
 static SENT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u64, String>>> =
     std::sync::LazyLock::new(Default::default);
+
+/// Panel posts of Brim were deleted: posted again at once. Once a minute per server at most, so
+/// another bot that deletes each one gets no loop; a delete within that minute waits for its end.
+pub(crate) async fn on_delete(app: &App, gid: Id<GuildMarker>, ids: &[i64]) -> Result<()> {
+    {
+        let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
+        for id in ids {
+            sent.remove(&(*id as u64));
+        }
+    }
+    let now = crate::app::now_secs();
+    let wait = {
+        static LAST: LazyLock<std::sync::Mutex<std::collections::HashMap<u64, i64>>> =
+            LazyLock::new(Default::default);
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        match last.get(&gid.get()) {
+            Some(at) if now - at < 60 => Some(at + 60),
+            _ => {
+                last.insert(gid.get(), now);
+                None
+            }
+        }
+    };
+    if let Some(at) = wait {
+        let g = gid.get() as i64;
+        brim_core::jobs::enqueue_once(&app.pool, g, crate::app::FOLLOW_JOB, at).await?;
+        return Ok(());
+    }
+    ensure(app, gid).await?;
+    Ok(())
+}
 
 /// The embed and buttons of the panel message, and the JSON they come from. `look`: the
 /// server's edited `ticket.panel` entry.
@@ -725,6 +765,88 @@ mod tests {
             .execute(&t.app.pool)
             .await
             .unwrap();
+        t.cleanup().await;
+    }
+
+    /// A deleted panel post comes back at once, and a lock's denies on the channel stay until
+    /// the lock is over.
+    #[tokio::test]
+    async fn the_public_channel_gets_its_button_back_and_keeps_a_locks_denies() {
+        use crate::test_support::{Live, T};
+        let Some(t) = T::new(754).await else {
+            return;
+        };
+        let gid = t.g(0);
+        let g = gid.get();
+        t.server_config(
+            0,
+            t.owner(),
+            json!({"tickets": {"enabled": true, "public_channel": true}}),
+        )
+        .await;
+        t.exec("DELETE FROM ticket_panel_posts WHERE guild_id = $1")
+            .await;
+        t.exec("DELETE FROM lock_snapshots WHERE guild_id = $1")
+            .await;
+        t.set(|m| {
+            m.live.insert(g, Live::new(g, t.owner(), 0));
+        });
+        // The mock gives every message the id 1.
+        sqlx::query("DELETE FROM ticket_panel_posts WHERE message_id = 1")
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        let ch = ensure(&t.app, gid).await.unwrap().unwrap();
+        t.exec("UPDATE ticket_panel_posts SET message_id = $1 + 1 WHERE guild_id = $1")
+            .await;
+        let posted = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT message_id FROM ticket_panel_posts WHERE guild_id = $1",
+            )
+            .bind(g as i64)
+            .fetch_all(&t.app.pool)
+            .await
+            .unwrap()
+        };
+        let first = posted().await;
+        assert_eq!(first, [g as i64 + 1]);
+        let sends = format!("POST /channels/{ch}/messages");
+        let sent = t.calls(&sends);
+        t.set(|m| {
+            m.gone_messages.push(first[0] as u64);
+        });
+        let deleted = serde_json::from_value(json!({"guild_id": gid.to_string(),
+            "channel_id": ch.to_string(), "id": first[0].to_string()}))
+        .unwrap();
+        let ev = twilight_gateway::Event::MessageDelete(deleted);
+        crate::events::handle(t.app.clone(), ev, Default::default()).await;
+        assert_eq!(t.calls(&sends), sent + 1);
+
+        let lock = brim_automod::lockdown::Snapshot {
+            kind: Some(brim_automod::lockdown::LockKind::Blind),
+            ..Default::default()
+        };
+        brim_automod::store::save_lock(&t.app.pool, g, &lock)
+            .await
+            .unwrap();
+        crate::lockdown::forget_locks(g);
+        // As the lock does: the channel is hidden by a deny of its own.
+        t.set(|m| {
+            let channels = &mut m.live.get_mut(&g).unwrap().channels;
+            let c = channels.iter_mut().find(|c| c["name"] == NAME).unwrap();
+            c["permission_overwrites"] =
+                json!([{"id": g.to_string(), "type": 0, "allow": "0", "deny": "1024"}]);
+        });
+        let edits = format!("PATCH /channels/{ch}");
+        let before = t.calls(&edits);
+        ensure(&t.app, gid).await.unwrap();
+        assert_eq!(t.calls(&edits), before);
+        assert_eq!(t.take(crate::app::FOLLOW_JOB).await.len(), 1);
+        t.exec("DELETE FROM lock_snapshots WHERE guild_id = $1")
+            .await;
+        crate::lockdown::forget_locks(g);
+        ensure(&t.app, gid).await.unwrap();
+        assert_eq!(t.calls(&edits), before + 1);
         t.cleanup().await;
     }
 

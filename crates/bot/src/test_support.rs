@@ -1082,6 +1082,9 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
         },
         ("GET", ["channels", _, "messages"]) => (200, json!(m.recent).to_string()),
         ("PUT", ["channels", _, "pins", _]) => (204, String::new()),
+        ("PATCH", ["channels", _, "messages", id]) if m.gone_messages.contains(&n(id)) => {
+            err(404, 10008)
+        }
         ("PATCH", ["channels", c, "messages", id]) => {
             (200, json!({"id": id, "channel_id": c}).to_string())
         }

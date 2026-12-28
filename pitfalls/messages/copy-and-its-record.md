@@ -8,6 +8,10 @@ Seen: Message Builder.
 
 ## Cases
 
+### A deleted ticket panel message counted as posted
+
+The body last sent was kept in memory, so the next save did not touch the message. *Avoid:* a delete event of a Brim post drops what memory says about it. *Test:* `the_public_channel_gets_its_button_back_and_keeps_a_locks_denies`.
+
 ### A report post did not change when staff decided on the dashboard.
 
 *Avoid:* store the post's channel and message id at post time and edit it from one bot job (`report_post`); appeal log edits go through one job (`appeal_log`) for the same reason.
