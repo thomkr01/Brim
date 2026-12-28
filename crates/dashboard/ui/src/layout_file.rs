@@ -103,6 +103,8 @@ pub fn LayoutCard(
                     last.try_set(v);
                     if ended {
                         changed.try_run(());
+                        // The file can carry Brim's settings.
+                        crate::modules::Cfg::reload(&g).await;
                     }
                 }
                 // A read during the run is tried again in 3 seconds.

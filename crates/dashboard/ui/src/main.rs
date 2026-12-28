@@ -578,6 +578,7 @@ fn History(guild: String) -> impl IntoView {
     let current = RwSignal::new(String::new());
     let (page, action_page) = (RwSignal::new(0i64), RwSignal::new(0i64));
     let base = StoredValue::new(format!("/api/guilds/{guild}/history"));
+    let rolled = StoredValue::new(guild.clone());
     // The version the Roll back box is open for.
     let roll = RwSignal::new(None::<i64>);
     let access = expect_context::<Access>();
@@ -665,7 +666,7 @@ fn History(guild: String) -> impl IntoView {
     let (g1, layout_guild) = (guild.clone(), guild);
     view! {
         <recovery::RecoveryLinks guild=layout_guild.clone() here="history" />
-        <rollback::RollbackBox guild=layout_guild.clone() version rows open=roll done=Callback::new(move |_| { page.set(0); load() }) />
+        <rollback::RollbackBox guild=layout_guild.clone() version rows open=roll done=Callback::new(move |_| { page.set(0); load(); let g = rolled.get_value(); spawn_local(async move { modules::Cfg::reload(&g).await }) }) />
         <div class="stack caselist"><For each=move || rows.get() key=|r| r["version"].as_i64() let:r>
             {
                 let v = r["version"].as_i64().unwrap_or(0);

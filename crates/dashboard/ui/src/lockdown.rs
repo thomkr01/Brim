@@ -467,9 +467,14 @@ fn RuleEditor(
                 };
                 busy.try_set(false);
                 match r {
-                    Ok(_) => done(),
+                    Ok(_) => {
+                        done();
+                        // The save moved the config version.
+                        crate::modules::Cfg::reload(&g).await;
+                    }
                     Err(e) => {
-                        msg.err(e);
+                        msg.refused(e);
+                        reload();
                     }
                 }
             });
