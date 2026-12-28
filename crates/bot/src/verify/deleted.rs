@@ -1,6 +1,6 @@
 //! The verification channel was deleted: make it again and deal with whoever deleted it.
 
-use super::{adopt, CHANNEL_LOCK};
+use super::{adopt, CHANNEL_LOCKS};
 use crate::{
     app::{now_secs, App},
     events::send_log,
@@ -135,7 +135,8 @@ pub async fn on_channel_delete(app: &App, c: &Channel) -> Result<()> {
         );
     };
     note(Remade::Pending);
-    let _one_at_a_time = CHANNEL_LOCK.lock().await;
+    let lock = CHANNEL_LOCKS.of(gid.get());
+    let _one_at_a_time = lock.lock().await;
     // A time limit that ran out found it gone and made it meanwhile.
     if let Some(ch) = app.cfg(gid.get()).await?.verification.channel {
         if ch != c.id {

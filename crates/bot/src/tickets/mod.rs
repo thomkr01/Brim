@@ -318,10 +318,9 @@ pub(super) async fn categories_full(app: &App, gid: Id<GuildMarker>) {
 pub async fn ensure_category(app: &App, gid: Id<GuildMarker>) -> Result<Option<Id<ChannelMarker>>> {
     // One at a time per server: two tickets opened together would each make a category, and the
     // first ticket would sit outside the one saved last. Per server, so a slow one stalls no other.
-    type Locks =
-        std::sync::Mutex<std::collections::HashMap<u64, std::sync::Arc<tokio::sync::Mutex<()>>>>;
-    static ONE: std::sync::LazyLock<Locks> = std::sync::LazyLock::new(Default::default);
-    let m = ONE.lock().unwrap().entry(gid.get()).or_default().clone();
+    static ONE: std::sync::LazyLock<brim_core::keyed::Keyed<u64>> =
+        std::sync::LazyLock::new(Default::default);
+    let m = ONE.of(gid.get());
     let _one = m.lock().await;
     // The same lock the dashboard's Tickets setup holds until it saved: one maker at a time, so
     // the bot and the dashboard never make two categories. The config is read after it.

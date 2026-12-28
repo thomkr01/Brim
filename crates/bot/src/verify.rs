@@ -406,8 +406,9 @@ pub(crate) async fn hold(
     quarantine(app, gid, user).await
 }
 
-/// Held while the bot makes and saves a verification channel.
-pub(crate) static CHANNEL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// A server's lock is held while the bot makes and saves its verification channel.
+pub(crate) static CHANNEL_LOCKS: std::sync::LazyLock<brim_core::keyed::Keyed<u64>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// First join after setup with no verification channel (`s 12`), or a saved one that is `gone`:
 /// create one that unverified members can read but verified ones do not see, save it and post the
@@ -417,9 +418,10 @@ async fn ensure_channel(
     gid: Id<GuildMarker>,
     gone: Option<Id<ChannelMarker>>,
 ) -> Result<bool> {
-    let _one_at_a_time = CHANNEL_LOCK.lock().await;
+    let lock = CHANNEL_LOCKS.of(gid.get());
+    let _one_at_a_time = lock.lock().await;
     // The dashboard's setup makes one too, and holds this until it saved it. Not waited for: the
-    // lock above is one for all servers, and the next joiner looks again.
+    // next joiner looks again.
     let mut held = app.pool.begin().await?;
     let free: bool =
         sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))")

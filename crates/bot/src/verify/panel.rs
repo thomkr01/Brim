@@ -3,7 +3,7 @@
 
 use super::{
     limit::{self, Who},
-    verify_panel, CHANNEL_LOCK, START,
+    verify_panel, CHANNEL_LOCKS, START,
 };
 use crate::{app::App, hierarchy::GuildInfo};
 use anyhow::Result;
@@ -410,7 +410,8 @@ enum Found {
 /// [`check`] without the quarantine role.
 async fn posted(app: &App, gid: Id<GuildMarker>, look: bool) -> Result<Found> {
     // The first join and a remake save and post under this lock: wait, then read what they did.
-    let _one_at_a_time = CHANNEL_LOCK.lock().await;
+    let lock = CHANNEL_LOCKS.of(gid.get());
+    let _one_at_a_time = lock.lock().await;
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
     let (channel, message) = noted(app, gid).await?;

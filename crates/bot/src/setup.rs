@@ -85,7 +85,7 @@ pub async fn enforce_quarantine(app: &App, c: &Channel, made: bool) -> Result<()
 }
 
 /// A channel with the verification shape that is being set up as the verification channel: the
-/// bot saves the one it made under `CHANNEL_LOCK` (its ChannelCreate can come in first), and the
+/// bot saves the one it made under `CHANNEL_LOCKS` (its ChannelCreate can come in first), and the
 /// dashboard's Setup Channel saves after making it, so while verification is on and no live
 /// channel is saved, the shape marks it. Auto Setup saves at its end, so while it runs verification
 /// may still be off.
@@ -94,7 +94,8 @@ async fn new_verification_channel(
     gid: Id<GuildMarker>,
     c: Id<ChannelMarker>,
 ) -> Result<bool> {
-    let _made = crate::verify::CHANNEL_LOCK.lock().await;
+    let lock = crate::verify::CHANNEL_LOCKS.of(gid.get());
+    let _made = lock.lock().await;
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
     Ok(match v.channel {

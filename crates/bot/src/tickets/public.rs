@@ -4,10 +4,12 @@
 use super::staff_roles;
 use crate::{app::App, http_err, settings};
 use anyhow::Result;
+use brim_core::keyed::Keyed;
 use brim_core::sections::{
     default_panels, panel_message, type_hash, TicketPanel, TicketsCfg, VerificationCfg,
 };
 use serde_json::{json, Value};
+use std::sync::LazyLock;
 use twilight_model::{
     channel::{
         message::{AllowedMentions, Component, Embed},
@@ -23,8 +25,8 @@ use twilight_model::{
 
 pub(crate) const NAME: &str = "open-a-ticket";
 
-/// One check at a time, so two saves in a row never make two channels.
-static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One check at a time per server, so two saves in a row never make two channels.
+static LOCKS: LazyLock<Keyed<u64>> = LazyLock::new(Default::default);
 
 /// Everything a member could do in a text channel besides reading and pressing a button.
 const MEMBER_DENY: Permissions = Permissions::SEND_MESSAGES
@@ -171,7 +173,8 @@ async fn save_id(
 /// when they drifted, and its panel message posted again when it has none. Off deletes it.
 /// Returns the channel it made, if any.
 pub async fn ensure(app: &App, gid: Id<GuildMarker>) -> Result<Option<Id<ChannelMarker>>> {
-    let _one_at_a_time = LOCK.lock().await;
+    let lock = LOCKS.of(gid.get());
+    let _one_at_a_time = lock.lock().await;
     let doc = latest(app, gid).await?;
     let t: TicketsCfg = serde_json::from_value(doc["tickets"].clone()).unwrap_or_default();
     let live = match t.public_channel_id {
