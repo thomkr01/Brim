@@ -120,6 +120,56 @@ fn item<'a>(d: &'a mut Value, id: &str) -> &'a mut Value {
     it
 }
 
+// The panel and the grid are drawn from the server's last answer. An edit made since is only in the
+// draft, so a switch builds on the draft, with the tree as the fallback.
+
+/// A channel's field as the next save sends it.
+fn latest<'a>(d: &'a Value, t: &'a [Value], id: &str, key: &str) -> &'a Value {
+    let v = &d["items"][id][key];
+    if !v.is_null() {
+        return v;
+    }
+    find(t, id).map_or(&Value::Null, |n| &n[key])
+}
+
+/// A new access for a channel.
+fn put_access(d: &mut Value, id: &str, a: Value) {
+    let it = item(d, id);
+    it["access"] = a;
+    it["reset"] = json!(false);
+    // A new level starts clean: the Advanced grid is set on top of it again.
+    if let Some(o) = it.as_object_mut() {
+        o.remove("grid");
+    }
+}
+
+/// One change to "Some roles": the picked roles or "Staff can see it".
+fn change_roles(d: &mut Value, t: &[Value], id: &str, f: impl Fn(&mut Vec<String>, &mut bool)) {
+    let a = latest(d, t, id, "access");
+    let (mut roles, mut staff) = (strs(&a["roles"]), a["staff"].as_bool().unwrap_or(true));
+    f(&mut roles, &mut staff);
+    put_access(d, id, access(&roles, staff, true));
+}
+
+/// One Advanced switch: `on` lets members do it.
+fn switch_limit(d: &mut Value, t: &[Value], id: &str, bit: u64, on: bool) {
+    let l = latest(d, t, id, "limits").as_u64().unwrap_or(0);
+    item(d, id)["limits"] = json!(if on { l & !bit } else { l | bit });
+}
+
+/// One press on a grid cell.
+fn press_cell(d: &mut Value, t: &[Value], id: &str, role: &str, bit: u64) {
+    let pair = |r: &Value, at: usize| Some((r[at].as_u64()?, r[at + 1].as_u64()?));
+    let (allow, deny) = pair(&d["items"][id]["grid"][role], 0)
+        .or_else(|| {
+            let rows = find(t, id)?["grid"].as_array()?;
+            pair(rows.iter().find(|r| r[0] == role)?, 1)
+        })
+        .unwrap_or_default();
+    let (a, b) = cycle(allow, deny, bit);
+    item(d, id)["grid"][role] = json!([a, b]);
+}
+
 /// Access as the draft takes it: `limited` false is Everyone, `roles` empty and limited is staff only.
 fn access(roles: &[String], staff: bool, limited: bool) -> Value {
     json!({"roles": roles, "staff": staff, "limited": limited})
@@ -468,7 +518,7 @@ fn grid_view(
     kind: u64,
     sid: StoredValue<String>,
     added: RwSignal<Vec<String>>,
-    set_grid: impl Fn(String, String, u64, u64) + Copy + 'static,
+    press: impl Fn(String, String, u64) + Copy + 'static,
     dc: RwSignal<Value>,
     grid_roles: Vec<String>,
 ) -> impl IntoView {
@@ -529,7 +579,7 @@ fn grid_view(
                         ("–".into_any(), "neutral")
                     };
                     let (role, label) = (role.clone(), format!("{cname} for {rname}: {state}"));
-                    view! { <td><button class="link cell" class:al=allow & bit != 0 class:de=deny & bit != 0 aria-label=label on:click=move |_| { let (a, d) = cycle(allow, deny, bit); set_grid(sid.get_value(), role.clone(), a, d) }>{mark}</button></td> }
+                    view! { <td><button class="link cell" class:al=allow & bit != 0 class:de=deny & bit != 0 aria-label=label on:click=move |_| press(sid.get_value(), role.clone(), bit)>{mark}</button></td> }
                 })
                 .collect_view();
             view! { <tr><th scope="row">{rname}</th>{cells}</tr> }
@@ -771,23 +821,30 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         edit(&move |d: &mut Value, _: &[Value]| item(d, &id)["delete"] = json!(on))
     };
     let set_access = move |id: String, a: Value| {
-        edit(&move |d: &mut Value, _: &[Value]| {
-            let it = item(d, &id);
-            it["access"] = a.clone();
-            it["reset"] = json!(false);
-            // A new level starts clean: the Advanced grid is set on top of it again.
-            if let Some(o) = it.as_object_mut() {
-                o.remove("grid");
-            }
+        edit(&move |d: &mut Value, _: &[Value]| put_access(d, &id, a.clone()))
+    };
+    let set_limit = move |id: String, bit: u64, on: bool| {
+        edit(&move |d: &mut Value, t: &[Value]| switch_limit(d, t, &id, bit, on))
+    };
+    let press = move |id: String, role: String, bit: u64| {
+        edit(&move |d: &mut Value, t: &[Value]| press_cell(d, t, &id, &role, bit))
+    };
+    let add_role = move |id: String, r: String| {
+        edit(&move |d: &mut Value, t: &[Value]| {
+            change_roles(d, t, &id, |roles, _| {
+                if !roles.contains(&r) {
+                    roles.push(r.clone());
+                }
+            })
         })
     };
-    let set_limits = move |id: String, l: u64| {
-        edit(&move |d: &mut Value, _: &[Value]| item(d, &id)["limits"] = json!(l))
-    };
-    let set_grid = move |id: String, role: String, allow: u64, deny: u64| {
-        edit(&move |d: &mut Value, _: &[Value]| {
-            item(d, &id)["grid"][role.as_str()] = json!([allow, deny]);
+    let remove_role = move |id: String, r: String| {
+        edit(&move |d: &mut Value, t: &[Value]| {
+            change_roles(d, t, &id, |roles, _| roles.retain(|x| *x != r))
         })
+    };
+    let set_staff = move |id: String, on: bool| {
+        edit(&move |d: &mut Value, t: &[Value]| change_roles(d, t, &id, |_, staff| *staff = on))
     };
     // "Some roles" picked with no role yet, and the Advanced grid folded open: kept per page.
     let roles_mode = RwSignal::new(None::<String>);
@@ -1135,12 +1192,11 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         });
         let p = parent(&t, &n);
         let sid = StoredValue::new(id.clone());
-        let cur = StoredValue::new((picked.clone(), staff));
         let role_pick = RwSignal::new(String::new());
         let role_chips = picked.iter().map(|r| {
             let (role, r2) = (role_of(r), r.clone());
             let name = role["name"].as_str().unwrap_or(r).to_string();
-            view! { <span class="mini r big" style=role_style(&role)>{name.clone()}" "<crate::common::CloseButton label={format!("remove {name}")} on:click=move |_| { let (mut roles, st) = cur.get_value(); roles.retain(|x| *x != r2); set_access(sid.get_value(), access(&roles, st, true)) } /></span> }
+            view! { <span class="mini r big" style=role_style(&role)>{name.clone()}" "<crate::common::CloseButton label={format!("remove {name}")} on:click=move |_| remove_role(sid.get_value(), r2.clone()) /></span> }
         }).collect_view();
         let options: Vec<_> = dc
             .with(|d| arr(&d["roles"]))
@@ -1249,7 +1305,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 let off = limits & bit == bit;
                 view! { <div class="row tog"><label for=format!("adv-{bit}")>{name}</label>
                     <input id=format!("adv-{bit}") type="checkbox" class="sw" role="switch" aria-label=name prop:checked=!off disabled=locked
-                        on:change=move |_| set_limits(sid.get_value(), limits ^ bit) /></div> }
+                        on:change=move |e| set_limit(sid.get_value(), bit, event_target_checked(&e)) /></div> }
             })
             .collect_view();
         let switches = view! {
@@ -1265,7 +1321,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             kind,
             sid,
             grid_added,
-            set_grid,
+            press,
             dc,
             grid_roles,
         );
@@ -1285,12 +1341,12 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                     // One control in two parts: pick, then Add. Not on change (see the channel kind pick).
                     {none_left.then(|| view! { <span class="muted">"No other roles to add. Staff, member, bot and quarantine roles are set elsewhere."</span> })}
                     <span hidden=none_left><crate::form::ListPick items=Signal::derive(move || options.clone()) get=role_pick set=Callback::new(move |v| role_pick.set(v)) none="Choose a role to add" label="role to add" /></span>
-                    <button class="ghost" aria-label="add the chosen role" hidden=none_left on:click=move |_| { let r = role_pick.get_untracked(); if r.is_empty() { return } let (mut roles, st) = cur.get_value(); roles.push(r); set_access(sid.get_value(), access(&roles, st, true)) }>"Add"</button>
+                    <button class="ghost" aria-label="add the chosen role" hidden=none_left on:click=move |_| { let r = role_pick.get_untracked(); if r.is_empty() { return } add_role(sid.get_value(), r) }>"Add"</button>
                 </div>
                 <div class="row tog">
                     <label for="cs-staff">"Staff can see it"<Tip text=staff_tip.to_string() /></label>
                     <input id="cs-staff" type="checkbox" class="sw" role="switch" aria-label="staff can see it" prop:checked=staff disabled={ !can } title=(!can).then_some("Only the owner or an extra owner can change this")
-                        on:change=move |e| { let (roles, _) = cur.get_value(); set_access(sid.get_value(), access(&roles, event_target_checked(&e), true)) } />
+                        on:change=move |e| set_staff(sid.get_value(), event_target_checked(&e)) />
                 </div>
             })}
             {write}
@@ -1607,6 +1663,24 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_press_before_the_answer_keeps_the_first() {
+        // The tree stays as the server last gave it: both presses see the same one.
+        let t = vec![json!({"id": "a", "limits": 0, "access": {"roles": ["1", "2"], "staff": true},
+            "grid": [["9", 0, 0]]})];
+        let mut d = json!({"items": {}});
+        switch_limit(&mut d, &t, "a", 1 << 15, false);
+        switch_limit(&mut d, &t, "a", 1 << 14, false);
+        assert_eq!(d["items"]["a"]["limits"], (1u64 << 15) | (1 << 14));
+        press_cell(&mut d, &t, "a", "9", 1 << 10);
+        press_cell(&mut d, &t, "a", "9", 1 << 11);
+        assert_eq!(d["items"]["a"]["grid"]["9"], json!([(1u64 << 10) | (1 << 11), 0]));
+        change_roles(&mut d, &t, "a", |r, _| r.retain(|x| x != "1"));
+        change_roles(&mut d, &t, "a", |r, _| r.retain(|x| x != "2"));
+        change_roles(&mut d, &t, "a", |_, staff| *staff = false);
+        assert_eq!(d["items"]["a"]["access"], access(&[], false, true));
+    }
 
     #[test]
     fn see_answers_put_the_category_first_and_once() {
