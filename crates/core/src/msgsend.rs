@@ -1295,6 +1295,21 @@ pub async fn remove_sticky_copy<R: Rest>(
     true
 }
 
+/// A copy that is gone in Discord: its row loses Jump and Edit message, and the list's Sent mark
+/// goes when it pointed at this copy.
+pub async fn copy_gone(db: impl sqlx::PgExecutor<'_>, send: i64) -> sqlx::Result<()> {
+    sqlx::query(
+        "WITH old AS (SELECT embed_id, guild_id, posted_id FROM message_sends WHERE id = $1),
+         off AS (UPDATE message_sends SET posted_id = NULL WHERE id = $1)
+         UPDATE embeds e SET message_channel = NULL, message_id = NULL FROM old
+         WHERE e.id = old.embed_id AND e.guild_id = old.guild_id AND e.message_id = old.posted_id",
+    )
+    .bind(send)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3279,13 +3279,13 @@ mod tests {
         };
         let cur = save().await;
         let b = serde_json::from_value(json!({"setting": "gone_again", "expected_version": cur}));
-        fix(State(st.clone()), s.clone(), Path(g), Json(b.unwrap()))
+        let _ = fix(State(st.clone()), s.clone(), Path(g), Json(b.unwrap()))
             .await
             .unwrap();
         cleared().await;
         let cur = save().await;
         let b = json!({"expected_version": cur, "logs": []});
-        crate::sections::log_setup(
+        let _ = crate::sections::log_setup(
             State(st.clone()),
             s.clone(),
             Path(g),

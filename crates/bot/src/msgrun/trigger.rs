@@ -278,10 +278,7 @@ pub(super) async fn delete_due(app: &App) -> Result<bool, Fail> {
         };
         match r {
             Ok(()) => {
-                sqlx::query("update message_sends set posted_id = null where id = $1")
-                    .bind(send)
-                    .execute(&app.pool)
-                    .await?;
+                brim_core::msgsend::copy_gone(&app.pool, *send).await?;
             }
             // Claimed once, so it is not tried again: the Sent log says so on the copy.
             Err(e) => {

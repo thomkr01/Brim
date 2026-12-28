@@ -8,6 +8,12 @@ Seen: Message Builder.
 
 ## Cases
 
+### A copy found gone kept the list's "Sent" mark
+
+An edit of a copy that was deleted in Discord cleared only the row of the Sent log. The message still pointed at the copy, and no later step could clear the mark.
+*Avoid:* every place that finds a copy gone calls `msgsend::copy_gone`, which ends both.
+*Check:* `an_edit_of_a_gone_copy_ends_the_sent_mark` (crates/dashboard/src/embeds.rs).
+
 ### A copy had no message id while its pictures loaded
 
 The send wrote `posted_id` after the reads that wait for pictures. A press in that time was refused, and a request that ended there left the copy with no id for good. *Avoid:* save the message id at once after the post, and the later facts in a second write. *Test:* `a_copy_has_its_message_id_while_its_pictures_load`.

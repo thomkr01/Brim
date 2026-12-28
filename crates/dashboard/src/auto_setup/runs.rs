@@ -3125,7 +3125,7 @@ async fn fix_issues_is_taken_into_the_saved_layout() {
         .find(|f| f["setting"] == crate::lockdown::FIX)
         .unwrap_or_else(|| panic!("no lockdown row: {rows:#?}"));
     let pick = serde_json::from_value(json!({"shown": [fix["shown"]]})).unwrap();
-    crate::lockdown::fix(
+    let _ = crate::lockdown::fix(
         State(w.st.clone()),
         w.s.clone(),
         Path(w.g),

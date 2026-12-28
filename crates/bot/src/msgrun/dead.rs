@@ -177,10 +177,7 @@ async fn grey_copies(app: &App, guild: i64, action: &str) -> Result<bool, Fail> 
         match r {
             Ok(Some(_)) => edited = true,
             Ok(None) => {
-                sqlx::query("update message_sends set posted_id = null where id = $1")
-                    .bind(send)
-                    .execute(&mut *tx)
-                    .await?;
+                brim_core::msgsend::copy_gone(&mut *tx, send).await?;
             }
             Err(e) => {
                 tracing::warn!(?e, send, "greying out a dead button failed");

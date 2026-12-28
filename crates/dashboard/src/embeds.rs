@@ -1466,10 +1466,7 @@ async fn edit_sent(
     };
     if edited.is_none() {
         // Gone on Discord: the row stays in the log, without Jump and Edit message.
-        sqlx::query("update message_sends set posted_id = null where id = $1")
-            .bind(send)
-            .execute(&mut *tx)
-            .await?;
+        brim_core::msgsend::copy_gone(&mut *tx, send).await?;
         tx.commit().await?;
         return Err(ApiError::BadRequest(
             "that copy was deleted on Discord: send a new one".into(),
@@ -2169,6 +2166,73 @@ mod tests {
         // It was the newest copy: the page is told that the Sent mark is gone.
         assert_eq!(r.unwrap().0["unsent"], true);
         assert_eq!(deleted.load(Ordering::Relaxed), 1);
+        sqlx::query("delete from embeds where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+    }
+
+    /// "Edit message" on the newest copy that is gone in Discord ends the list's Sent mark.
+    #[tokio::test]
+    async fn an_edit_of_a_gone_copy_ends_the_sent_mark() {
+        use super::edit_sent;
+        use axum::extract::{Path, State};
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_968_200_000).await else {
+            return;
+        };
+        st.discord.client_id = "1".into();
+        let mock = axum::Router::new().fallback(
+            move |m: axum::http::Method, uri: axum::http::Uri| async move {
+                let channel = json!({"id": "5", "guild_id": g.to_string(), "type": 0, "name": "x",
+                    "permission_overwrites": []});
+                let body = match uri.path().rsplit('/').next() {
+                    _ if m == axum::http::Method::PATCH => {
+                        let gone = json!({"code": 10008, "message": "Unknown Message"});
+                        return (axum::http::StatusCode::NOT_FOUND, axum::Json(gone));
+                    }
+                    Some("channels") => json!([channel]),
+                    Some("5") => channel,
+                    Some("roles") => {
+                        json!([{"id": g.to_string(), "permissions": "8", "position": 0}])
+                    }
+                    Some("@me") => json!({"id": "1"}),
+                    _ if uri.path().contains("/members/") => json!({"roles": []}),
+                    _ => json!({"id": g.to_string(), "owner_id": "7", "roles": []}),
+                };
+                (axum::http::StatusCode::OK, axum::Json(body))
+            },
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, mock).await });
+        let id: i64 = sqlx::query_scalar(
+            "insert into embeds (guild_id, name, message, updated_by, message_channel, message_id)
+             values ($1, 'gone', '{\"content\": \"x\"}', 7, 5, 77) returning id",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        let send: i64 = sqlx::query_scalar(
+            "insert into message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail) values ($1, $2, 5, 77, '{}', 7, 'x') returning id",
+        )
+        .bind(id)
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        let r = edit_sent(State(st.clone()), s, Path((g, id, send))).await;
+        assert!(
+            matches!(&r, Err(super::ApiError::BadRequest(e)) if e.contains("deleted on Discord")),
+            "{r:?}"
+        );
+        let mark: Option<i64> = sqlx::query_scalar("select message_id from embeds where id = $1")
+            .bind(id)
+            .fetch_one(&st.db)
+            .await
+            .unwrap();
+        assert_eq!(mark, None);
         sqlx::query("delete from embeds where guild_id = $1")
             .bind(g)
             .execute(&st.db)
