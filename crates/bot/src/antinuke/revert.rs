@@ -117,10 +117,10 @@ pub(crate) async fn revert_actor(
         if unmarked.contains(&id) {
             continue;
         }
-        // An old row must not lift a ban another moderator made after it (the dashboard's rule):
+        // An old row must not lift a ban or timeout made after it (the dashboard's rule):
         // left out, so it is not marked reverted either.
         match serde_json::from_value::<Inverse>(inv.clone()) {
-            Ok(Inverse::Unban { user }) => {
+            Ok(Inverse::Unban { user } | Inverse::Untimeout { user, .. }) => {
                 let g = gid.get() as i64;
                 if !brim_core::cases::lift_current(&app.pool, g, id, user as i64, case_no).await? {
                     continue;
@@ -925,6 +925,40 @@ pub(crate) async fn apply_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse)
         Inverse::Timeout { user, until } => {
             crate::commands::timeout_until(app, gid, Id::new(*user), *until, "Restored timeout")
                 .await?;
+        }
+        Inverse::Untimeout { user, until } => {
+            // Over 28 days Discord shows the end of one part; the renewal job holds the whole end.
+            let renewed: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM scheduled_jobs WHERE guild_id = $1
+                 AND kind = 'timeout_renew' AND payload->>'user' = $2
+                 AND ($3::bigint IS NULL OR (payload->>'until_secs')::bigint = $3))",
+            )
+            .bind(gid.get() as i64)
+            .bind(user.to_string())
+            .bind(until)
+            .fetch_one(&app.pool)
+            .await?;
+            let m = app.http.guild_member(gid, Id::new(*user)).await;
+            let here = match m.map_err(anyhow::Error::from) {
+                Ok(m) => Some(m.model().await?),
+                Err(e) if crate::http_err::gone_any(&e) => None,
+                Err(e) => return Err(e),
+            };
+            if let Some(m) = &here {
+                let now = m.communication_disabled_until.map(|t| t.as_secs());
+                if !renewed && until.is_some() && now != *until {
+                    return Ok(false);
+                }
+                app.http
+                    .update_guild_member(gid, Id::new(*user))
+                    .communication_disabled_until(None)
+                    .reason(REVERT_REASON)
+                    .await?;
+            }
+            // Also for a member who left: the renewal would time them out again when they are back.
+            if renewed {
+                crate::scheduler::forget_jobs(app, gid, *user, &["timeout_renew"], None).await;
+            }
         }
         Inverse::EndTimeout { user, until } => {
             let m = app.http.guild_member(gid, Id::new(*user)).await;

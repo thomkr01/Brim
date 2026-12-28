@@ -333,7 +333,9 @@ fn undo_text(op: &Inverse) -> String {
         Inverse::DeleteScheduledEvent { id } => format!("Delete the new event `{id}`"),
         Inverse::GuildName { .. } => "Put the server name back".into(),
         Inverse::GuildIcon { .. } => "Put the server icon back".into(),
-        Inverse::EndTimeout { user: u, .. } => format!("End the timeout of {}", user(*u)),
+        Inverse::EndTimeout { user: u, .. } | Inverse::Untimeout { user: u, .. } => {
+            format!("End the timeout of {}", user(*u))
+        }
         Inverse::Rename { id, role: true, .. } => format!("Put the name of {} back", role(*id)),
         Inverse::Rename { id, .. } => format!("Put the name of {} back", channel(*id)),
     }

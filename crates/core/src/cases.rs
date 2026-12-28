@@ -181,8 +181,8 @@ pub async fn record(c: &mut sqlx::PgConnection, a: ModAction<'_>) -> Result<()> 
     Ok(())
 }
 
-/// Whether lifting the ban that action log row `row` made on `user` (its case `case_no`) still lifts
-/// that ban: no later ban, softban or unban of the member, and its case is still current. One rule
+/// Whether lifting the ban or timeout that action log row `row` made on `user` (its case `case_no`)
+/// still lifts that one: no later change of the same kind, and its case is still current. One rule
 /// for the dashboard Revert, `/revert` and the automatic revert of a breach.
 pub async fn lift_current(
     pool: &PgPool,
@@ -192,8 +192,10 @@ pub async fn lift_current(
     case_no: Option<i32>,
 ) -> Result<bool> {
     let later: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM action_log WHERE guild_id = $1 AND target_id = $2 AND id > $3
-         AND lower(action) IN ('ban', 'softban', 'unban'))",
+        "SELECT EXISTS(SELECT 1 FROM action_log a JOIN action_log r ON r.id = $3
+         WHERE a.guild_id = $1 AND a.target_id = $2 AND a.id > $3
+           AND lower(a.action) = ANY (CASE WHEN lower(r.action) = 'timeout'
+               THEN ARRAY['timeout', 'untimeout'] ELSE ARRAY['ban', 'softban', 'unban'] END))",
     )
     .bind(guild_id)
     .bind(user)

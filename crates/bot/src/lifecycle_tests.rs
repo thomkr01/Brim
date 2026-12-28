@@ -3415,3 +3415,95 @@ async fn a_moved_lock_that_discord_did_not_take_is_finished_later() {
     crate::lockdown::forget_locks(g);
     t.cleanup().await;
 }
+
+/// The Revert button on a `timeout` row ends the timeout, also one longer than Discord's 28 days,
+/// and never one that was set since.
+#[tokio::test]
+async fn a_revert_ends_the_timeout_that_the_command_gave() {
+    let Some(t) = T::new(49).await else { return };
+    t.server_config(0, t.owner(), json!({})).await;
+    let (gid, user) = (t.g(0), t.base + 5);
+    let o = Id::new(t.owner());
+    bot_on_top(&t, 0);
+    t.set(|m| {
+        m.members.insert((gid.get(), user), vec![]);
+    });
+    let timeout = async |secs: i64| {
+        commands::apply_dm(
+            &t.app,
+            gid,
+            o,
+            (o, &Level::Owner),
+            ModKind::Timeout,
+            Id::new(user),
+            None,
+            Some(secs),
+            0,
+            crate::prefix::Flags::default(),
+            None,
+        )
+        .await
+        .unwrap();
+        let raw: serde_json::Value = sqlx::query_scalar(
+            "SELECT inverse FROM action_log WHERE guild_id = $1 ORDER BY id DESC LIMIT 1",
+        )
+        .bind(gid.get() as i64)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        serde_json::from_value::<Inverse>(raw).unwrap()
+    };
+    let timed_out = || {
+        let m = t.mock.lock().unwrap();
+        m.timeouts.contains_key(&(gid.get(), user))
+    };
+    for secs in [3_600, 40 * 86_400] {
+        let inverse = timeout(secs).await;
+        assert!(timed_out());
+        crate::antinuke::run_inverse(&t.app, gid, &inverse)
+            .await
+            .unwrap();
+        assert!(!timed_out(), "{secs}");
+        assert!(t.take("timeout_renew").await.is_empty(), "{secs}");
+    }
+    let old = timeout(3_600).await;
+    timeout(7_200).await;
+    crate::antinuke::run_inverse(&t.app, gid, &old)
+        .await
+        .unwrap();
+    assert!(timed_out(), "a newer timeout stays");
+    t.cleanup().await;
+}
+
+/// Every inverse a command or a job writes is one a revert can read.
+#[test]
+fn every_written_inverse_is_known() {
+    fn walk(dir: &std::path::Path, out: &mut std::collections::BTreeSet<String>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let src = std::fs::read_to_string(&p).unwrap();
+                for part in src.split("\"op\"").skip(1) {
+                    // Gateway payloads have a number here.
+                    let Some(v) = part.trim_start_matches([':', ' ']).strip_prefix('"') else {
+                        continue;
+                    };
+                    out.extend(v.split('"').next().map(String::from));
+                }
+            }
+        }
+    }
+    let mut ops = Default::default();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut ops,
+    );
+    assert!(ops.len() > 4, "{ops:?}");
+    for op in ops {
+        let read = serde_json::from_value::<Inverse>(json!({"op": op}));
+        let err = read.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(!err.contains("unknown variant"), "{op}: {err}");
+    }
+}

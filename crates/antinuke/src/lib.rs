@@ -615,6 +615,13 @@ pub enum Inverse {
         user: u64,
         until: i64,
     },
+    /// Ends the timeout a `timeout` command gave. `until` (unix seconds) is its end, so one that
+    /// was changed since stays; rows from before it was stored have none.
+    Untimeout {
+        user: u64,
+        #[serde(default)]
+        until: Option<i64>,
+    },
     /// Puts back a role's or channel's `name`, while it still has the name the entry set (`from`).
     Rename {
         id: u64,

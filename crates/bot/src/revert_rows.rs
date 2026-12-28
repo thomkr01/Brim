@@ -121,8 +121,8 @@ async fn undo(
                 r.skipped += 1;
                 continue;
             }
-            // An old row must not lift a ban made after it: left for staff, as a rename is.
-            Inverse::Unban { user }
+            // An old row must not lift a ban or timeout made after it: left for staff, as a rename is.
+            Inverse::Unban { user } | Inverse::Untimeout { user, .. }
                 if !brim_core::cases::lift_current(&app.pool, g, id, *user as i64, case_no)
                     .await? =>
             {

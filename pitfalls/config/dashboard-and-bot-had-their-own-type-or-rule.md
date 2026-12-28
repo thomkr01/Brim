@@ -35,3 +35,8 @@ The bot takes `alt_ban_action` for a match with a banned member; the verify page
 ### The lock check took the golden channel for off while the Moderation module was off.
 
 The check wrote its own rule for "the golden channel runs" and kept a Moderation test from an older version. The bot no longer stops the golden channel when Moderation is off, so the check reported the channel's own access as a way around a lock. *Avoid:* every place that asks whether a section runs uses `overview::on`, the one rule from its switch and `sections::module_of`; never a copy with module keys typed in. *Check:* the test `golden_channel_is_checked_against_its_layout` in `crates/dashboard/src/lockdown.rs` holds Moderation off and Protection off; `grep -n '\["modules"\]' crates/dashboard/src` shows each place that reads a module key by hand.
+
+### The timeout command stored an inverse that no revert could read.
+
+It wrote `{"op":"untimeout"}` as JSON by hand, and `Inverse` had no such variant, so Revert failed with "unknown variant".
+*Avoid:* every written op is a variant; test `every_written_inverse_is_known` reads the sources.

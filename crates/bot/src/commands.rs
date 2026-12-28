@@ -349,8 +349,9 @@ pub async fn apply_dm(
                 (None, 0)
             }
             ModKind::Timeout => {
-                timeout_until(app, gid, target, now_secs() + timeout_s, &audit).await?;
-                (Some(json!({"op":"untimeout","user":t})), 0)
+                let until = now_secs() + timeout_s;
+                timeout_until(app, gid, target, until, &audit).await?;
+                (Some(json!({"op":"untimeout","user":t,"until":until})), 0)
             }
             ModKind::Warn => (None, points),
         })
