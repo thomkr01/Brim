@@ -573,8 +573,11 @@ pub async fn web_grant(
             tracing::warn!(?e, "alt log failed");
         }
     }
-    // Roles only for a member who stays: not on a hold, a kick or a ban.
-    if !matches!(action, AltAction::Hold | AltAction::Kick | AltAction::Ban) {
+    // Roles only for a member who stays: not on a hold (also one of an earlier login), a kick or a
+    // ban.
+    if !matches!(action, AltAction::Kick | AltAction::Ban)
+        && !limit::waits_for_staff(&app.pool, gid.get() as i64, user.get() as i64).await?
+    {
         self_grant(app, gid, user, v).await?;
     }
     // Kept once the grant is done: a retried job must not keep the same row again.
@@ -795,6 +798,19 @@ pub(crate) async fn self_grant(
     Ok(())
 }
 
+/// [`self_grant`] at the member's own press. One who waits for staff waits on, also when the server
+/// changed the kind of verification since. Staff who verify them by hand do not come here.
+async fn own_grant(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    v: &VerificationCfg,
+) -> Result<()> {
+    let waits = limit::waits_for_staff(&app.pool, gid.get() as i64, user.get() as i64).await?;
+    anyhow::ensure!(!waits, ON_HOLD);
+    self_grant(app, gid, user, v).await
+}
+
 /// The member, when they lack a role verification gives: a first pass. A member greeted at the
 /// join (no verification needed), or verified again, holds them all and is not greeted twice.
 async fn first_pass(
@@ -856,6 +872,10 @@ async fn insert(
 const QUARANTINED: &str =
     "You are in quarantine for another reason, so verifying cannot release you; staff must release you.";
 
+/// [`own_grant`] refuses a member whom the alt account finder put on hold.
+const ON_HOLD: &str =
+    "The staff of this server must let you in, so verifying again cannot give you the role.";
+
 /// [`grant`] has no verification role it may give. The member reads [`NO_ROLE`], staff read
 /// [`NO_ROLE_WHY`] in the verification log.
 const NO_ROLE: &str =
@@ -864,7 +884,7 @@ const NO_ROLE_WHY: &str = "No verification role Brim may give: each one holds a 
 
 /// What the member reads when [`self_grant`] fails.
 fn grant_failed(e: &anyhow::Error) -> String {
-    if [QUARANTINED, NO_ROLE].contains(&e.to_string().as_str()) {
+    if [QUARANTINED, ON_HOLD, NO_ROLE].contains(&e.to_string().as_str()) {
         return e.to_string();
     }
     tracing::warn!(?e, "verification grant failed");
@@ -2354,7 +2374,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                         .create_response(i.id, &i.token, &ephemeral(defer, None))
                         .await?;
                     let answer = client.update_response(&i.token);
-                    match self_grant(app, gid, user, &cfg.verification).await {
+                    match own_grant(app, gid, user, &cfg.verification).await {
                         Ok(()) => {
                             let server = guild_name(app, gid).await;
                             let vars = [("guild.name", server.as_str())];
@@ -2502,7 +2522,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                 client
                     .create_response(i.id, &i.token, &ephemeral(kind, None))
                     .await?;
-                let granted = self_grant(app, gid, user, &cfg.verification).await;
+                let granted = own_grant(app, gid, user, &cfg.verification).await;
                 let text = match &granted {
                     Ok(()) => "Verification done.".to_string(),
                     Err(e) => grant_failed(e),

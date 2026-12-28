@@ -4507,6 +4507,15 @@ async fn an_alt_match_does_what_the_server_set() {
     // Hold: no roles.
     case(1, json!({"alt_action": "Hold"}), other).await;
     assert_eq!(roles(&t, 1, new), Some(vec![]), "held: no roles");
+    // A login from another device with no match does not let them in; staff's own give does.
+    let again = crate::verify::web_grant(&t.app, t.g(1), Id::new(new), &[], &[], &[]);
+    again.await.unwrap();
+    assert_eq!(roles(&t, 1, new), Some(vec![]), "still held");
+    let cfg = t.app.cfg(t.g(1).get()).await.unwrap();
+    crate::verify::self_grant(&t.app, t.g(1), Id::new(new), &cfg.verification)
+        .await
+        .unwrap();
+    assert_eq!(roles(&t, 1, new), Some(vec![VERIFIED]), "by staff");
 
     // Kick on both accounts.
     case(2, json!({"alt_action": "Kick", "alt_both": true}), other).await;

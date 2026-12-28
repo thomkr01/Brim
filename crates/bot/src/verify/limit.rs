@@ -181,7 +181,8 @@ pub(super) async fn wait_for_staff(pool: &PgPool, g: i64, user: Id<UserMarker>) 
     Ok(())
 }
 
-/// Whether the member waits for staff ([`wait_for_staff`]): no give to many members lets them in.
+/// Whether the member waits for staff ([`wait_for_staff`]): no give to many members lets them in, and
+/// neither does verifying again.
 pub(super) async fn waits_for_staff(pool: &PgPool, g: i64, user: i64) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2
