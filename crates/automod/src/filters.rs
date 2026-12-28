@@ -312,6 +312,9 @@ pub fn is_discord_login(s: &str) -> bool {
         .any(|p| s.contains(p))
 }
 
+/// Punctuation that a sentence puts around a word.
+const SENTENCE: &str = ".,!?;:\"'()[]…“”‘’";
+
 /// Number of blacklist hits. A `*` term is a wildcard matched per space-separated chunk; a plain term
 /// matches whole words only, so "ass" does not hit "class". A term with a space is a phrase: it
 /// matches those words in a row ("free nitro"), as Discord's own keyword rule does.
@@ -344,6 +347,11 @@ pub fn word_hits(s: &str, words: &[String]) -> usize {
                         .iter()
                         .any(|l| crate::join::term_matches(&w, l.trim()))
                 }
+                // Punctuation inside the word splits it in `tokens`: compare what was typed, also
+                // without the sentence punctuation around it.
+                (false, false) if w.contains(|c: char| !c.is_alphanumeric()) => lower
+                    .split_whitespace()
+                    .any(|t| t == w || t.trim_matches(|c: char| SENTENCE.contains(c)) == w),
                 (false, false) => tokens.contains(&w),
                 (false, true) => {
                     let p = format!(" {} ", split(&w).join(" "));
@@ -533,6 +541,17 @@ mod tests {
         assert_eq!(word_hits("what a class act", &w), 0);
         assert_eq!(word_hits("you ASS", &w), 1);
         assert_eq!(word_hits("so badddword here, x", &w), 2);
+    }
+
+    #[test]
+    fn a_strict_word_with_punctuation_matches_as_typed() {
+        let w = v(&["a$$", "self-harm", "f-word"]);
+        for t in ["a$$", "you A$$!", "(self-harm).", "an f-word, again"] {
+            assert_eq!(word_hits(&word_forms(t), &w), 1, "{t}");
+        }
+        for t in ["a", "self harm", "f-words", "xa$$"] {
+            assert_eq!(word_hits(&word_forms(t), &w), 0, "{t}");
+        }
     }
 
     #[test]

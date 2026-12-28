@@ -20,6 +20,10 @@ The slash parser filled a missing `points` with 1, while `t!warn`, confirmations
 
 `duration::parse` took any i64, so `/ban duration:106751991167300d` made `now + d` wrap and the ban ended at once. *Avoid:* the shared parser caps every duration at a year (`duration::MAX_SECS`, the filter action duration's cap; the 28-day timeout cap would refuse the renewed long timeouts), and `too_long` lets each caller say so (`duration::TOO_LONG`) instead of reading the word as a name. A lock keeps its own 30-day cap. Refusals also name the missing permit ("you lack the lockdown permit"), and the ticket blacklist refuses role and channel mentions (`user_ids`).
 
+### A strict filter word with punctuation never matched.
+
+`a$$` or `self-harm` was compared with tokens cut at every mark, so no token could be equal. *Avoid:* a typed word with punctuation is compared with the text cut at spaces only (`filters::word_hits`). Test: `a_strict_word_with_punctuation_matches_as_typed`.
+
 ### A timeout with the server default length had no duration in its case and mod log.
 
 Only the DM got the default; case and log got the typed `?t`, which was None. *Avoid:* `apply_dm` sets `duration_s` to the real timeout length once, for the DM, case and log.
