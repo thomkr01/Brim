@@ -814,6 +814,7 @@ async fn rules(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
                 .cloned()
                 .unwrap_or_default());
             if let Some(sc) = r["id"].as_str().and_then(|id| mine.scopes.get(id)) {
+                v["raid_protection"] = json!(v["scope"] == "discord");
                 v["scope"] = json!(sc.scope);
                 v["scope_triggers"] = json!(sc.triggers);
                 v["scope_duration_s"] = json!(sc.duration_s);
@@ -1562,6 +1563,68 @@ mod tests {
             .await
             .unwrap();
         }
+    }
+
+    /// Runs only when DATABASE_URL points at a scratch Postgres. A row of the list, saved as it
+    /// is, sends Discord the rule it came from: regex patterns, and mention raid protection behind
+    /// a Brim mention scope.
+    #[tokio::test]
+    async fn a_listed_rule_saved_unchanged_keeps_what_the_page_does_not_show() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let db = brim_core::db::connect(&url).await.unwrap();
+        let g = 9_909_000_000 + std::process::id() as i64;
+        let owner = g + 1;
+        let held = json!([
+            {"id": "55", "name": "words", "trigger_type": 1, "actions": [{"type": 1}],
+             "trigger_metadata": {"keyword_filter": [], "regex_patterns": ["b[a4]d"]}},
+            {"id": "56", "name": "pings", "trigger_type": 5, "actions": [{"type": 1}],
+             "trigger_metadata": {"mention_total_limit": 5, "mention_raid_protection_enabled": true}},
+        ]);
+        let list = held.clone();
+        let mock = Router::new()
+            .route(
+                "/guilds/{g}",
+                get(move || async move { Json(json!({"owner_id": owner.to_string()})) }),
+            )
+            .route(
+                "/guilds/{g}/auto-moderation/rules",
+                get(move || async move { Json(list) }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, mock).await });
+        let (st, s) = editor_state(&db, api, g, owner);
+        let mut tx = db.begin().await.unwrap();
+        let cfg = json!({"discord_automod": {"scopes": {"56":
+            {"scope": "user", "triggers": 3, "duration_s": 10}}}});
+        crate::store::commit(&mut tx, g, 0, &cfg, owner)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let Json(rows) = rules(State(st), s, Path(g)).await.unwrap();
+        for (row, was) in rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(held.as_array().unwrap())
+        {
+            let spec: RuleSpec = serde_json::from_value(row.clone()).unwrap();
+            let sent = rule_body(&spec).unwrap();
+            for key in ["regex_patterns", "mention_raid_protection_enabled"] {
+                let was = &was["trigger_metadata"][key];
+                assert!(
+                    was.is_null() || sent["trigger_metadata"][key] == *was,
+                    "{key}: {sent}"
+                );
+            }
+        }
+        sqlx::query("DELETE FROM guild_config WHERE guild_id = $1")
+            .bind(g)
+            .execute(&db)
+            .await
+            .unwrap();
     }
 
     /// Runs only when DATABASE_URL points at a scratch Postgres. A rule counts as approved like the

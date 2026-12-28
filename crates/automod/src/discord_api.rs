@@ -596,6 +596,8 @@ pub struct RuleSpec {
     pub trigger: String,
     pub keywords: Vec<String>,
     pub allow: Vec<String>,
+    /// Regex patterns of a keyword rule, set in Discord. No page shows them: a save sends them back.
+    pub regex: Vec<String>,
     /// 1 profanity, 2 sexual content, 3 slurs.
     pub presets: Vec<u8>,
     pub mention_limit: u32,
@@ -604,6 +606,8 @@ pub struct RuleSpec {
     pub scope: String,
     pub scope_triggers: u32,
     pub scope_duration_s: u32,
+    /// Discord's mention raid detection is on while `scope` shows a Brim scope.
+    pub raid_protection: bool,
     pub block_message: bool,
     pub custom_message: String,
     pub alert_channel: String,
@@ -640,6 +644,7 @@ impl RuleSpec {
             .into(),
             keywords: strs(&meta["keyword_filter"]),
             allow: strs(&meta["allow_list"]),
+            regex: strs(&meta["regex_patterns"]),
             presets: meta["presets"]
                 .as_array()
                 .map(|a| {
@@ -680,6 +685,7 @@ pub fn rule_body(r: &RuleSpec) -> Result<Value> {
         "keyword" => (
             1,
             json!({ "keyword_filter": r.keywords.iter().filter(|w| !w.is_empty() && w.chars().count() <= MAX_KEYWORD_LEN).take(MAX_KEYWORDS).collect::<Vec<_>>(),
+                    "regex_patterns": r.regex,
                     "allow_list": r.allow.iter().take(100).collect::<Vec<_>>() }),
         ),
         "spam" => (3, json!({})),
@@ -690,7 +696,8 @@ pub fn rule_body(r: &RuleSpec) -> Result<Value> {
         "mention" => (
             5,
             json!({ "mention_total_limit": r.mention_limit.clamp(1, 50),
-                    "mention_raid_protection_enabled": r.scope == "discord" }),
+                    "mention_raid_protection_enabled": r.scope == "discord"
+                        || r.raid_protection && matches!(r.scope.as_str(), "user" | "server") }),
         ),
         other => bail!("unknown trigger {other:?}"),
     };

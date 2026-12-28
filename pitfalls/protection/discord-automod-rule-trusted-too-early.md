@@ -20,6 +20,10 @@ Brim runs its own actions (timeout, kick, ban) on hits of a native rule. Anyone 
 
 `on_rule_change` ignored a change less than 60 s after the last sync, so a quick second edit in Discord stayed. *Avoid:* a gate that drops events schedules one run at the window's end (`keyword_rule_sync` job, deduplicated per guild).
 
+### A save in the dashboard dropped parts of the rule.
+
+Discord replaces `trigger_metadata` on a PATCH. `RuleSpec` had no regex patterns, and a saved Brim mention scope stood over Discord's mention raid protection, so Save, Rename and "Review and approve" removed both. *Avoid:* `RuleSpec` carries every part that `rule_body` sends, also what no page shows. Test: `a_listed_rule_saved_unchanged_keeps_what_the_page_does_not_show`.
+
 ### A trusted audit entry approved a later change.
 
 `on_rule_audit` cleared the hold (`seen_audit`) before it fetched the rule, and approved whatever the fetch returned, also when a newer gateway update had already changed it. *Avoid:* write the approval before `seen_audit`, and only when no gateway update of the rule came more than `LATER_MS` (5 s) after the entry's snowflake time; that later change waits for its own entry. A failed fetch is logged in the AutoMod log and approves nothing.
