@@ -1505,7 +1505,14 @@ async fn member_fates(
         } else {
             match crate::http_err::member(&app.http, gid, uid).await {
                 Ok(None) => None,
-                Ok(Some(_)) => Some(app.is_immune(gid, uid).await.unwrap_or(false)),
+                Ok(Some(m)) => {
+                    // The member is in hand: no second read for their level.
+                    let level = async {
+                        let owner = app.guild_info(gid).await?.owner;
+                        app.level_of(gid, owner, uid, Some(&m)).await
+                    };
+                    Some(level.await.is_ok_and(|l| l.immune()))
+                }
                 Err(e) => {
                     tracing::warn!(
                         ?e,
@@ -1991,6 +1998,23 @@ mod tests {
             let all = c["permission_overwrites"].as_array().unwrap();
             assert!(all.iter().any(|o| o["id"] == "31"), "{c}");
         });
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn a_restore_reads_each_overwrite_member_once() {
+        let Some(t) = crate::test_support::T::new(125).await else {
+            return;
+        };
+        let (g, user) = (t.g(0), t.base + 5);
+        t.server_config(0, t.owner(), serde_json::json!({})).await;
+        t.set(|m| {
+            m.members.insert((g.get(), user), vec![]);
+        });
+        let targets = HashSet::from([user]);
+        let (_, fates) = member_fates(&t.app, g, &targets).await.unwrap();
+        assert_eq!(fates[&user], Some(false));
+        assert_eq!(t.calls(&format!("GET /guilds/{g}/members/{user}")), 1);
         t.cleanup().await;
     }
 
