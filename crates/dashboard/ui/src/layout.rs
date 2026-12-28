@@ -39,7 +39,9 @@ pub fn LayoutGuard(
                 Ok(v) => data.set(v),
                 Err(e) => {
                     // The loading sign goes, so the page below it shows (it waits for this card).
-                    data.set(serde_json::json!({ "failed": true }));
+                    if data.with_untracked(Value::is_null) {
+                        data.set(serde_json::json!({ "failed": true }));
+                    }
                     msg.err(format!("Layout Guard could not be loaded: {e}"))
                 }
             }
@@ -180,7 +182,13 @@ pub fn LayoutVersions(guild: String) -> impl IntoView {
                         data.set(v);
                     }
                 }
-                Err(e) => msg.err(format!("Server layout versions could not be loaded: {e}")),
+                Err(e) => {
+                    // The loading sign goes: the History page waits for it. A list already shown stays.
+                    if data.with_untracked(Value::is_null) {
+                        data.set(serde_json::json!({ "failed": true }));
+                    }
+                    msg.err(format!("Server layout versions could not be loaded: {e}"))
+                }
             }
         });
     };
@@ -245,6 +253,7 @@ pub fn LayoutVersions(guild: String) -> impl IntoView {
         <h3>"Server layout (Layout Guard)"</h3>
         {move || match data.with(|d| d.is_null()) {
             true => view! { <div class="skel"></div> }.into_any(),
+            false if data.with(|d| d["failed"] == true) => view! { <p class="muted">"Could not be loaded. Reload the page to try again."</p> }.into_any(),
             false => {
                 let rows = data.with(|d| list(&d["versions"]));
                 if rows.is_empty() {
