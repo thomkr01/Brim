@@ -599,13 +599,7 @@ async fn native_action(
             };
             if action == BotAction::Timeout {
                 timeout(app, gid, uid, secs, "Automod").await?;
-                let why = if cfg.misc.show_reason_on_auto {
-                    format!(": {WHY}")
-                } else {
-                    String::new()
-                };
-                let vars = [("why", why.as_str()), ("note", "")];
-                crate::reply::dm_msg(app, Some(gid), uid, "dm.automod_timeout", &vars, &[]).await;
+                crate::automod::tell_timeout(app, cfg, gid, uid, WHY, secs).await;
             } else if !remove(app, gid, uid, action).await? {
                 return Ok(());
             }

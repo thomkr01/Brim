@@ -152,6 +152,7 @@ async fn heat_up(
     match &timed {
         Err(e) => action_failed(app, gid, user.get(), "Timeout", e).await,
         Ok(()) => {
+            crate::automod::tell_timeout(app, cfg, gid, user, reason, secs).await;
             if let Err(e) = auto_case(
                 app,
                 gid,
@@ -421,6 +422,33 @@ mod tests {
         t.exec("DELETE FROM automod_strikes WHERE guild_id BETWEEN $1 AND $1 + 9")
             .await;
         t.exec("DELETE FROM lock_snapshots WHERE guild_id BETWEEN $1 AND $1 + 9")
+            .await;
+        t.cleanup().await;
+    }
+
+    /// A timeout for reactions or threads tells the member why, as one for messages does.
+    #[tokio::test]
+    async fn a_heat_timeout_tells_the_member() {
+        let Some(t) = T::new(813).await else { return };
+        let (gid, user) = (t.g(0), t.base + 5);
+        let cfg = json!({"automod": {"enabled": true}, "misc": {"show_reason_on_auto": true}});
+        t.server_config(0, t.owner(), cfg).await;
+        t.set(|m| {
+            m.members.insert((gid.get(), user), vec![]);
+        });
+        let cfg = t.app.cfg(gid.get()).await.unwrap();
+        let heat = (1_000.0, Id::new(7));
+        heat_up(&t.app, &cfg, gid, Id::new(user), heat, "Reaction spam")
+            .await
+            .unwrap();
+        let log = t.mock.lock().unwrap().log.clone();
+        let dm = |l: &&String| l.starts_with("POST /channels/77/messages");
+        let dms: Vec<_> = log.iter().filter(dm).collect();
+        assert!(
+            dms.len() == 1 && dms[0].contains("Reaction spam"),
+            "{dms:?}"
+        );
+        t.exec("DELETE FROM automod_strikes WHERE guild_id = $1")
             .await;
         t.cleanup().await;
     }

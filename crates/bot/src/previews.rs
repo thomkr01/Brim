@@ -448,8 +448,6 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/joingate.rs", 1),
     ("bot/src/msgmenu.rs", 1),
     ("bot/src/msgrun/dead.rs", 1),
-    // The Discord AutoMod timeout DM: the same `dm.automod_timeout` as Auto Mod sends.
-    ("bot/src/native.rs", 1),
     ("bot/src/nsfw.rs", 1),
     ("bot/src/owner.rs", 2),
     ("bot/src/raiders/join.rs", 1),

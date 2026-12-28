@@ -1191,21 +1191,12 @@ async fn strike_member(
     // A failed timeout or case must not skip the strike-cap lockdown; a failed timeout is returned last.
     let mut failed = None;
     if am.strike.enabled {
-        let why = if cfg.misc.show_reason_on_auto {
-            format!(": {reason}")
-        } else {
-            String::new()
-        };
-        let note = crate::appeals::note(&cfg.appeals, &cfg.misc.ban_appeal_message, gid)
-            .filter(|_| act.timeout_ms > 300_000)
-            .map_or(String::new(), |n| format!("\n{n}"));
         if let Err(e) = timeout(app, gid, user, act.timeout_ms / 1000, "Automod").await {
             action_failed(app, gid, user.get(), "Timeout", &e).await;
             failed = Some(e);
         } else {
             // Only after it worked: a failed timeout must not tell them they were timed out.
-            let vars = [("why", why.as_str()), ("note", note.as_str())];
-            reply::dm_msg(app, Some(gid), user, "dm.automod_timeout", &vars, &[]).await;
+            tell_timeout(app, cfg, gid, user, reason, act.timeout_ms / 1000).await;
             let secs = Some(act.timeout_ms / 1000);
             match auto_case(app, gid, user, "timeout", reason, secs, "automod_heat").await {
                 Ok(case_no) => {
@@ -1233,6 +1224,28 @@ async fn strike_member(
     strike_cap_lock(app, cfg, gid, user, act.strike).await;
     // The strike is saved: whatever failed since, this pass punished.
     failed.map_or(Ok(()), |e| Err(punished(e)))
+}
+
+/// The DM about an automatic timeout: the reason when the server shows it, and how to appeal when
+/// it is longer than 5 minutes.
+pub(crate) async fn tell_timeout(
+    app: &App,
+    cfg: &GuildCfg,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    reason: &str,
+    secs: i64,
+) {
+    let why = if cfg.misc.show_reason_on_auto {
+        format!(": {reason}")
+    } else {
+        String::new()
+    };
+    let note = crate::appeals::note(&cfg.appeals, &cfg.misc.ban_appeal_message, gid)
+        .filter(|_| secs > 300)
+        .map_or(String::new(), |n| format!("\n{n}"));
+    let vars = [("why", why.as_str()), ("note", note.as_str())];
+    reply::dm_msg(app, Some(gid), user, "dm.automod_timeout", &vars, &[]).await;
 }
 
 /// Test mode: the punishment of the member's next strike, in words. The strike is not saved; the
