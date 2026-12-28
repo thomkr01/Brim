@@ -242,13 +242,21 @@ pub async fn apply_dm(
     ) {
         return Ok(refused(deny_text(perm, t, &target_level, &d)));
     }
-    if let Some(msg) = gated(app, gid, actor_id, actor, perm).await? {
-        return Ok(refused(msg));
-    }
+    // Before the rate limit: a member who is left out is no use of the command.
     if kind == ModKind::Kick {
         if let Some(why) = kick_filtered(app, gid, target, member.as_ref(), flags).await? {
             return Ok(refused(format!("Skipped <@{t}>: {why}")));
         }
+    }
+    let soft = flags.soft && kind == ModKind::Ban;
+    // A softban of someone not in the server would lift their ban.
+    if soft && member.is_none() {
+        return Ok(refused(format!(
+            "Skipped <@{t}>: they are not in the server, so a softban would unban them. Use ban."
+        )));
+    }
+    if let Some(msg) = gated(app, gid, actor_id, actor, perm).await? {
+        return Ok(refused(msg));
     }
     let cfg = app.cfg(gid.get()).await?;
     let purge = if flags.full_purge {
@@ -256,7 +264,6 @@ pub async fn apply_dm(
     } else {
         cfg.misc.purge_secs()
     };
-    let soft = flags.soft && kind == ModKind::Ban;
     let name = if soft { "softban" } else { perm };
     let dm_kind = match kind {
         ModKind::Ban if duration_s.is_some() && !soft => "tempban",
@@ -271,12 +278,6 @@ pub async fn apply_dm(
     } else {
         duration_s
     };
-    // A softban of someone not in the server would lift their ban.
-    if soft && member.is_none() {
-        return Ok(refused(format!(
-            "Skipped <@{t}>: they are not in the server, so a softban would unban them. Use ban."
-        )));
-    }
     let notice = reply::Notice {
         kind: dm_kind,
         reason,

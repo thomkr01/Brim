@@ -85,7 +85,9 @@ async fn ban(t: &T, i: u64, user: u64, duration: Option<i64>) {
 #[tokio::test]
 async fn a_softban_of_a_non_member_keeps_the_ban() {
     let Some(t) = T::new(735).await else { return };
-    t.server_config(0, t.owner(), json!({})).await;
+    // Anti-nuke on, so a permit's bans and kicks have a limit.
+    t.server_config(0, t.owner(), json!({"antinuke": {"enabled": true}}))
+        .await;
     t.ban(0, 7351, "raider");
     let o = Id::new(t.owner());
     let flags = crate::prefix::Flags {
@@ -110,6 +112,39 @@ async fn a_softban_of_a_non_member_keeps_the_ban() {
     .unwrap();
     assert!(done.text.contains("not in the server"), "{}", done.text);
     assert!(t.banned(0, 7351).is_some(), "the softban lifted the ban");
+    // A member who is left out is no use of the command: the limit counts neither.
+    t.set(|m| {
+        m.members.insert((gid.get(), 7352), vec![]);
+    });
+    let flags = crate::prefix::Flags {
+        voice: true,
+        ..Default::default()
+    };
+    bot_on_top(&t, 0);
+    let staff = Level::Custom {
+        rank: 1,
+        perms: vec!["kick".into()],
+        whitelist: vec![],
+        limits: Default::default(),
+    };
+    let kick = commands::apply_dm(
+        &t.app,
+        gid,
+        o,
+        (Id::new(t.base + 5), &staff),
+        ModKind::Kick,
+        Id::new(7352),
+        None,
+        None,
+        0,
+        flags,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(kick.text.contains("Skipped"), "{}", kick.text);
+    let uses = "SELECT count(*) FROM command_uses WHERE guild_id = $1";
+    assert_eq!(t.count(uses).await, 0);
     t.cleanup().await;
 }
 
