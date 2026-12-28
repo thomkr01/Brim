@@ -2152,6 +2152,7 @@ pub fn Embeds(
         if parts.ready.is_disposed() {
             return;
         }
+        let targets = format!("/api/guilds/{}/embeds/targets", g.get_value());
         // A button that does something is a Trusted Admin's to add, save and send.
         if !matches!(c["level"].as_str(), Some("admin" | "owner")) {
             return;
@@ -2169,13 +2170,7 @@ pub fn Embeds(
             }
         }
         parts.ready.set(list.clone());
-        let Ok(t) = api(
-            "GET",
-            &format!("/api/guilds/{}/embeds/targets", g.get_value()),
-            None,
-        )
-        .await
-        else {
+        let Ok(t) = api("GET", &targets, None).await else {
             return;
         };
         if parts.ready.is_disposed() {
@@ -2218,6 +2213,9 @@ pub fn Embeds(
     };
     load_chans();
     let load_sends = move |id: Value| {
+        if g.is_disposed() {
+            return;
+        }
         spawn_local(async move {
             let v = match id.as_i64() {
                 Some(n) => api("GET", &format!("{}/{n}/sends", base()), None)
@@ -2277,10 +2275,12 @@ pub fn Embeds(
         busy.set(Some(post));
         let n = opened.get_value();
         let same = move || opened.try_get_value() == Some(n);
+        // Read now: the page can be gone when the first answer comes, and the copy is still sent then.
+        let base = base();
         spawn_local(async move {
             let c = cur.get_untracked();
             let r = async {
-                let v = api("POST", &base(), Some(json!({"id": c["id"], "name": c["name"], "body": body_to_save(&c), "channel": c["channel"], "pings": c["pings"].as_str().unwrap_or("none"), "webhook": c["webhook"]}))).await?;
+                let v = api("POST", &base, Some(json!({"id": c["id"], "name": c["name"], "body": body_to_save(&c), "channel": c["channel"], "pings": c["pings"].as_str().unwrap_or("none"), "webhook": c["webhook"]}))).await?;
                 if same() {
                     let mut stored = Value::Null;
                     cur.update(|now| stored = saved(now, &c, &v));
@@ -2291,7 +2291,7 @@ pub fn Embeds(
                 // the slot shows nothing in Discord although the preview shows it.
                 let done = match post {
                     Some(0) => {
-                        let r = api("POST", &format!("{}/{id}/post", base()), Some(json!({}))).await?;
+                        let r = api("POST", &format!("{base}/{id}/post"), Some(json!({}))).await?;
                         if same() {
                             cur.update(|c| { c["message"] = r["message"].clone(); c["message_channel"] = r["message_channel"].clone(); });
                         }
@@ -2302,7 +2302,7 @@ pub fn Embeds(
                         "Sent. The new copy is in the Sent log.".to_string()
                     }
                     Some(send) => {
-                        let r = api("POST", &format!("{}/{id}/sends/{send}/edit", base()), Some(json!({}))).await?;
+                        let r = api("POST", &format!("{base}/{id}/sends/{send}/edit"), Some(json!({}))).await?;
                         load_sends(id.clone());
                         if let Some(w) = r["warning"].as_str() {
                             return Err(format!("Edited, but {}{}", w[..1].to_lowercase(), &w[1..]));

@@ -53,6 +53,9 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
     let preview = RwSignal::new(Value::Null);
     let turn = StoredValue::new(0u32);
     let load = move || {
+        if g.is_disposed() {
+            return;
+        }
         spawn_local(async move {
             let r = api("GET", &base(), None).await;
             if data.is_disposed() {
@@ -138,13 +141,13 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             return;
         }
         let id = d["id"].as_i64();
+        let (base, ch) = (base(), channel.get_untracked());
         let url = match id {
-            Some(id) => format!("{}/{id}", base()),
-            None => base(),
+            Some(id) => format!("{base}/{id}"),
+            None => base.clone(),
         };
-        let ch = channel.get_untracked();
         let make = move || {
-            let (d, url, ch) = (d.clone(), url.clone(), ch.clone());
+            let (mut d, url, base, ch) = (d.clone(), url.clone(), base.clone(), ch.clone());
             async move {
                 busy.set(true);
                 let body = json!({"name": d["name"], "menus": d["menus"]});
@@ -152,9 +155,13 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
                 let r = match (r, post) {
                     (Ok(v), true) => {
                         let pid = id.or(v["id"].as_i64()).unwrap_or(0);
-                        // A failed post leaves the saved post: the next press changes it, not a copy.
+                        // A failed post leaves the saved post: the next press changes it, not a copy, and
+                        // the list and the unsaved state show it.
                         draft.try_update(|d| d["id"] = json!(pid));
-                        api("POST", &format!("{}/{pid}/post", base()), Some(json!({"channel": ch}))).await
+                        d["id"] = json!(pid);
+                        orig.try_set(d);
+                        load();
+                        api("POST", &format!("{base}/{pid}/post"), Some(json!({"channel": ch}))).await
                     }
                     (r, _) => r,
                 };

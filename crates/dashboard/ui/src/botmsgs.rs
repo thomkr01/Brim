@@ -496,6 +496,7 @@ pub fn BotMessages(
         }
         busy.set(true);
         doing.set("kit".into());
+        let url = format!("{}/import", base());
         spawn_local(async move {
             let text = wasm_bindgen_futures::JsFuture::from(file.text())
                 .await
@@ -508,7 +509,7 @@ pub fn BotMessages(
             };
             let r = api(
                 "POST",
-                &format!("{}/import", base()),
+                &url,
                 Some(json!({"kit": kit, "apply": false})),
             )
             .await;

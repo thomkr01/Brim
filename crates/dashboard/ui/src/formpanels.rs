@@ -28,6 +28,9 @@ pub fn Panels(
     let preview = RwSignal::new(Value::Null);
     let turn = StoredValue::new(0u32);
     let load = move || {
+        if g.is_disposed() {
+            return;
+        }
         spawn_local(async move {
             match api("GET", &base(), None).await {
                 Ok(v) => {
@@ -108,7 +111,7 @@ pub fn Panels(
             Some(id) => format!("{}/{id}", base()),
             None => base(),
         };
-        let ch = channel.get_untracked();
+        let (ch, base) = (channel.get_untracked(), base());
         busy.set(true);
         spawn_local(async move {
             let r = api("POST", &url, Some(json!({"buttons": b}))).await;
@@ -126,7 +129,7 @@ pub fn Panels(
                     load();
                     api(
                         "POST",
-                        &format!("{}/{pid}/post", base()),
+                        &format!("{base}/{pid}/post"),
                         Some(json!({"channel": ch})),
                     )
                     .await
