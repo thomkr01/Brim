@@ -124,7 +124,6 @@ const HAND_WRITTEN: &[(&str, usize)] = &[
     ("dashboard/src/discord_edit.rs", 2),
     ("dashboard/src/mcp.rs", 2),
     ("dashboard/src/msghooks.rs", 1),
-    ("dashboard/src/ops.rs", 6),
     ("dashboard/src/overview.rs", 1),
     ("dashboard/src/raiders/appeal.rs", 2),
     ("dashboard/src/raiders/mod.rs", 3),

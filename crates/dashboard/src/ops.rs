@@ -816,7 +816,7 @@ fn keep(entry: String) -> Option<Fix> {
 }
 
 /// The weaker permits from before the last ownership change that still have members, as
-/// "name (<@user>, ...)": they stayed on, so the card lists them.
+/// "name (<@user> (user), ...)": they stayed on, so the card lists them.
 pub(crate) async fn weaker_permits(st: &AppState, guild: i64) -> Result<Vec<String>, ApiError> {
     let held: Vec<(String, Vec<String>)> = sqlx::query_as(
         "select p.name, array_agg(r.user_id::text order by r.user_id) from owner_handovers h
@@ -829,7 +829,7 @@ pub(crate) async fn weaker_permits(st: &AppState, guild: i64) -> Result<Vec<Stri
     .await?;
     let mut on = vec![];
     for (name, ids) in held {
-        let labels: Vec<String> = ids.iter().map(|r| format!("<@{r}>")).collect();
+        let labels: Vec<String> = ids.iter().map(brim_core::people::person).collect();
         on.push(format!("{name} ({})", labels.join(", ")));
     }
     Ok(on)
@@ -915,7 +915,7 @@ async fn handover_check(st: &AppState, guild: i64) -> Result<Vec<Check>, ApiErro
     }
     for (kind, id, permit) in roles {
         let (title, who) = match kind {
-            "member" => ("Paused permit member", format!("<@{id}>")),
+            "member" => ("Paused permit member", brim_core::people::person(&id)),
             _ => ("Paused permit role", role_label(st, guild, &id).await),
         };
         rows.push(Check {
@@ -998,7 +998,7 @@ async fn keep_staff(st: &AppState, s: &Sess, guild: i64, c: &Value, entry: Optio
                 .execute(&mut *tx)
                 .await?;
             }
-            Some(format!("the {label} <@{id}>"))
+            Some(format!("the {label} {}", brim_core::people::person(id)))
         } else if kind == "member" {
             let (user, permit) = rest.split_once(':').ok_or(ApiError::NotFound)?;
             let at = roles
@@ -1018,9 +1018,11 @@ async fn keep_staff(st: &AppState, s: &Sess, guild: i64, c: &Value, entry: Optio
             match other {
                 Some(o) if o == permit => {}
                 Some(o) => {
+                    drop(tx);
+                    let who = user_label(st, user).await;
                     return Err(ApiError::BadRequest(format!(
-                        "<@{user}> is in the permit {o} now. A person can hold only one permit."
-                    )))
+                        "{who} is in the permit {o} now. A person can hold only one permit."
+                    )));
                 }
                 None => {
                     let n = sqlx::query(
@@ -1046,7 +1048,10 @@ async fn keep_staff(st: &AppState, s: &Sess, guild: i64, c: &Value, entry: Optio
             }
             let now = chrono::Utc::now().timestamp();
             brim_core::jobs::enqueue_once(&mut *tx, guild, "permit_sync", now).await?;
-            Some(format!("<@{user}> in the permit {permit}"))
+            Some(format!(
+                "{} in the permit {permit}",
+                brim_core::people::person(user)
+            ))
         } else {
             let (role, permit) = rest.split_once(':').ok_or(ApiError::NotFound)?;
             let at = roles
@@ -1680,7 +1685,7 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
         let who = match (o.target == g, o.is_role) {
             (true, _) => "@everyone".into(),
             (_, true) => format!("<@&{}>", o.target),
-            _ => format!("<@{}>", o.target),
+            _ => brim_core::people::person(o.target),
         };
         for id in std::iter::once(ch.id).chain(synced_children(channels, ch).iter().map(|x| x.id)) {
             if crate::channel_access::locked(&st, id).await {
@@ -3015,7 +3020,7 @@ mod tests {
         );
         assert!(
             !rows[0].detail.contains("Ban Sync")
-                && rows[0].detail.contains("stay on: Mods (<@21>)")
+                && rows[0].detail.contains("stay on: Mods (<@21> (21))")
         );
         assert!(
             rows[1].detail.contains("This is the previous owner"),
@@ -3171,7 +3176,9 @@ mod tests {
         ]);
         let rows = handover_check(&st, g).await.unwrap();
         assert!(
-            rows[0].detail.contains("stay on: Mods (<@41>, <@43>)"),
+            rows[0]
+                .detail
+                .contains("stay on: Mods (<@41> (41), <@43> (43))"),
             "{}",
             rows[0].detail
         );
@@ -3180,7 +3187,7 @@ mod tests {
             (
                 "owner_handover:member:40:Admins",
                 "Paused permit member",
-                "<@40> in the permit Admins"
+                "<@40> (40) in the permit Admins"
             )
         );
         let c = json!({});

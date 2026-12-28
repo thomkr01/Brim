@@ -38,6 +38,10 @@ pub(crate) fn named(text: &str, dc: &Value) -> String {
             rest[i..=i + j].to_string()
         });
         rest = &rest[i + j + 1..];
+        // The server writes a person as `<@id> (id)`: the ID shows once.
+        if let Some(id) = tok.strip_prefix('@') {
+            rest = rest.strip_prefix(&format!(" ({id})")).unwrap_or(rest);
+        }
     }
     out.push_str(rest);
     out
@@ -684,6 +688,10 @@ mod tests {
             "an unknown role and 7 and Kim (8) and <t:1>"
         );
         assert_eq!(named("a < b", &dc), "a < b");
+        assert_eq!(
+            named("<@8> (8) and <@7> (7) in <@&2> (2)", &dc),
+            "Kim (8) and 7 in @Member (2)"
+        );
         let p = json!([{"text": "#a lets <@&2> and <@7> and <@8> write"}, {"text": "#b lets <@7> write"}]);
         assert_eq!(members_in(&p), ["7", "8"]);
     }
