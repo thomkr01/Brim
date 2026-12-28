@@ -75,10 +75,11 @@ pub(crate) async fn delete(app: &App, guild: Id<GuildMarker>, channel: Channel, 
             }
         }
     };
-    // In a task of its own, so it does not end with the event that started it.
+    // In a task of its own, so it does not end with the event that started it. Shutdown waits for
+    // it: the waiting messages are only in memory.
     if starts {
         match crate::invites::arc(app) {
-            Some(app) => drop(crate::stop::spawn(async move { work(&app, channel).await })),
+            Some(app) => crate::events::spawn_waited(async move { work(&app, channel).await }),
             None => Box::pin(work(app, channel)).await,
         }
     }
