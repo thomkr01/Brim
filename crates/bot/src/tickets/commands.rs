@@ -786,7 +786,7 @@ async fn setup(
     let cfg = app.cfg(gid.get()).await?;
     let pfx = cfg.misc.prefix.clone();
     let exists = match cfg.tickets.category {
-        Some(c) => super::category_live(app, gid, c).await?,
+        Some(c) => super::channel_live(app, gid, c).await?,
         None => false,
     };
     if exists {
@@ -801,7 +801,13 @@ async fn setup(
     if let Some(why) = crate::protecting::now(app, gid).await? {
         return say(app, ch, error(&brim_core::protect::refusal(why))).await;
     }
-    let (category, log) = make_category(app, gid, name, w == "ticketsetup").await?;
+    // A log channel the server has already stays the one in use.
+    let has_log = match cfg.tickets.log_channel {
+        Some(l) => super::channel_live(app, gid, l).await?,
+        None => false,
+    };
+    let new_log = w == "ticketsetup" && !has_log;
+    let (category, log) = make_category(app, gid, name, new_log).await?;
     let log = log.map(|l| l.to_string());
     let done = if w == "category" {
         "reply.ticket.category_made".into()
@@ -948,6 +954,56 @@ mod tests {
         assert_eq!(t.calls(&format!("POST /guilds/{gid}/channels")), 0);
         assert_eq!(t.calls("Brim is protecting the server now"), 3);
         t.app.panic_runs.lock().unwrap().remove(&gid.get());
+        t.cleanup().await;
+    }
+
+    /// A log channel that is there stays the one in use; one that is gone is made again.
+    #[tokio::test]
+    async fn ticket_setup_keeps_the_log_channel_in_use() {
+        let Some(t) = crate::test_support::T::new(818).await else {
+            return;
+        };
+        let gid = t.g(0);
+        let msg: Message = serde_json::from_value(json!({"id": "5", "channel_id": "601",
+            "guild_id": gid.to_string(), "content": "t!",
+            "author": {"id": t.owner().to_string(), "username": "o", "discriminator": "0", "avatar": null},
+            "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
+            "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
+            "embeds": [], "components": [], "pinned": false, "type": 0}))
+        .unwrap();
+        let msg = MessageCreate {
+            channel_type: None,
+            message: msg,
+        };
+        for there in [true, false] {
+            let cfg = json!({"tickets": {"enabled": true, "log_channel": "602"}});
+            t.exec("DELETE FROM guild_config WHERE guild_id = $1").await;
+            t.exec("DELETE FROM guild_owners WHERE guild_id = $1").await;
+            t.server_config(0, t.owner(), cfg).await;
+            t.app.forget_cfg(gid.get());
+            t.set(|m| {
+                let mut l = crate::test_support::Live::new(gid.get(), t.owner(), 8);
+                l.channel(601, json!({"name": "chat"}));
+                if there {
+                    l.channel(602, json!({"name": "my-log"}));
+                } else {
+                    m.gone_channels = vec![602];
+                }
+                m.next_channel = t.base + 50;
+                m.live.insert(gid.get(), l);
+                m.members
+                    .insert((gid.get(), crate::test_support::ME), vec![]);
+            });
+            t.app.invalidate_guild(gid);
+            on_message(&t.app, &msg, gid, Some("ticketsetup"))
+                .await
+                .unwrap();
+            t.app.forget_cfg(gid.get());
+            let cfg = t.app.cfg(gid.get()).await.unwrap();
+            let tk = &cfg.tickets;
+            assert!(tk.category.is_some());
+            assert_eq!(tk.log_channel == Some(Id::new(602)), there);
+        }
         t.cleanup().await;
     }
 

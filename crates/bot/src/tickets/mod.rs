@@ -269,7 +269,7 @@ async fn logs_category(app: &App, gid: Id<GuildMarker>) -> Result<Id<ChannelMark
 /// so turning Tickets on is all the setup a server needs. Returns the category.
 /// False when Discord says the saved category is gone (10003) or it is in another server. The cache can miss a
 /// category the dashboard made a moment ago, so a miss asks Discord.
-pub(crate) async fn category_live(
+pub(crate) async fn channel_live(
     app: &App,
     gid: Id<GuildMarker>,
     c: Id<ChannelMarker>,
@@ -331,7 +331,7 @@ pub async fn ensure_category(app: &App, gid: Id<GuildMarker>) -> Result<Option<I
         return Ok(None);
     }
     if let Some(c) = t.category {
-        if category_live(app, gid, c).await? {
+        if channel_live(app, gid, c).await? {
             return Ok(Some(c));
         }
     }

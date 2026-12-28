@@ -305,7 +305,7 @@ pub(crate) async fn open(
     }
     // A deleted or full panel category must not stop every ticket: use the ticket category.
     let own = match p.category {
-        Some(c) if category_live(app, gid, c).await? => Some(c),
+        Some(c) if channel_live(app, gid, c).await? => Some(c),
         gone => {
             if let Some(old) = gone {
                 tracing::warn!(%gid, panel = %p.id, %old, "panel category is gone, ticket made in the ticket category");

@@ -23,7 +23,7 @@ Nothing noticed a catch channel deleted in Discord: no Overview row and no fix, 
 
 ### A deleted panel category stopped every ticket of that panel.
 
-`panel::open` and `public::ensure` used the saved category id as is, so after staff deleted it every create failed with a vague error. *Avoid:* as in "A saved id can point at something deleted": `tickets::category_live` (cache, then Discord, only 10003 is gone) before using a panel category, else the ticket category through `ensure_category`, which `public::ensure` also calls.
+`panel::open` and `public::ensure` used the saved category id as is, so after staff deleted it every create failed with a vague error. *Avoid:* as in "A saved id can point at something deleted": `tickets::channel_live` (cache, then Discord, only 10003 is gone) before using a panel category, else the ticket category through `ensure_category`, which `public::ensure` also calls.
 
 ### A role id saved in the config can point at a role deleted in Discord.
 
