@@ -81,6 +81,10 @@ A list keyed by id draws a known row once. After a second Load, a reverted actio
 The Message Builder types on the message itself (`contenteditable`). A view that reads the whole message rebuilds every box on each key, and setting a box's HTML while it has focus puts the cursor at the start.
 *Avoid:* rebuild the editor only from a `Memo` of the message's shape (embeds, fields, inline flags, buttons per row), never from the text. Each box (`Ed` in `embeds.rs`) writes its HTML only while it lacks focus and only when the text differs. The box handles Paste and Enter, so no other page's HTML gets in.
 
+### Each key in the name of a message read its rules again
+
+The Automation tab of a message followed a derived signal over the whole message, so each key in the name sent four requests, and the answer wrote over a tag that was being typed. *Avoid:* an effect that sends a request follows a `Memo` of only the id and the version. Test: none, it needs a browser.
+
 ### Emptying a text box stopped the page
 
 The editor showed the text above the embed only while it had text. When a person deleted the last character, the page removed the box inside its own input event, and the page stopped with `unreachable`.

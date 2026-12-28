@@ -1204,9 +1204,18 @@ impl RuleList {
             cur,
             msg,
         };
-        Effect::new(move |_| {
-            embed.track();
-            l.load()
+        // A saved change of the message can stop a rule, so the version counts too. A memo: a key typed in the name of
+        // the message sends nothing.
+        let shown = Memo::new(move |_| cur.with(|c| (c["id"].as_i64(), c["version"].clone())));
+        Effect::new(move |was: Option<Option<i64>>| {
+            let (id, _) = shown.get();
+            // The rows of another message must not stay when the read fails.
+            if was.is_some_and(|was| was != id) {
+                l.read.set(false);
+                l.rows.set(vec![]);
+            }
+            l.load();
+            id
         });
         l
     }

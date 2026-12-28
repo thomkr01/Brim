@@ -11,7 +11,8 @@ pub fn tag_tab(
     rank: Signal<u8>,
     msg: Msg,
 ) -> impl IntoView {
-    let embed = Signal::derive(move || cur.with(|c| c["id"].as_i64()));
+    // A memo: an edit of the message, such as its name, must not read the tag again over what is typed.
+    let embed = Memo::new(move |_| cur.with(|c| c["id"].as_i64()));
     let url = StoredValue::new(base);
     let url = move || {
         embed
