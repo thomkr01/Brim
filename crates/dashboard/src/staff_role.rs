@@ -154,6 +154,7 @@ async fn set(
     Json(b): Json<Body>,
 ) -> Res {
     require(&st, &s, guild, Level::Owner, true).await?;
+    crate::sections::not_protecting(&st, guild).await?;
     match b.on {
         true => on(&st, &s, guild, b.role.as_deref()).await,
         false => off(&st, &s, guild).await,
@@ -964,5 +965,42 @@ mod tests {
                 && strip < delete,
             "{calls:?}"
         );
+    }
+
+    /// While Brim protects the server, the switch is refused both ways before any Discord call.
+    #[tokio::test]
+    async fn the_switch_waits_while_brim_protects() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_961_000_000).await else {
+            return;
+        };
+        sqlx::query("insert into scheduled_jobs (guild_id, kind, payload, run_at) values ($1, 'nuke_revert', '{}', now())")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        for on in [true, false] {
+            let b = serde_json::from_value(json!({"on": on})).unwrap();
+            let sess = Sess {
+                id: String::new(),
+                user_id: s.user_id,
+                username: String::new(),
+                access_token: String::new(),
+                stepped_up: true,
+                step_up_guild: Some(g),
+                csrf: String::new(),
+            };
+            let got = super::set(
+                axum::extract::State(st.clone()),
+                sess,
+                axum::extract::Path(g),
+                Json(b),
+            )
+            .await;
+            assert!(
+                format!("{got:?}").contains("protecting the server"),
+                "{got:?}"
+            );
+        }
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 }

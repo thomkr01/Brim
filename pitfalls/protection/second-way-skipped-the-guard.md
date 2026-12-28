@@ -21,6 +21,10 @@ Seen: Channel Setup and Auto Setup, joins and verification, panic mode and lockd
 
 Accepting an appeal unbanned during panic mode while the bot refused `t!unban`, and the dashboard's own Discord client bypassed the `commands::gated` rate limit. *Avoid:* a dashboard path that does what a mod command does checks the lock (`appeals::mod_lock`, from the pending `panic_end` job; only owners, Extra Owners and Trusted Admins pass) and runs as a bot job through the command's own code, not a copy. The accept is the bot job `appeal_accept` -> `appeals::accept_job`, which runs the log button's `decide` (permit, panic lock, rate limit (a breach quarantines), lift, undo, verdict). The dashboard keeps its checks only to answer early, and a refusal is posted in the appeal log. `panic::start` saves the job (without unlock) before its slow category calls, rewrites its payload after each opened category (`end_payload`) so a crash leaves a job that closes what was opened, and deletes it when the start is undone.
 
+### A dashboard switch changed roles while Brim protected the server.
+
+The Staff role switch and "New role" of a reaction roles menu did not ask the protection rule, which every other setup asks. So they changed roles and channel access during an attack or a restore. *Avoid:* a route that makes or changes a role or channel calls `sections::not_protecting` after its permit check. Tests: `the_switch_waits_while_brim_protects`, `no_role_is_made_while_brim_protects`.
+
 ### A kick by a Discord AutoMod rule had no case
 
 Warn and timeout by such a rule made a case, but kick and ban borrowed the way of the Join Gate: no case, and a log under the wrong name.

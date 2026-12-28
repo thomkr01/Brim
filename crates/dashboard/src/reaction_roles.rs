@@ -366,6 +366,7 @@ async fn create_role(
     Json(b): Json<RoleIn>,
 ) -> Res {
     writer(&st, &s, guild).await?;
+    crate::sections::not_protecting(&st, guild).await?;
     let name = b.name.trim();
     if name.is_empty() || name.chars().count() > 100 {
         return Err(bad("Give the role a name of 1 to 100 letters."));
@@ -704,5 +705,25 @@ mod tests {
             vec![],
         );
         assert!(one["keep"].is_null() && one["fix"].is_null());
+    }
+
+    /// A menu's new role is not made while Brim protects the server.
+    #[tokio::test]
+    async fn no_role_is_made_while_brim_protects() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_962_000_000).await else {
+            return;
+        };
+        sqlx::query("insert into scheduled_jobs (guild_id, kind, payload, run_at) values ($1, 'nuke_revert', '{}', now())")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let b = serde_json::from_value(json!({"name": "Red"})).unwrap();
+        let got = create_role(State(st.clone()), s, Path(g), Json(b)).await;
+        assert!(
+            format!("{got:?}").contains("protecting the server"),
+            "{got:?}"
+        );
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 }
