@@ -17,6 +17,10 @@ Ban Sync laid a copy over a shorter local temp ban and took the ban's reason as 
 
 A softban is a ban and an unban, with no check that the target is in the server. *Avoid:* `apply_dm` refuses a softban of someone who is not a member ("use ban").
 
+### A timeout set in the Discord app was made long again by an older renewal
+
+A timeout longer than 28 days is renewed by a job. Only a lift in the Discord app ended that job, so a new, shorter timeout set there was renewed for the time of the old one. *Avoid:* the newest punishment counts: a new timeout in the audit log drops the older renewal as a lift does (`modstats::drop_older_jobs`). Test: `a_lift_in_discord_drops_the_older_job`.
+
 ### An automatic timeout shortened a longer one.
 
 Automod, warn thresholds, Join Gate and heat panic set `communication_disabled_until` to now plus their own length, so a 5-minute strike timeout replaced a 7-day staff timeout, and a long timeout's renewal lost to the next spam message. Root cause: "time out for X" was written as "the timeout ends in X", whatever ran before.

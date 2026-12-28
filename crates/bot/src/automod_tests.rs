@@ -1895,10 +1895,10 @@ async fn a_lift_in_discord_drops_the_older_job() {
     let Some(t) = T::new(319).await else { return };
     let (gid, user) = (t.g(0), t.base + 5);
     t.server_config(0, t.owner(), json!({})).await;
-    let entry = |kind: u16, by: u64, at_ms: i64| {
+    let entry = |(kind, value): (u16, &str), by: u64, at_ms: i64| {
         let changes = match kind {
             24 => {
-                json!([{"key": "communication_disabled_until", "old_value": "2099-01-01T00:00:00+00:00"}])
+                json!([{"key": "communication_disabled_until", value: "2099-01-01T00:00:00+00:00"}])
             }
             _ => json!([]),
         };
@@ -1917,7 +1917,12 @@ async fn a_lift_in_discord_drops_the_older_job() {
             .unwrap()
     };
     let now = now_ms();
-    for (kind, entry_kind) in [("unban", 23), ("timeout_renew", 24)] {
+    // A new timeout replaces the older one just as a lift does.
+    for (kind, entry_kind) in [
+        ("unban", (23, "")),
+        ("timeout_renew", (24, "old_value")),
+        ("timeout_renew", (24, "new_value")),
+    ] {
         let job = json!({"user": user, "until_secs": now / 1000 + 999_999});
         let at = now / 1000 + 9_999;
         brim_core::jobs::enqueue(&t.app.pool, gid.get() as i64, kind, job, at)

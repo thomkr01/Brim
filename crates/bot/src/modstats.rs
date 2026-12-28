@@ -130,7 +130,7 @@ async fn drop_older_jobs(app: &App, e: &AuditLogEntry, kind: &str) -> Result<()>
     let kinds: &[&str] = match kind {
         "ban" => crate::scheduler::BANNED,
         "unban" => &["unban"],
-        "untimeout" => &["timeout_renew"],
+        "timeout" | "untimeout" => &["timeout_renew"],
         _ => return Ok(()),
     };
     let (Some(gid), Some(target)) = (e.guild_id, e.target_id) else {
