@@ -341,7 +341,9 @@ pub async fn guilds(State(st): State<AppState>, s: Sess) -> Res {
             .bind(s.user_id)
             .fetch_all(&st.db)
             .await?;
-    for id in held {
+    // A claim outlives Brim's stay: such a server has no level to read.
+    let stayed = self::bot_in(&st.db, &held).await?;
+    for id in held.into_iter().filter(|i| stayed.contains(i)) {
         if out
             .iter()
             .any(|g| g["id"].as_str() == Some(id.to_string().as_str()))
@@ -4325,6 +4327,60 @@ pub(crate) mod g3_handler_tests {
     }
 
     /// A rollback runs the save's id check: an old version naming another server's channel is refused.
+    /// A rescue claim on a server Brim has left does not take the whole server list down.
+    #[tokio::test]
+    async fn a_held_server_brim_left_does_not_fail_the_server_list() {
+        let Some((mut st, s, g)) = setup(9_908_000_000).await else {
+            return;
+        };
+        let gone = g + 1;
+        let mock = axum::Router::new().route(
+            "/users/@me/guilds",
+            axum::routing::get(|| async { axum::Json(json!([])) }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, mock).await });
+        for id in [g, gone] {
+            sqlx::query(
+                "insert into rescue_owners (server_id, user_id, discord_owner) values ($1, 7, 8)
+                 on conflict do nothing",
+            )
+            .bind(id)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "insert into guild_owners (guild_id, owner_id) values ($1, 7) on conflict do nothing",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let out = guilds(State(st.clone()), s).await.unwrap().0;
+        let ids: Vec<&str> = out
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|g| g["id"].as_str())
+            .collect();
+        assert_eq!(ids, [g.to_string()]);
+        for table in [
+            "rescue_owners where server_id",
+            "guild_owners where guild_id",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "delete from {table} in ($1, $2)"
+            )))
+            .bind(g)
+            .bind(gone)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn rollback_refuses_ids_of_other_servers() {
         let Some((mut st, s, g)) = setup(9_884_100_000).await else {
