@@ -11,3 +11,7 @@ Seen: web app.
 ### "Asked" stayed on a row
 
 **"Asked" stayed on a row**; a webhook feed turned on kept `asked = 'check'` for ever. *Avoid:* the page reads the list again every 10 s while a feed waits; the server sets a check only on feeds it reads and hides `asked` on webhook rows.
+
+### One failed read ended the reads of the Feeds page
+
+The next read was planned only when the list changed, so one failed read left "Checking the feed" on the row. *Avoid:* a failed read of a poll plans the next one too. Test: none, it needs a browser.

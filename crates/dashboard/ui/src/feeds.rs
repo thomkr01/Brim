@@ -277,7 +277,11 @@ pub fn Feeds(guild: String) -> impl IntoView {
                 }
                 // A failed first load must not show the loading sign for ever.
                 Err(e) if feeds.with_untracked(Option::is_none) => failed.set(Some(e)),
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    msg.err(e);
+                    // Runs the effect below again, so that one failed read does not end the reads.
+                    feeds.update(|_| {});
+                }
             }
         })
     };
