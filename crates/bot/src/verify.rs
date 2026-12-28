@@ -2537,7 +2537,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                     .flags(MessageFlags::EPHEMERAL)
                     .await?;
             } else {
-                count(app, gid, "verify_failed", "captcha", (!spent).into());
+                count(app, gid, "verify_failed", "captcha", 1);
                 let key = if spent {
                     "verify.spent"
                 } else {
@@ -2559,6 +2559,47 @@ mod way_in_tests;
 
 #[cfg(test)]
 mod tests {
+    /// The answer that kills a captcha is a failed answer too.
+    #[tokio::test]
+    async fn the_last_wrong_captcha_answer_is_counted() {
+        let Some(t) = crate::test_support::T::new(45).await else {
+            return;
+        };
+        t.server_config(0, t.owner(), serde_json::json!({})).await;
+        let gid = t.g(0);
+        let user = t.base + 5;
+        t.exec("DELETE FROM stat_daily WHERE guild_id = $1").await;
+        let later = (crate::app::now_secs() + 600) * 1000;
+        t.app.captchas.lock().unwrap().insert(
+            (gid.get(), user),
+            ("right".into(), later, super::MAX_TRIES - 1),
+        );
+        let form = serde_json::from_value(serde_json::json!({
+            "id": "5", "application_id": "1", "type": 5, "token": "tok", "version": 1,
+            "guild_id": gid.to_string(), "channel_id": "1",
+            "data": {"custom_id": format!("{}{gid}", super::CODE), "components": []},
+            "member": {"user": {"id": user.to_string(), "username": "u", "discriminator": "0", "avatar": null},
+                "roles": [], "joined_at": "2020-01-01T00:00:00.000000+00:00",
+                "deaf": false, "mute": false, "flags": 0, "permissions": "0"},
+            "entitlements": [], "authorizing_integration_owners": {}, "attachment_size_limit": 8388608
+        }))
+        .unwrap();
+        assert!(super::handle(&t.app, &form).await.unwrap());
+        let mut n = 0;
+        for _ in 0..100 {
+            n = t
+                .count("SELECT coalesce(sum(n), 0)::bigint FROM stat_daily WHERE guild_id = $1 AND kind = 'verify_failed'")
+                .await;
+            if n > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(n, 1);
+        t.exec("DELETE FROM stat_daily WHERE guild_id = $1").await;
+        t.cleanup().await;
+    }
+
     #[test]
     fn a_match_says_how_it_matched() {
         let how = |n: &[u64], b: &[u64], d: &[u64]| super::how(n, b, d);
