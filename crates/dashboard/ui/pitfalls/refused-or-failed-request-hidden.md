@@ -103,3 +103,7 @@ While a setup runs, the Overview reads the score again every 20 seconds. The tim
 ### The reload after an action removed its message
 
 Appeals said "Sent to the bot" and then loaded the list, and a good load cleared the message at once. *Avoid:* a load clears a message only where the person asked for another list (a filter or a page), never in its good branch. Test: none, it needs a browser.
+
+### The Staff role popup said "0 members" after a failed count
+
+A failed read became an empty answer, and the question to turn the role off stated wrong facts. *Avoid:* no `unwrap_or_default` on an answer that a text states. Test: none, it needs a browser.

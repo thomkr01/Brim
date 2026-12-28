@@ -493,12 +493,15 @@ pub fn StaffRole(
             if now {
                 // Live numbers, read when the popup opens.
                 spawn_local(async move {
-                    let v = api("GET", &format!("/api/guilds/{g2}/staff-role"), None)
-                        .await
-                        .unwrap_or_default();
+                    let v = api("GET", &format!("/api/guilds/{g2}/staff-role"), None).await;
                     if msg.text_disposed() {
                         return;
                     }
+                    // Without the numbers the question would say that nobody loses the role.
+                    let v = match v {
+                        Ok(v) => v,
+                        Err(e) => return msg.err(format!("The Staff role could not be read, so it stays on. Try again: {e}")),
+                    };
                     ask(
                         Ask::new("Turn the Staff role off?")
                             .text(off_text(&v))
