@@ -741,14 +741,15 @@ pub async fn update(pool: &PgPool, guild: i64, id: i64, s: &Setup) -> Result<Res
         return Ok(Err(p));
     }
     let mut tx = pool.begin().await?;
-    let old: Option<(_, _, bool)> = sqlx::query_as(
-        "SELECT opens_at, closes_at, open FROM forms WHERE id = $1 AND guild_id = $2 FOR UPDATE",
+    let old: Option<(_, _, bool, String)> = sqlx::query_as(
+        "SELECT opens_at, closes_at, open, kind FROM forms
+         WHERE id = $1 AND guild_id = $2 FOR UPDATE",
     )
     .bind(id)
     .bind(guild)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((opened, closed, was_open)) = old else {
+    let Some((opened, closed, was_open, kind)) = old else {
         return Ok(Ok(false));
     };
     // Off stays off: no open job may turn on a form staff switched off.
@@ -773,10 +774,32 @@ pub async fn update(pool: &PgPool, guild: i64, id: i64, s: &Setup) -> Result<Res
     .bind(closes)
     .execute(&mut *tx)
     .await?;
+    if kind == Kind::Application.as_str() && s.kind == Kind::Form {
+        collect_waiting(&mut tx, guild, id).await?;
+    }
     queue_times(&mut tx, guild, id, (opened, closed), (opens, closes)).await?;
     channel::queue(&mut tx, guild, id).await?;
     tx.commit().await?;
     Ok(Ok(true))
+}
+
+/// A form that only collects has nothing to decide: what waited is collected, and each review
+/// post is drawn again without its buttons.
+async fn collect_waiting(tx: &mut sqlx::PgConnection, guild: i64, form: i64) -> Result<()> {
+    let posted: Vec<(i64, Option<i64>)> = sqlx::query_as(
+        "UPDATE form_responses SET status = 'collected'
+         WHERE form_id = $1 AND guild_id = $2 AND status = 'open'
+         RETURNING id, review_msg",
+    )
+    .bind(form)
+    .bind(guild)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, _) in posted.iter().filter(|p| p.1.is_some_and(|m| m > 0)) {
+        let p = serde_json::json!({"id": id});
+        crate::jobs::enqueue(&mut *tx, guild, DECIDED_JOB, p, Utc::now().timestamp()).await?;
+    }
+    Ok(())
 }
 
 /// The open or close job. A job whose time was changed or removed since it was queued does nothing.

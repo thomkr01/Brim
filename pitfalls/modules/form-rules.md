@@ -28,6 +28,12 @@ One post for each response is fine for a few and wrong for hundreds. *Avoid:* ab
 
 `/api/form/{guild}/{form}/members` checked only that the person was in the server. A quarantined, timed-out or unverified member, a member the form's rules refuse, or anyone on a closed form could list member names with Brim's token. *Avoid:* every website route that reads Discord for a form runs the same checks as the page: `facts`, `store::can_start(.., Via::Web)`, then `outcast_block` for a quarantined person. A banned person counts as @everyone for the channel list (`perms_in` gets no member).
 
+### Waiting applications stayed after the form changed its kind
+
+A form changed to "Only collect" kept its open responses: the list counted them as waiting, and nothing could decide, withdraw or prune them.
+*Avoid:* a change of kind moves the rows to a status that the new kind has, in the same transaction, and draws their posts again.
+*Check:* `a_change_to_only_collect_ends_the_waiting_applications` (crates/core/src/forms/tests.rs).
+
 ### Website buttons could push form buttons off a panel.
 
 `panel_message` cut the button list at 25 after it added a website button next to each form. A later "Website on" for many forms dropped the last form buttons without a warning. *Avoid:* form buttons come first; website buttons use only the room that is left.

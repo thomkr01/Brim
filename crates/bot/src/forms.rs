@@ -1170,12 +1170,12 @@ pub(crate) async fn decided_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> R
     let Some(r) = store::review(&app.pool, gid.get() as i64, id).await? else {
         return Ok(());
     };
-    if !["accepted", "denied", "withdrawn"].contains(&r.status.as_str()) {
+    if !["accepted", "denied", "withdrawn", "collected"].contains(&r.status.as_str()) {
         return Ok(());
     }
     edit_post(app, gid, &r).await?;
-    // The member withdrew it themselves: no DM.
-    if r.status == "withdrawn" {
+    // The member withdrew it themselves, or the form only collects now: no DM.
+    if ["withdrawn", "collected"].contains(&r.status.as_str()) {
         return Ok(());
     }
     let Some(user) = r.user_id.and_then(|u| Id::new_checked(u as u64)) else {
@@ -1889,6 +1889,19 @@ mod tests {
             1,
             "one summary line"
         );
+        // Changed to "Only collect": a waiting post is drawn again, and no DM says anything.
+        let (edits, dms) = (t.calls("PATCH"), t.calls("POST /channels/77/messages"));
+        let mut only = s.clone();
+        only.kind = brim_core::forms::Kind::Form;
+        store::update(&t.app.pool, gid.get() as i64, form, &only)
+            .await
+            .unwrap()
+            .unwrap();
+        decided_job(&t.app, gid, &json!({"id": ids[1]}))
+            .await
+            .unwrap();
+        assert_eq!(t.calls("PATCH") - edits, 1);
+        assert_eq!(t.calls("POST /channels/77/messages"), dms);
     }
 
     #[tokio::test]

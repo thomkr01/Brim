@@ -1095,6 +1095,53 @@ async fn a_member_withdraws_a_waiting_application() {
     clean(&pool, gid).await;
 }
 
+/// "Only collect" has nothing to decide: what waits is collected, and its review post is drawn
+/// again without the buttons.
+#[tokio::test]
+async fn a_change_to_only_collect_ends_the_waiting_applications() {
+    let Some((pool, gid)) = db(26).await else {
+        return;
+    };
+    let mut s = staff();
+    let id = create(&pool, gid, 9, &s).await.unwrap().unwrap();
+    let mut ids = vec![];
+    for user in [5_000_000_003, 5_000_000_004] {
+        let me = facts(user, &[]);
+        let Sent::New { id: rid, .. } = send(&pool, gid, id, &me, &staff_answers(), &s.body.hash())
+            .await
+            .unwrap()
+        else {
+            panic!("sent")
+        };
+        ids.push(rid);
+    }
+    // Only the first has a review post.
+    set(
+        &pool,
+        "UPDATE form_responses SET review_msg = 7, review_channel = 8 WHERE id = $1",
+        ids[0],
+    )
+    .await;
+    s.kind = Kind::Form;
+    assert_eq!(update(&pool, gid, id, &s).await.unwrap(), Ok(true));
+    for rid in &ids {
+        assert_eq!(
+            review(&pool, gid, *rid).await.unwrap().unwrap().status,
+            "collected"
+        );
+    }
+    let jobs: Vec<i64> = sqlx::query_scalar(
+        "SELECT (payload->>'id')::bigint FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2",
+    )
+    .bind(gid)
+    .bind(DECIDED_JOB)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(jobs, [ids[0]]);
+    clean(&pool, gid).await;
+}
+
 #[tokio::test]
 async fn many_waiting_responses_get_one_summary() {
     let Some((pool, gid)) = db(22).await else {
