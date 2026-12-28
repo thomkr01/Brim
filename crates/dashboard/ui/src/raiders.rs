@@ -83,6 +83,10 @@ fn evidence(e: &Value) -> impl IntoView {
     </table> }
 }
 
+/// Account -> the category picked and the note typed on its Queue card. The cards are drawn again
+/// after each read.
+type Typed = std::collections::HashMap<String, (String, String)>;
+
 /// The bot owner's review: Queue, Listed and Appeals. Every decision needs 2FA.
 #[component]
 pub fn RaiderReview() -> impl IntoView {
@@ -93,13 +97,15 @@ pub fn RaiderReview() -> impl IntoView {
         ("listed", "Listed"),
         ("appeals", "Appeals"),
     ];
+    // Kept here, so another tab and back does not drop them.
+    let typed = StoredValue::new(Typed::default());
     view! {
         <Head guild=String::new() page="Brim".into() big="Raider List".into() />
         <PageTabs tabs=tabs.map(|(k, t)| Tab::state(k, t)).to_vec() active=Signal::derive(move || tab.get().to_string()) on_pick=Callback::new(move |k| tab.set(k)) />
         {move || match tab.get() {
             "listed" => view! { <Listed msg need /> }.into_any(),
             "appeals" => view! { <Appeals msg need /> }.into_any(),
-            _ => view! { <Queue msg need /> }.into_any(),
+            _ => view! { <Queue msg need typed /> }.into_any(),
         }}
         <Toast msg />
     }
@@ -139,7 +145,7 @@ fn decide(
 }
 
 #[component]
-fn Queue(msg: Msg, need: RwSignal<bool>) -> impl IntoView {
+fn Queue(msg: Msg, need: RwSignal<bool>, typed: StoredValue<Typed>) -> impl IntoView {
     let (rows, set_rows) = signal(Vec::<Value>::new());
     let (loaded, page) = (RwSignal::new(false), RwSignal::new(0i64));
     let load = move || {
@@ -149,8 +155,6 @@ fn Queue(msg: Msg, need: RwSignal<bool>) -> impl IntoView {
         fetch_page("/api/raiders/queue?page=".into(), page, set_rows, msg, loaded)
     };
     load();
-    // Account -> the picked category and the typed note: the cards are drawn again after each read.
-    let typed = StoredValue::new(std::collections::HashMap::<String, (String, String)>::new());
     view! {
         <p class="muted">"Automatic listings that wait for your check come first, then pending entries with the most different owners."</p>
         <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"Nothing to review."</p></Show>

@@ -185,6 +185,27 @@ const run = async (browser) => {
     check(await gone(win), 'Discard left the giveaway window open');
   });
 
+  // A tab press drops what is under the row, so it asks first.
+  await part('another tab', async () => {
+    await open(`${G}/giveaways`);
+    const tab = (name) => page.locator('main .tabs button', { hasText: name });
+    const box = page.locator('main input[type=checkbox]').first();
+    await tab('Settings').click();
+    await box.waitFor();
+    const was = await box.isChecked();
+    await box.click();
+    await tab('Settings').click();
+    await quiet('the open tab again');
+    check((await box.isChecked()) !== was, 'the open tab again dropped the change');
+    await tab('Giveaways').click();
+    await asks('a tab with a changed setting');
+    await answer('Cancel');
+    check((await box.isChecked()) !== was, 'Cancel on the question dropped the setting');
+    await tab('Giveaways').click();
+    await answer('Discard changes');
+    check(await shows(button('Start a giveaway'), 3000), 'Discard did not open the tab');
+  });
+
   // Text that only Send sends: the question offers no send.
   await part('text to send', async () => {
     psql('delete from raider_appeals where user_id = 200000000000000001');

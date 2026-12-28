@@ -35,6 +35,13 @@ Logging, Catch and Tickets setups rebuild the form from the server after running
 
 The chip "Pick a channel" wrote the mode again and cleared the channel with it. *Avoid:* a press on the chosen chip changes nothing. Test: none, it needs a browser.
 
+### A tab press dropped the changes with no question
+
+A tab press disposed what was under the row, and its guard with it. On Giveaways, Greetings and Reaction roles the settings changes were gone, and on Forms > Panels the panel being made. The leave guard only saw address changes.
+
+*Avoid:* `PageTabs` asks through `guard::tab` for every guard made under its row, so a page adds nothing. A hand-built tab row does not.
+*Check:* `tools/ui-guard.mjs`, and part "another tab" of `tests/e2e/unsaved.js`.
+
 ### A window closed and dropped the changes with no question
 
 The leave guard knew the pages with a save bar. A window or a card with its own Save and Cancel only switched itself off on Cancel, Escape, another row or another tab, so what was typed was gone.

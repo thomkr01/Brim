@@ -2676,7 +2676,7 @@ pub fn Embeds(
             </div>
             <PageTabs tabs=vec![Tab::state("message", "Message").icon("edit"), Tab::state("automate", "Automation").icon("clock"), Tab::state("send", "Send").icon("send")]
                 active=Signal::derive(move || tab.get().to_string())
-                on_pick=Callback::new(move |k| crate::guard::leave_editors(move || { pop.set(None); parts.sub.set(None); answer.set(None); tab.set(k) })) />
+                on_pick=Callback::new(move |k| { pop.set(None); parts.sub.set(None); answer.set(None); tab.set(k) }) />
             {move || match tab.get() {
                 "send" => send_tab().into_any(),
                 "automate" => automate_tab().into_any(),

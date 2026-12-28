@@ -11,7 +11,7 @@ use std::{
 
 struct G {
     id: usize,
-    /// A window or card inside a page: another tab of the page drops it.
+    /// A window or card inside a page: opening another item in its place drops it.
     inner: Cell<bool>,
     /// Set for edits that only their own button may send: leaving cannot save them.
     unsent: RefCell<Option<Unsent>>,
@@ -156,12 +156,27 @@ pub fn leave(then: impl FnOnce() + 'static) {
     ask_first(dirty(), true, then);
 }
 
-/// [`leave`] for what stays on the same page, such as another tab: it asks for the page's open
+/// [`leave`] for what stays on the same page, such as another item: it asks for the page's open
 /// editors only.
 pub fn leave_editors(then: impl FnOnce() + 'static) {
     let mut live = dirty();
     live.retain(|g| g.inner.get());
     ask_first(live, false, then);
+}
+
+/// Taken where a tab row is built: the guards made after it belong to what is under the row.
+pub fn mark() -> usize {
+    NEXT.get()
+}
+
+/// A press on a tab of the row with `mark`: asks for what is under the row, which the press
+/// builds anew. A press on the open tab (`same`) does nothing while something there is unsaved.
+pub fn tab(mark: usize, same: bool, then: impl FnOnce() + 'static) {
+    let mut live = dirty();
+    live.retain(|g| g.id >= mark);
+    if !same || live.is_empty() {
+        ask_first(live, false, then)
+    }
 }
 
 /// `page`: the whole page is left, so a save that leaves more to save asks again.

@@ -1531,6 +1531,8 @@ pub fn PageTabs(
     #[prop(optional, into)] on_pick: Option<Callback<&'static str>>,
 ) -> impl IntoView {
     let row = NodeRef::<leptos::html::Div>::new();
+    // A tab press drops the edits under the row, so it asks first (guard.rs).
+    let under = crate::guard::mark();
     // The orange underline slides to the open tab (translateX for its place, its real width for its length, style.css
     // `.tabs::after`) and the content below fades in (opacity only).
     // The row stays while its tabs switch (main.rs router); a row built new puts its underline in place with no motion.
@@ -1621,7 +1623,7 @@ pub fn PageTabs(
                 let ro = t.read_only.is_some();
                 match t.href {
                     Some(h) => view! { <a class:on=on class:ro=ro title=t.read_only aria-current=move || on().then_some("page") href=h>{ico}{t.label}</a> }.into_any(),
-                    None => view! { <button class:on=on aria-pressed=move || on().to_string() on:click=move |_| if let Some(f) = on_pick { f.run(key) }>{ico}{t.label}</button> }.into_any(),
+                    None => view! { <button class:on=on aria-pressed=move || on().to_string() on:click=move |_| if let Some(f) = on_pick { crate::guard::tab(under, active.get_untracked() == key, move || f.run(key)) }>{ico}{t.label}</button> }.into_any(),
                 }
             }).collect_view()}
         </div>

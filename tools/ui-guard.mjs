@@ -4,6 +4,7 @@
 // - src/*.rs with a Save, Create, Apply or Send button registers with the leave guard (guard.rs).
 // - A Cancel or Close button, and a window's `close`, does not only switch a signal off: it goes
 //   through the guard's `Editor::close` (or a function that does).
+// - A press on a tab of a `PageTabs` row (common.rs) goes through `guard::tab`, which asks first.
 // - What counts as unsaved is asked of same.rs (`same`, `same_draft`), never of a plain `!=`: that calls
 //   a list in another order or a value set back a change (crates/dashboard/ui/pitfalls/unsaved-shown-wrong.md).
 // A place with nothing to lose is listed below with the reason.
@@ -91,6 +92,10 @@ for (const file of readdirSync(src).filter((f) => f.endsWith('.rs') && !['common
     }
   });
 }
+// The one tab row: what is under it is built anew by a press.
+const common = readFileSync(new URL('common.rs', src), 'utf8');
+const row = common.slice(common.indexOf('pub fn PageTabs(')).split('\n}\n')[0];
+if (!/guard::tab\(.*\.run\(key\)/.test(row) || row.split('.run(').length !== 2) bad.push('src/common.rs: a press on a PageTabs tab does not ask before it drops unsaved edits (guard::tab)');
 // A listed place that is gone leaves no hole for a new one.
 for (const file of Object.keys(NO_GUARD)) if (!used.has(file)) bad.push(`tools/ui-guard.mjs: NO_GUARD lists ${file}, which no longer needs it`);
 for (const [file, places] of [...Object.entries(PLAIN), ...Object.entries(PLAIN_TEXT)]) for (const s of [places].flat()) if (!used.has(`${file} ${s}`)) bad.push(`tools/ui-guard.mjs: the list for ${file} \`${s}\`, which is gone`);
