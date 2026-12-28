@@ -434,7 +434,7 @@ pub fn youtube_input(s: &str) -> Result<YouTube, String> {
 /// The value of `<meta property="{prop}" content="...">` or `<link rel="canonical" href="...">`.
 fn tag_value(page: &str, open: &str, attr: &str) -> Option<String> {
     let at = page.find(open)? + open.len();
-    let rest = &page[at..page.len().min(at + 600)];
+    let rest = &page[at..page.floor_char_boundary(at + 600)];
     let v = rest
         .split(&format!("{attr}=\""))
         .nth(1)?
@@ -626,5 +626,10 @@ mod tests {
             tag_value(page, "<meta property=\"og:title\"", "content").as_deref(),
             Some("Google & Devs")
         );
+        // The part that is read can end inside a letter of another tag's text.
+        for pad in 0..3 {
+            let page = format!("<t{} v=\"ok\">{}", " ".repeat(pad), "あ".repeat(300));
+            assert_eq!(tag_value(&page, "<t", "v").as_deref(), Some("ok"));
+        }
     }
 }
