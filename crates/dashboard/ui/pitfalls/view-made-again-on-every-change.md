@@ -8,6 +8,11 @@ Seen: message limits and logs, web app.
 
 ## Cases
 
+### A keyed row did not show what was added to it
+
+The appeal rows were keyed by id and status. An added answer or question changes neither, so the old row stayed.
+*Avoid:* the key holds all that the row reads once and that can change. Test: `an_added_answer_draws_the_row_again`.
+
 ### A list keyed by a text read of a number showed one row (2026-11-29): The Ended giveaway rows were keyed with `s(&r["id"])`. `s` reads only a JSON string, so a numeric id gave the empty key for every row. `For` and `eased` treat rows with one key as one row, so only the first giveaway showed.
 
 **The Ended giveaway rows were keyed with `s(&r["id"])`. `s` reads only a JSON string, so a numeric id gave the empty key for every row. `For` and `eased` treat rows with one key as one row, so only the first giveaway showed.**

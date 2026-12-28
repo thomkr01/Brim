@@ -6,6 +6,11 @@ fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
 }
 
+/// The key of an appeal row: a row is built again when its status changes or something was added.
+fn row_key(r: &Value) -> (Option<i64>, Option<String>, usize) {
+    (r["id"].as_i64(), r["status"].as_str().map(String::from), r["answers"].as_array().map_or(0, Vec::len))
+}
+
 /// Staff view: filter, search, accept or deny.
 #[component]
 pub fn AppealList(guild: String) -> impl IntoView {
@@ -105,7 +110,7 @@ pub fn AppealList(guild: String) -> impl IntoView {
             <Toast msg />
         </div>
         <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"No pending appeals."</p></Show>
-        <For each=move || rows.get() key=|r| (r["id"].as_i64(), r["status"].as_str().map(String::from)) let:r>
+        <For each=move || rows.get() key=row_key let:r>
             {
                 let id = r["id"].as_i64().unwrap_or(0);
                 let open = r["status"] == "open";
@@ -305,7 +310,7 @@ pub fn AppealForm(guild: String) -> impl IntoView {
     view! {
         <div class="appeal">
         <Toast msg />
-        <For each=move || mine.get() key=|r| (r["id"].as_i64(), r["status"].as_str().map(String::from)) let:r>
+        <For each=move || mine.get() key=row_key let:r>
             {
                 let status = s(&r["status"]);
                 let (chip, text) = match status.as_str() {
@@ -396,4 +401,17 @@ pub fn questions(fields: Vec<Value>, answers: RwSignal<Vec<String>>) -> impl Int
         let count = opts_empty.then(|| view! { <span class="muted small">{move || format!("{} / {max2}", answers.with(|a| a.get(n).map_or(0, |t| t.chars().count())))}</span> });
         view! { <div class="row"><label>{s(&f["label"])}</label>{input}{count}</div> }
     }).collect_view()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_added_answer_draws_the_row_again() {
+        let mut r = json!({"id": 1, "status": "open", "answers": [{"label": "Why", "answer": "x"}]});
+        let before = row_key(&r);
+        r["answers"].as_array_mut().unwrap().push(json!({"label": "Added", "answer": "y"}));
+        assert_ne!(row_key(&r), before);
+    }
 }
