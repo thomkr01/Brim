@@ -348,18 +348,25 @@ pub async fn add_proof(
 ) -> sqlx::Result<Added> {
     // The case row is locked, so two adds at once cannot both pass the limit.
     let mut tx = pool.begin().await?;
-    let held: Option<i64> = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM case_proofs p WHERE p.guild_id = c.guild_id AND p.case_no = c.case_no)
-         FROM cases c WHERE c.guild_id = $1 AND c.case_no = $2 FOR UPDATE OF c",
+    let found: Option<i32> = sqlx::query_scalar(
+        "SELECT case_no FROM cases WHERE guild_id = $1 AND case_no = $2 FOR UPDATE",
     )
     .bind(guild_id)
     .bind(case_no)
     .fetch_optional(&mut *tx)
     .await?;
-    match held {
-        None => return Ok(Added::NoCase),
-        Some(n) if n >= PROOFS_MAX => return Ok(Added::Full),
-        Some(_) => {}
+    if found.is_none() {
+        return Ok(Added::NoCase);
+    }
+    // Counted after the lock: a count in the locking statement is as old as its wait.
+    let held: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM case_proofs WHERE guild_id = $1 AND case_no = $2")
+            .bind(guild_id)
+            .bind(case_no)
+            .fetch_one(&mut *tx)
+            .await?;
+    if held >= PROOFS_MAX {
+        return Ok(Added::Full);
     }
     let body: String = body.trim().chars().take(CASE_TEXT_MAX).collect();
     let Some(copy) = copy else {
@@ -521,6 +528,51 @@ pub struct CaseDelete {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Adds that wait for the case row count what the one before them saved.
+    #[tokio::test]
+    async fn two_adds_at_once_stay_at_the_proof_limit() {
+        let Ok(url) = crate::db::test_url() else {
+            return;
+        };
+        let pool = crate::db::connect(&url).await.unwrap();
+        let g = 5_391_000_000 + std::process::id() as i64;
+        crate::db::purge_guild(&pool, g).await.unwrap();
+        let c = NewCase {
+            guild_id: g,
+            kind: "warn",
+            user_id: 771_011,
+            mod_id: 771_012,
+            reason: None,
+            points: 0,
+            duration_s: None,
+            proof: None,
+            inverse: None,
+            feature: "staff",
+        };
+        let no = create(&pool, c).await.unwrap();
+        let add = || add_proof(&pool, g, no, ("text", "x"), (771_012, None), None);
+        for _ in 1..PROOFS_MAX {
+            assert_eq!(add().await.unwrap(), Added::Done);
+        }
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM cases WHERE guild_id = $1 AND case_no = $2 FOR UPDATE")
+            .bind(g)
+            .bind(no)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let free = async {
+            // Both adds wait for the row by now.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            held.rollback().await.unwrap();
+        };
+        let (a, b, ()) = tokio::join!(add(), add(), free);
+        let mut got = [a.unwrap(), b.unwrap()].map(|a| a == Added::Done);
+        got.sort_unstable();
+        assert_eq!(got, [false, true]);
+        crate::db::purge_guild(&pool, g).await.unwrap();
+    }
 
     /// Runs only when DATABASE_URL points at a scratch Postgres.
     #[tokio::test]
