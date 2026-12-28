@@ -974,17 +974,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
             } else {
                 "actioned"
             };
-            sqlx::query(
-                // The first moderator who closed it stays recorded; a later Ban or Kick only adds a line.
-                "UPDATE reports SET status=$2, action=$3, handled_by=$4, handled_at=now() WHERE id=$1 AND status='open' AND guild_id=$5",
-            )
-            .bind(id)
-            .bind(status)
-            .bind(action)
-            .bind(actor_id.get() as i64)
-            .bind(gid.get() as i64)
-            .execute(&app.pool)
-            .await?;
+            close(app, gid, id, actor_id, (status, action)).await?;
         }
         // It keeps the report's history in an "Action Log" field and turns the log green.
         if let Some(mut embed) = i.message.as_ref().and_then(|m| m.embeds.first().cloned()) {
@@ -1016,6 +1006,45 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     }
     tell(app, &i.token, &text).await?;
     Ok(true)
+}
+
+/// Closes an open report. A dismiss also counts for the moderator, as one on the dashboard does.
+async fn close(
+    app: &App,
+    gid: Id<GuildMarker>,
+    id: i64,
+    by: Id<UserMarker>,
+    (status, action): (&str, &str),
+) -> Result<()> {
+    let mut tx = app.pool.begin().await?;
+    // The first moderator who closed it stays recorded; a later Ban or Kick only adds a line.
+    let target: Option<i64> = sqlx::query_scalar(
+        "UPDATE reports SET status=$2, action=$3, handled_by=$4, handled_at=now()
+         WHERE id=$1 AND status='open' AND guild_id=$5 RETURNING target_id",
+    )
+    .bind(id)
+    .bind(status)
+    .bind(action)
+    .bind(by.get() as i64)
+    .bind(gid.get() as i64)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(target) = target.filter(|_| status == "dismissed") {
+        let done = brim_core::cases::ModAction {
+            guild_id: gid.get() as i64,
+            mod_id: by.get() as i64,
+            kind: "report_dismiss",
+            source: "bot",
+            target_id: Some(target),
+            case_no: None,
+            audit_id: None,
+            ai_client: None,
+            feature: None,
+        };
+        brim_core::cases::record(&mut tx, done).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// A private answer to the presser: the entry's text and embeds.
@@ -1062,6 +1091,44 @@ mod tests {
         let cases = "SELECT count(*) FROM cases WHERE guild_id = $1";
         assert_eq!(t.count(cases).await, 0);
         t.exec("DELETE FROM reports WHERE guild_id = $1").await;
+        t.cleanup().await;
+    }
+
+    /// A dismiss in Discord counts for the moderator once, as one on the dashboard does.
+    #[tokio::test]
+    async fn a_dismiss_press_counts_for_the_moderator() {
+        let Some(t) = crate::test_support::T::new(791).await else {
+            return;
+        };
+        t.server_config(0, t.owner(), serde_json::json!({})).await;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO reports (guild_id, reporter_id, target_id, channel_id, message_id, content)
+             VALUES ($1, 5, 8, 6, 7, 'x') RETURNING id",
+        )
+        .bind(t.g(0).get() as i64)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        let user = serde_json::json!({"id": t.owner().to_string(), "username": "m", "discriminator": "0", "avatar": null});
+        let press: twilight_model::application::interaction::Interaction =
+            serde_json::from_value(serde_json::json!({
+                "id": "5", "application_id": "1", "type": 3, "token": "tok", "version": 1,
+                "guild_id": t.g(0).get().to_string(), "channel_id": "1",
+                "data": {"custom_id": format!("report:{id}:dismiss"), "component_type": 2},
+                "member": {"user": user, "roles": [], "joined_at": "2020-01-01T00:00:00.000000+00:00",
+                    "deaf": false, "mute": false, "flags": 0, "permissions": "0"},
+                "entitlements": [], "authorizing_integration_owners": {}, "attachment_size_limit": 8388608
+            }))
+            .unwrap();
+        // The second press finds the report closed already.
+        for _ in 0..2 {
+            super::handle(&t.app, &press).await.unwrap();
+        }
+        let counted = "SELECT count(*) FROM mod_actions
+             WHERE guild_id = $1 AND kind = 'report_dismiss' AND source = 'bot' AND target_id = 8";
+        assert_eq!(t.count(counted).await, 1);
+        t.exec("DELETE FROM reports WHERE guild_id = $1").await;
+        t.exec("DELETE FROM mod_actions WHERE guild_id = $1").await;
         t.cleanup().await;
     }
 
