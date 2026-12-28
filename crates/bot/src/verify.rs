@@ -1355,6 +1355,15 @@ pub(crate) async fn quarantined(app: &App, gid: Id<GuildMarker>) -> Result<Vec<i
 
 const STARTED_REASON: &str = "Verification turned on: members already here count as verified";
 
+/// The sweep has something to do: verification is on, gives a role, acts on a fail and every
+/// joiner must pass it.
+fn sweeps(v: &VerificationCfg) -> bool {
+    v.enabled
+        && !v.roles.is_empty()
+        && v.verify.on_fail != FailAction::Nothing
+        && must_verify(&v.verify, false, false)
+}
+
 /// Starts the time limit for members who still lack the verified roles where verification was
 /// on already (owner decision 2026-11-17: they lose access, get a DM and the time limit). Queued by the
 /// dashboard after it makes channels Member-only. Runs only once the first-time grant is done
@@ -1365,11 +1374,7 @@ const STARTED_REASON: &str = "Verification turned on: members already here count
 pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Walk) -> Result<()> {
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
-    if !v.enabled
-        || v.roles.is_empty()
-        || v.verify.on_fail == FailAction::Nothing
-        || !must_verify(&v.verify, false, false)
-    {
+    if !sweeps(v) {
         return Ok(());
     }
     if walk.after().is_none() && !loses_any(app, gid).await? {
@@ -1425,11 +1430,7 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Wal
         // Looked at again for each page: turned off meanwhile ends the sweep.
         let cfg = app.cfg(gid.get()).await?;
         let v = &cfg.verification;
-        if !v.enabled
-            || v.roles.is_empty()
-            || v.verify.on_fail == FailAction::Nothing
-            || !must_verify(&v.verify, false, false)
-        {
+        if !sweeps(v) {
             return Ok(());
         }
         // No time limits and reminders while Brim protects the server (owner decision
