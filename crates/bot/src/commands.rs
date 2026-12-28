@@ -1120,7 +1120,9 @@ pub async fn timeout(
     reason: &str,
 ) -> Result<()> {
     if secs > MAX_TIMEOUT_S {
-        return timeout_until(app, g, u, now_secs() + secs, reason).await;
+        timeout_until(app, g, u, now_secs() + secs, reason).await?;
+        note_timeout(g, u, secs);
+        return Ok(());
     }
     let http = &app.http;
     let until = now_secs() + secs;
@@ -1129,13 +1131,36 @@ pub async fn timeout(
         .and_then(|m| m.communication_disabled_until)
         .is_some_and(|t| t.as_secs() >= until)
     {
+        note_timeout(g, u, secs);
         return Ok(());
     }
     http.update_guild_member(g, u)
         .communication_disabled_until(Some(Timestamp::from_secs(until)?))
         .reason(reason)
         .await?;
+    note_timeout(g, u, secs);
     Ok(())
+}
+
+/// (server, member) -> when Brim last asked for a timeout there, and its length. Lost on a restart:
+/// one burst then gets a second case.
+type Timeouts = std::sync::Mutex<std::collections::HashMap<(u64, u64), (std::time::Instant, i64)>>;
+static TIMEOUTS: std::sync::LazyLock<Timeouts> = std::sync::LazyLock::new(Default::default);
+const TIMEOUT_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn note_timeout(g: Id<GuildMarker>, u: Id<UserMarker>, secs: i64) {
+    let mut all = TIMEOUTS.lock().unwrap();
+    if all.len() >= 10_000 {
+        all.retain(|_, (at, _)| at.elapsed() < TIMEOUT_FRESH);
+    }
+    all.insert((g.get(), u.get()), (std::time::Instant::now(), secs));
+}
+
+/// Whether Brim itself timed the member out for at least `secs` within the last minute.
+pub(crate) fn brim_timed_out(g: Id<GuildMarker>, u: Id<UserMarker>, secs: i64) -> bool {
+    let all = TIMEOUTS.lock().unwrap();
+    all.get(&(g.get(), u.get()))
+        .is_some_and(|&(at, got)| at.elapsed() < TIMEOUT_FRESH && got >= secs)
 }
 
 /// Applies the next 28-day chunk of a timeout ending at `until` and queues a renewal when more remains.

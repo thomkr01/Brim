@@ -2345,3 +2345,39 @@ async fn a_crowd_gets_the_filter_s_own_action() {
     );
     done(t).await;
 }
+
+/// A Discord rule's own timeout is no punishment of Brim's: the hit still gets its case. Brim's
+/// own timeout covers the rest of the burst.
+#[tokio::test]
+async fn a_rule_s_own_timeout_keeps_brim_s_case() {
+    let Some(t) = T::new(878).await else { return };
+    let g = t.g(0).get();
+    t.server_config(
+        0,
+        t.owner(),
+        json!({"discord_automod": {"actions": {"77": ["timeout"]}}}),
+    )
+    .await;
+    // As long as the default timeout, which is what Brim would give.
+    let until = chrono::Utc::now() + chrono::Duration::days(28);
+    let until = until.format("%Y-%m-%dT%H:%M:%S+00:00").to_string();
+    t.set(|m| {
+        m.rules.insert(g, vec![native_rule(g, &["x"])]);
+        m.members.insert((g, t.base + 6), vec![]);
+        m.timeouts.insert((g, t.base + 6), until);
+    });
+    crate::native::on_guild_create(&t.app, t.g(0))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        crate::native::on_native_hit(&t.app, &native_hit(g, 77, t.base + 6))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        t.count("SELECT count(*) FROM cases WHERE guild_id = $1 AND kind = 'timeout'")
+            .await,
+        1
+    );
+    t.cleanup().await;
+}

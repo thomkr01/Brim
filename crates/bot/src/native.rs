@@ -516,14 +516,18 @@ fn copy(e: &AutoModerationActionExecution) -> cases::MessageCopy<'_> {
     }
 }
 
-/// Whether the member got a timeout of at least `secs` within the last minute. An unread member
-/// counts as not.
+/// Whether Brim timed the member out for at least `secs` within the last minute and that timeout
+/// still runs. The member's timeout alone does not show it: the Discord rule's own "Timeout User"
+/// action sets one too. An unread member counts as not.
 async fn timed_out_just_now(
     app: &App,
     gid: Id<GuildMarker>,
     uid: Id<UserMarker>,
     secs: i64,
 ) -> bool {
+    if !crate::commands::brim_timed_out(gid, uid, secs) {
+        return false;
+    }
     let member = crate::http_err::member(&app.http, gid, uid).await;
     let until = member
         .ok()
