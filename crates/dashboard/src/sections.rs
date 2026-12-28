@@ -2274,7 +2274,7 @@ const LOG_CHANNELS: [(&[&str], &str); 12] = [
 
 /// One click: the essential log channels plus the named ones (a channel per log type, "discord-logs"
 /// for every Discord event without one), in private "Logs" and "Staff" categories. Set channels are kept.
-async fn log_setup(
+pub(crate) async fn log_setup(
     State(st): State<AppState>,
     s: Sess,
     Path(guild): Path<i64>,
@@ -2285,10 +2285,12 @@ async fn log_setup(
     let held = log_lock(&st, guild, b.expected_version).await?;
     let made = async {
         let (_, mut config) = store::current(&st.db, guild).await?;
+        let before = config.clone();
         let (created, touched) =
             crate::discord::recording(setup_logs(&st, guild, &mut config, b.logs)).await;
         let created = created?;
-        if created.is_empty() {
+        // A deleted channel of a quiet event only leaves the settings: that is saved too.
+        if created.is_empty() && config == before {
             return Err(ApiError::BadRequest(
                 "every log type already has a channel".into(),
             ));
@@ -2307,7 +2309,10 @@ async fn log_setup(
         guild,
         &config,
         Some(version),
-        "created the log channels",
+        match created.is_empty() {
+            true => GONE_TAKEN_OUT,
+            false => "created the log channels",
+        },
     )
     .await;
     crate::layout::record_own(&st, guild, s.user_id, "log channel setup", &touched).await;
@@ -2435,6 +2440,9 @@ pub(crate) async fn remake_gone(
     made
 }
 
+/// The History line of a save that only dropped the id of a deleted log channel.
+pub(crate) const GONE_TAKEN_OUT: &str = "took the deleted log channel out of the settings";
+
 /// The ids saved in `section` that [`remake_gone`] makes again when they are deleted.
 pub(crate) fn remade(config: &Value, section: &str) -> Vec<u64> {
     let logs = LOG_CHANNELS.iter().map(|(p, _)| p.to_vec());
@@ -2479,7 +2487,9 @@ async fn log_channels_again(
     // The page saves an event without a channel as a missing key: hold those, and the null ones,
     // so that only the deleted ones get the new channel.
     let mut quiet: Vec<(String, Option<Value>)> = vec![];
-    if let Some(ev) = config["logging"]["events"].as_object_mut() {
+    // Not by index: that would add the missing keys, and a save compares the settings.
+    let events = config.pointer_mut("/logging/events");
+    if let Some(ev) = events.and_then(Value::as_object_mut) {
         if !wanted("discord-logs") {
             for e in LogEvent::ALL {
                 let Ok(Value::String(k)) = serde_json::to_value(e) else {
@@ -2499,7 +2509,8 @@ async fn log_channels_again(
         }
     }
     let made = log_channels(st, guild, config, |n| wanted(n) || names.contains(&n)).await;
-    if let Some(ev) = config["logging"]["events"].as_object_mut() {
+    let events = config.pointer_mut("/logging/events");
+    if let Some(ev) = events.and_then(Value::as_object_mut) {
         for (k, was) in quiet {
             match was {
                 Some(v) => ev.insert(k, v),

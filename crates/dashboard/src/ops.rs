@@ -1953,15 +1953,22 @@ async fn setup_fix(
             };
             let held = crate::sections::log_lock(st, guild, cur).await?;
             let saved = async {
+                let before = config.clone();
                 let made =
                     crate::sections::remake_gone(st, guild, cur, &mut config, &alive).await?;
-                if made.is_empty() {
+                // A deleted channel of a quiet event makes nothing, but leaves the settings.
+                if made.is_empty() && config == before {
                     return done(json!({"ok": true}));
                 }
                 let made = made.join(", ");
-                let what = format!("made {made} again from the security score");
+                let what = match made.is_empty() {
+                    true => crate::sections::GONE_TAKEN_OUT.to_string(),
+                    false => format!("made {made} again"),
+                };
                 let version = save_fix(st, s, guild, cur, &config, &what).await?;
-                staff_in_new(st, guild, &config, &made).await?;
+                if !made.is_empty() {
+                    staff_in_new(st, guild, &config, &made).await?;
+                }
                 done(json!({"ok": true, "version": version}))
             }
             .await;
@@ -3218,6 +3225,68 @@ mod tests {
             let c = crate::store::current(&st.db, g).await.unwrap().1;
             assert_eq!(c["lockdown"]["main_roles"], json!([]));
         }
+        wipe(&st, g).await;
+    }
+
+    /// Only an event sign-up log points at a deleted channel: nothing is made for it, and the dead
+    /// id still leaves the settings, by the Fix and by the Logging page.
+    #[tokio::test]
+    async fn a_deleted_event_sign_up_log_channel_leaves_the_settings() {
+        let Some((mut st, mut s, g)) = crate::api::g3_handler_tests::setup(9_910_000_000).await
+        else {
+            return;
+        };
+        wipe(&st, g).await;
+        (s.stepped_up, s.step_up_guild) = (true, Some(g));
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
+            match uri.path().rsplit('/').next() {
+                Some("channels") => r#"[{"id": "5", "name": "x", "type": 0}]"#.to_string(),
+                Some("roles") => {
+                    json!([{"id": g.to_string(), "permissions": "0", "position": 0}]).to_string()
+                }
+                Some("members") => "[]".into(),
+                Some("@me") => r#"{"id": "1"}"#.into(),
+                _ if uri.path().contains("/members/") => r#"{"roles": []}"#.into(),
+                _ => json!({"id": g.to_string(), "owner_id": "7"}).to_string(),
+            }
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let event = serde_json::to_value(brim_logging::LogEvent::GuildScheduledEventSubscribe);
+        let event = event.unwrap().as_str().unwrap().to_string();
+        let logging = json!({"fallback": "5", "routes": {"mod_command": "5"},
+            "events": {(event.as_str()): "6"}});
+        let save = async || {
+            sqlx::query("insert into guild_config (guild_id, version, config) values ($1, (select coalesce(max(version), 0) + 1 from guild_config where guild_id = $1), $2)")
+                .bind(g)
+                .bind(json!({"logging": logging}))
+                .execute(&st.db)
+                .await
+                .unwrap();
+            crate::store::current(&st.db, g).await.unwrap().0
+        };
+        let cleared = async || {
+            let c = crate::store::current(&st.db, g).await.unwrap().1;
+            assert!(c["logging"]["events"][&event].is_null(), "{c}");
+        };
+        let cur = save().await;
+        let b = serde_json::from_value(json!({"setting": "gone_again", "expected_version": cur}));
+        fix(State(st.clone()), s.clone(), Path(g), Json(b.unwrap()))
+            .await
+            .unwrap();
+        cleared().await;
+        let cur = save().await;
+        let b = json!({"expected_version": cur, "logs": []});
+        crate::sections::log_setup(
+            State(st.clone()),
+            s.clone(),
+            Path(g),
+            Json(serde_json::from_value(b).unwrap()),
+        )
+        .await
+        .unwrap();
+        cleared().await;
         wipe(&st, g).await;
     }
 
