@@ -453,7 +453,7 @@ async fn joined(
     }
     // A lockdown on the channels: a member who comes in (an overwrite still allows Connect) goes
     // out again at once, as `disconnect_all` did for those inside when it started.
-    if channels_locked(app, gid).await && !app.is_immune(gid, user).await? {
+    if voice_locked(app, gid).await && !app.is_immune(gid, user).await? {
         app.http
             .update_guild_member(gid, user)
             .channel_id(None)
@@ -586,12 +586,11 @@ pub(crate) async fn claim_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
 /// Members moved per step, and the wait between steps (Discord's member bucket is shared).
 const DISCONNECT_STEP: usize = 5;
 
-/// True while a lockdown that locks the channels is on.
-async fn channels_locked(app: &App, gid: Id<GuildMarker>) -> bool {
-    crate::lockdown::active(app, gid)
+/// True while a lockdown that took voice is on ("Lock voice too": with it off, voice stays open).
+async fn voice_locked(app: &App, gid: Id<GuildMarker>) -> bool {
+    crate::lockdown::active_locks(app, gid.get())
         .await
-        .map(|l| l.iter().any(|k| k.covers().0))
-        .unwrap_or(false)
+        .is_ok_and(|l| l.iter().any(|s| s.voice))
 }
 
 /// A lockdown on the channels: everyone inside a temporary channel is disconnected. Only members
@@ -610,7 +609,7 @@ async fn disconnect(app: &App, gid: Id<GuildMarker>, need_lock: bool) -> Result<
     }
     for step in users.chunks(DISCONNECT_STEP) {
         // The lock may have ended while this ran.
-        if need_lock && !channels_locked(app, gid).await {
+        if need_lock && !voice_locked(app, gid).await {
             return Ok(());
         }
         for (u, ch) in step {
@@ -688,7 +687,7 @@ pub(crate) async fn restart(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> 
     }
     // A lockdown that was on before the restart: the job may have run before the voice states
     // were known.
-    if channels_locked(app, gid).await {
+    if voice_locked(app, gid).await {
         disconnect_all(app, gid).await?;
     }
     // Members waiting in a create channel get their channel.
@@ -943,6 +942,36 @@ mod tests {
         assert_eq!(t.calls(&format!("PATCH /guilds/{g}/members/{b} ")), 1);
         assert_eq!(t.calls(&format!("PATCH /guilds/{g}/members/{out} ")), 0);
         assert_eq!(t.calls(&format!("PATCH /guilds/{g}/members/")), before + 2);
+        t.cleanup().await;
+    }
+
+    /// With "Lock voice too" off a lockdown leaves voice open: who joins a temporary channel stays.
+    #[tokio::test]
+    async fn a_lock_that_leaves_voice_open_disconnects_nobody() {
+        let Some(t) = T::new(816).await else { return };
+        server(&t, json!({})).await;
+        let (g, a, b) = (t.g(0).get(), member(&t, 1), member(&t, 2));
+        voice(&t, a, Some(CREATE)).await;
+        wait_for(&t, 1).await;
+        voice(&t, a, Some(first(&t))).await;
+        let lock = |voice| brim_automod::lockdown::Snapshot {
+            kind: Some(brim_automod::lockdown::LockKind::Server),
+            voice,
+            ..Default::default()
+        };
+        let out = |u: u64| t.calls(&format!("PATCH /guilds/{g}/members/{u} "));
+        for (open, calls) in [(true, 0), (false, 1)] {
+            brim_automod::store::save_lock(&t.app.pool, g, &lock(!open))
+                .await
+                .unwrap();
+            crate::lockdown::forget_locks(g);
+            voice(&t, b, Some(first(&t))).await;
+            assert_eq!(out(b), calls, "voice open: {open}");
+            voice(&t, b, None).await;
+            t.exec("DELETE FROM lock_snapshots WHERE guild_id = $1")
+                .await;
+        }
+        crate::lockdown::forget_locks(g);
         t.cleanup().await;
     }
 
