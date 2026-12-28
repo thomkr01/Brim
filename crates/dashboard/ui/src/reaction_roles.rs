@@ -123,8 +123,11 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
                 r
             }
         };
-        run_resumable(make, msg, need, move |_| {
-            msg.done(done);
+        run_resumable(make, msg, need, move |v| {
+            match v["warning"].as_str() {
+                Some(w) => msg.err(w),
+                None => msg.done(done),
+            }
             load()
         })
     };
@@ -162,8 +165,11 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
                 r
             }
         };
-        run_resumable(make, msg, need, move |_| {
-            msg.done(if post { "Posted." } else { "Saved." });
+        run_resumable(make, msg, need, move |v| {
+            match v["warning"].as_str() {
+                Some(w) => msg.err(w),
+                None => msg.done(if post { "Posted." } else { "Saved." }),
+            }
             draft.set(Value::Null);
             load()
         })

@@ -56,6 +56,11 @@ The join lock ran before `requarantine_rejoin` with plain `punish` and returned 
 `joingate::on_join` returned right after the list acted, so listed raiders never counted and a raid of partly listed accounts did not trigger.
 *Avoid:* an early return on a protection path must not skip the counters of the next check. The hit counts (`RaidDetector::note(.., listed)`) and the raid skips whoever the list already punished.
 
+### A saved reaction roles change got no History line
+
+Save and the take-off Fix committed the change, then `?` on the edit of the post returned before the History line.
+*Avoid:* write the line when the change is stored, then return the error of the later step. Test: `a_failed_edit_of_the_post_still_cleans_up_the_emoji`.
+
 ### An early return in front of an unrelated protection.
 
 Heat panic's raider hold sat after "automod off", so with automod off raiders posted freely. The catch channel's test mode returned "handled", so automod skipped every message there. A restore job with no `joined_at` and a `?` on the member lookup gave main roles to a rejoined unverified member, and retried for a member who left. *Avoid:* before an early return, check that everything below it belongs to the switch or case it tests. A delayed role add carries its membership and treats 404 as done (`http_err::member`), and skips a member whose roles are held for verification (`sticky::pending`). A job that gives roles back to a quarantined member adds them to the quarantine's `saved_roles` instead of dropping them, so the release returns them.

@@ -252,9 +252,11 @@ async fn save(
     let id = store::save(&st.db, guild, id, &b.name, b.message.as_ref(), &b.menus)
         .await?
         .map_err(bad)?;
+    // The change is saved, so its History line follows also when Discord refuses the edit.
+    let mut applied = Ok(());
     if let Some(old) = old {
         if let Some(now) = store::post(&st.db, guild, id).await? {
-            apply_change(&st, guild, &old.menus.0, &now).await?;
+            applied = apply_change(&st, guild, &old.menus.0, &now).await;
         }
     }
     audit(
@@ -264,6 +266,7 @@ async fn save(
         format!("saved the reaction roles post #{id}"),
     )
     .await?;
+    applied?;
     Ok(Json(json!({"id": id})))
 }
 
@@ -272,9 +275,11 @@ struct PostIn {
     channel: String,
 }
 
-async fn take_down(st: &AppState, channel: i64, message: i64) {
+/// False when the message stays in Discord.
+async fn take_down(st: &AppState, channel: i64, message: i64) -> bool {
     let path = format!("/channels/{channel}/messages/{message}");
-    if let Err(e) = crate::embeds::discord(st, Method::DELETE, &path, None).await {
+    let done = crate::embeds::discord(st, Method::DELETE, &path, None).await;
+    if let Err(e) = &done {
         tracing::warn!(
             ?e,
             channel,
@@ -282,10 +287,12 @@ async fn take_down(st: &AppState, channel: i64, message: i64) {
             "removing an old reaction roles post failed"
         );
     }
+    done.is_ok()
 }
 
-/// Posts the menu (a new message; the old post is taken down) and records where it is.
-async fn send(st: &AppState, guild: i64, p: &Post, channel: i64) -> Result<i64, ApiError> {
+/// Posts the menu (a new message; the old post is taken down) and records where it is. Also
+/// returns false when the old post stays in Discord.
+async fn send(st: &AppState, guild: i64, p: &Post, channel: i64) -> Result<(i64, bool), ApiError> {
     let b = body(st, guild, p.message.as_ref().map(|m| &m.0), &p.menus.0).await?;
     let posted = crate::embeds::discord(
         st,
@@ -302,8 +309,9 @@ async fn send(st: &AppState, guild: i64, p: &Post, channel: i64) -> Result<i64, 
     store::record_post(&st.db, guild, p.id, channel, message).await?;
     // A new message has no reactions: picks of the old one must not be read as "took the reaction off".
     store::forget_picks(&st.db, p.id, None).await?;
+    let mut old_gone = true;
     if let (Some(c), Some(m)) = (p.channel_id, p.message_id) {
-        take_down(st, c, m).await;
+        old_gone = take_down(st, c, m).await;
     }
     let now = Post {
         channel_id: Some(channel),
@@ -312,7 +320,7 @@ async fn send(st: &AppState, guild: i64, p: &Post, channel: i64) -> Result<i64, 
         ..p.clone()
     };
     queue_react(st, guild, &now, vec![]).await?;
-    Ok(message)
+    Ok((message, old_gone))
 }
 
 async fn post_it(
@@ -328,7 +336,7 @@ async fn post_it(
     // Digits only: the id becomes part of the Discord path.
     let channel: i64 = b.channel.parse().map_err(|_| bad("pick a channel"))?;
     crate::feeds::check_channel(&st, guild, channel).await?;
-    let message = send(&st, guild, &p, channel).await?;
+    let (message, old_gone) = send(&st, guild, &p, channel).await?;
     audit(
         &st,
         &s,
@@ -336,7 +344,11 @@ async fn post_it(
         format!("posted the reaction roles post #{id} in <#{channel}>"),
     )
     .await?;
-    Ok(Json(json!({"message": message.to_string()})))
+    let warning = (!old_gone)
+        .then_some("Posted, but Brim could not delete the old post in Discord: delete it by hand.");
+    Ok(Json(
+        json!({"message": message.to_string(), "warning": warning}),
+    ))
 }
 
 async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
@@ -345,8 +357,9 @@ async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
         .await?
         .ok_or(ApiError::NotFound)?;
     store::delete(&st.db, guild, id).await?;
+    let mut gone = true;
     if let (Some(c), Some(m)) = (p.channel_id, p.message_id) {
-        take_down(&st, c, m).await;
+        gone = take_down(&st, c, m).await;
     }
     audit(
         &st,
@@ -355,7 +368,10 @@ async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
         format!("deleted the reaction roles post #{id}"),
     )
     .await?;
-    Ok(Json(json!({"ok": true})))
+    let warning = (!gone).then_some(
+        "The post is removed here, but Brim could not delete its message in Discord: delete it by hand.",
+    );
+    Ok(Json(json!({"ok": true, "warning": warning})))
 }
 
 #[derive(Deserialize)]
@@ -605,17 +621,17 @@ pub(crate) async fn overview_rows(
 pub(crate) async fn fix(st: &AppState, s: &Sess, guild: i64, config: &Value, setting: &str) -> Res {
     let (act, arg) = setting.split_once(':').unwrap_or((setting, ""));
     let n: i64 = arg.parse().map_err(|_| bad("this fix is out of date"))?;
+    // A change that Brim made gets its History line before the failure of a later step is told.
+    let mut failed = Ok(());
     let what = match act {
         "rr_takeoff" => {
             let before = store::posts(&st.db, guild).await?;
             // One post that Discord refuses must not leave the others as they were.
-            let mut done = Ok(());
             for p in store::take_off(&st.db, guild, n).await? {
                 let old = before.iter().find(|o| o.id == p.id);
                 let old = old.map_or(&[][..], |o| &o.menus.0);
-                done = done.and(apply_change(st, guild, old, &p).await);
+                failed = failed.and(apply_change(st, guild, old, &p).await);
             }
-            done?;
             "took a role off the reaction role menus"
         }
         "rr_repost" => {
@@ -684,6 +700,7 @@ pub(crate) async fn fix(st: &AppState, s: &Sess, guild: i64, config: &Value, set
         _ => return Err(bad("this fix is out of date")),
     };
     api::log_by(st, s, guild, config, None, what).await;
+    failed?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -718,6 +735,20 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(drop, json!(["🎫"]));
+        // The role left the menu, so History says it, also when the post could not be edited.
+        let lines: i64 = sqlx::query_scalar(
+            "select count(*) from dashboard_audit where guild_id = $1 and text like '%took a role off%'",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        assert_eq!(lines, 1);
+        // Neither can the post be taken down: the delete says so.
+        let gone = delete(State(st.clone()), s, Path((g, id))).await.unwrap();
+        assert!(gone.0["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("by hand")));
         for q in [
             "delete from scheduled_jobs where guild_id = $1",
             "delete from reaction_posts where guild_id = $1",
