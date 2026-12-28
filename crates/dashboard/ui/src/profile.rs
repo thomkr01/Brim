@@ -241,7 +241,6 @@ impl Page {
             self.msg,
             self.need,
             move |_| {
-                self.sync();
                 after();
                 self.msg.done(done);
             },
@@ -308,7 +307,7 @@ impl Page {
         if jobs.is_empty() {
             return self.msg.err("Nothing to save: change a field first.");
         }
-        self.run(jobs, "Saved!", || {});
+        self.run(jobs, "Saved!", move || self.sync());
     }
     /// Removes this server's nickname, bio, avatar and banner (only those that are set). Status and
     /// activity are bot-wide and stay.
@@ -336,8 +335,12 @@ impl Page {
                 .danger(),
             move |_| {
                 if let Some(j) = jobs.take() {
-                    // A picked image goes only once the reset worked.
-                    self.run(j, "Reset!", move || (0..2).for_each(|i| self.unpick(i)));
+                    // A picked image goes only once the reset worked. A status typed and not saved stays.
+                    self.run(j, "Reset!", move || {
+                        (0..2).for_each(|i| self.unpick(i));
+                        self.show_stored("nick");
+                        self.show_stored("bio");
+                    });
                 }
             },
         )
