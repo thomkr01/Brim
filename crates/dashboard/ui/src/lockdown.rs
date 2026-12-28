@@ -613,8 +613,17 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
             let mut errs = vec![];
             for (method, path, body) in list {
                 let path = format!("/api/guilds/{}/discord-rules{path}", g.get_value());
-                if let Err(e) = api(method, &path, body).await {
-                    errs.push(e);
+                match api(method, &path, body).await {
+                    // A deleted rule takes its open editor with it.
+                    Ok(_) if method == "DELETE" => {
+                        editing.try_update(|e| {
+                            if e.as_ref().is_some_and(|e| path.ends_with(&format!("/{}", s(&e["id"])))) {
+                                *e = None
+                            }
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(e) => errs.push(e),
                 }
                 if g.is_disposed() {
                     return;

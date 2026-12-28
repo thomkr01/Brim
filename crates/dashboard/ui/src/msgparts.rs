@@ -1320,6 +1320,10 @@ impl RuleList {
             spawn_local(async move {
                 match api("POST", &format!("{u}/{id}/delete"), Some(json!({}))).await {
                     Ok(_) => {
+                        // Its editor goes with the row: a save of it would be refused.
+                        if self.draft.try_with_untracked(|d| d["id"] == id) == Some(true) {
+                            self.editing.try_set(None);
+                        }
                         self.msg.ok(done);
                         self.load()
                     }

@@ -428,7 +428,13 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
         });
     };
     let shown_ids = move || items.get().into_iter().map(|i| i.id).collect::<Vec<_>>();
+    // Whether the card form changes a card that `of` names.
+    let changing = move |of: &dyn Fn(&Item) -> bool| {
+        edit.try_with_untracked(|e| e.as_ref().and_then(|e| e.from.as_ref()).is_some_and(of)) == Some(true)
+    };
     let hide = move |it: Item| {
+        // The form of a card that goes closes with it.
+        let open = changing(&|f| f.id == it.id);
         let mut l = layout.get_untracked();
         if it.premade {
             l.hidden.push(it.id.clone());
@@ -436,7 +442,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
             l.custom.retain(|c| c.id != it.id);
         }
         l.order.retain(|o| *o != it.id);
-        save(l, if it.premade { "Hidden." } else { "Removed." }, false);
+        save(l, if it.premade { "Hidden." } else { "Removed." }, open);
     };
     let shift = move |id: String, up: bool| {
         let mut l = layout.get_untracked();
@@ -463,6 +469,10 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                     match answer {
                         Ok(_) => {
                             layout.try_set(Layout::default());
+                            // A graph of their own is gone, and its form with it.
+                            if changing(&|f| !f.premade) {
+                                edit.try_set(None);
+                            }
                             msg.done("Back to the premade graphs.");
                             load()
                         }

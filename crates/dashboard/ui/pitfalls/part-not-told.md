@@ -17,6 +17,11 @@ The server refuses an action when the thing changed meanwhile ("This response wa
 
 Turning Tickets or Temporary voice on in the form made their channels, but the form and the menu kept what was sent. The next save stored the empty values over them and made the channels again. A part turned on in an off module left the module shown as off. *Avoid:* the save answers `changed` (each section that was stored in another way than sent), and every copy takes it in with `modules::apply_save`. Tests: `a_save_answers_what_it_stored_that_the_page_did_not_send`, `a_save_takes_in_what_the_server_stored_in_another_way`.
 
+### An editor stayed open after its own row was deleted
+
+Delete on the row of an open schedule, trigger, sticky, Discord AutoMod rule or own graph took the row and left the editor with its values. The next Save was refused, or for a graph said "Saved." and saved nothing. Leaving asked about edits of a thing that was gone.
+*Avoid:* a good delete closes the editor of the deleted id. Test: none, it needs a browser.
+
 ### An old refusal stayed after the next write worked
 
 A refused add, send or switch left its red message, and the next good action said nothing about it, so it read as that action's answer. Each page had to call `msg.clear()` itself, and many did not. *Avoid:* nothing to do in a page. `common::api` and `api_file` take away the refusals of earlier writes when a request that changes something starts (`write_starts`). Send a question as a POST under a path that says so (`/preview`, `/try`, `/check`, `/batch`), and a write that the page sends by itself with `api_quiet`. Test: `a_new_write_takes_the_old_refusal_away`.
