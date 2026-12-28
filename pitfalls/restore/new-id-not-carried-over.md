@@ -3,7 +3,7 @@
 When: A role or channel is made again and gets a new id.
 Do: Carry the id to locks, overwrites, settings and waiting jobs. Skip an entry whose old and new id are the same. Judge the new role as a lock would.
 Why: Each user of the old id is in another table.
-Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Check: the test `every_column_with_an_id_is_decided` (crates/bot/src/relink.rs) fails on a new column with a role or channel id until it says if a restore moves it.
 Seen: restore and undo.
 
 ## Cases
@@ -48,3 +48,9 @@ Discord takes a deleted role out of every channel and sends no event for the cha
 
 A role made again was not moved in `member_roles` or in `restore_main_roles` jobs, whose ids are JSON numbers that the text swap does not touch. The member never got the new role.
 *Avoid:* every table and job that holds a role id has its line in `relink::given_roles`; test `a_relink_moves_sticky_roles_and_waiting_restores`.
+
+### Trigger roles, winner roles and mentions in saved messages kept the old id
+
+A role made again was not moved in the role list of a trigger, in the job that takes a winner role back, in a waiting sticky role, in the roles of a started verification, or in the text of a saved message.
+*Avoid:* `relink::given_roles` for a table or job, `relink::texts` for a message.
+*Check:* `a_relink_moves_triggers_winner_roles_and_texts`.

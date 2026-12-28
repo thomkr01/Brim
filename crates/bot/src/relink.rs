@@ -29,6 +29,9 @@ pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>, im
     if let Err(e) = given_roles(app, gid, &map).await {
         tracing::warn!(?e, %gid, "moving given roles to recreated roles failed");
     }
+    if let Err(e) = texts(app, gid, &map).await {
+        tracing::warn!(?e, %gid, "moving the mentions in saved messages failed");
+    }
     match run(app, gid, &map, &channels(&map, image)).await {
         Ok(0) => {}
         Ok(n) => tracing::info!(%gid, n, "config ids moved to recreated objects"),
@@ -117,8 +120,8 @@ async fn run(
 }
 
 /// The roles Brim gives or gives back name the new ids: reaction role menus, the roles of forms,
-/// quarantine's saved roles, the roles held for verification, sticky roles and main roles that
-/// wait for a timeout to end. A saved id is a quoted string in the JSON rows, so a text swap
+/// quarantine's saved roles, the roles held for verification, sticky roles, the roles of a trigger and
+/// roles that wait in a job. A saved id is a quoted string in the JSON rows, so a text swap
 /// cannot hit another number. A job's payload holds numbers, so it is rebuilt.
 async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -> Result<()> {
     let g = gid.get() as i64;
@@ -130,6 +133,9 @@ async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -
              WHERE guild_id = $1 AND strpos(menus::text, $2) > 0",
             "UPDATE forms SET body = replace(body::text, $2, $3)::jsonb
              WHERE guild_id = $1 AND strpos(body::text, $2) > 0",
+            // The roles that may use a trigger, or not.
+            "UPDATE message_rules SET spec = replace(spec::text, $2, $3)::jsonb
+             WHERE guild_id = $1 AND strpos(spec::text, $2) > 0",
         ] {
             sqlx::query(q)
                 .bind(g)
@@ -145,8 +151,16 @@ async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -
             "UPDATE member_roles SET roles = array_replace(roles, $2, $3) WHERE guild_id = $1",
             "UPDATE scheduled_jobs SET payload = jsonb_set(payload, '{roles}',
                  to_jsonb(array_replace(ARRAY(SELECT jsonb_array_elements_text(payload->'roles')::bigint), $2, $3)))
-             WHERE guild_id = $1 AND kind = 'restore_main_roles'
+             WHERE guild_id = $1 AND kind IN ('restore_main_roles', 'sticky_restore')
                  AND payload->'roles' @> to_jsonb($2::bigint)",
+            // A winner's role that ends later.
+            "UPDATE scheduled_jobs SET payload = jsonb_set(payload, '{role}', to_jsonb($3::bigint))
+             WHERE guild_id = $1 AND kind = 'giveaway_role_off' AND payload->'role' = to_jsonb($2::bigint)",
+            // Else the new id looks like another verification role, and the bot reads every member again.
+            "UPDATE verify_started SET roles = array_replace(roles, $2, $3),
+                 pass_roles = array_replace(pass_roles, $2, $3)
+             WHERE guild_id = $1 AND ($2 = ANY(roles) OR $2 = ANY(pass_roles))",
+            "UPDATE embeds SET channel_id = $3 WHERE guild_id = $1 AND channel_id = $2",
             "WITH o AS (DELETE FROM rr_picks WHERE guild_id = $1 AND role_id = $2 RETURNING *)
              INSERT INTO rr_picks SELECT post_id, guild_id, user_id, $3 FROM o ON CONFLICT DO NOTHING",
             "WITH o AS (DELETE FROM rr_given WHERE guild_id = $1 AND role_id = $2 RETURNING *)
@@ -160,6 +174,27 @@ async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -
             if let Err(e) = r {
                 tracing::warn!(?e, %gid, "moving a given role to its recreated role failed");
             }
+        }
+    }
+    Ok(())
+}
+
+/// The saved texts mention the new ids (`<#id>`, `<@&id>`, a link to the channel).
+async fn texts(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -> Result<()> {
+    // The first channel of an old server has the id of the server, which stands in links too.
+    for (old, new) in map.iter().filter(|(old, _)| **old != gid.get()) {
+        for q in [
+            "UPDATE embeds SET message = replace(message::text, $2, $3)::jsonb
+             WHERE guild_id = $1 AND strpos(message::text, $2) > 0",
+            "UPDATE bot_messages SET message = replace(message::text, $2, $3)::jsonb
+             WHERE guild_id = $1 AND strpos(message::text, $2) > 0",
+        ] {
+            sqlx::query(q)
+                .bind(gid.get() as i64)
+                .bind(old.to_string())
+                .bind(new.to_string())
+                .execute(&app.pool)
+                .await?;
         }
     }
     Ok(())
@@ -327,6 +362,135 @@ mod tests {
         let before = json!({"config_changes": old_ch.to_string()});
         assert_eq!(relink_logs(&mut doc, &before, &map), 1);
         assert_eq!(doc["logging"]["config_changes"], json!(new_ch.to_string()));
+    }
+
+    /// Each column that can hold the id of a role or a channel: a restore moves it, or it stays for the
+    /// reason here. A new column fails this test until somebody decides.
+    #[tokio::test]
+    async fn every_column_with_an_id_is_decided() {
+        let Some(t) = crate::test_support::T::new(340).await else {
+            return;
+        };
+        // Moved by `relink` or by what it calls, by `lockdown::relink_*`, or read again after it.
+        let moved = "embeds.channel_id embeds.message bot_messages.message feeds.channel_id feeds.ping_role \
+            feeds.routes forms.body giveaway_plans.channel_id giveaway_plans.req giveaway_plans.extras \
+            giveaways.channel_id giveaways.req giveaways.extras guild_config.config level_roles.role_id \
+            lock_snapshots.snapshot member_roles.roles message_rules.channel_id message_rules.spec \
+            permit_roles.role_id quarantines.saved_roles reaction_posts.menus rr_dropped_roles.role_id \
+            rr_given.role_id rr_held_roles.roles rr_made_roles.role_id rr_picks.role_id \
+            scheduled_jobs.payload sticky_msgs.channel_id sticky_runs.channel_id tickets.channel_id \
+            former_staff_roles.role_id verify_started.roles verify_started.pass_roles";
+        let stays = [
+            ("the message in Discord went with its channel", "form_panels.channel_id forms.channel_id \
+                message_sends.channel_id message_sends.body message_webhooks.channel_id giveaways.thread_id \
+                message_runs.channel_id message_tag_runs.channel_id embeds.message_channel embeds.published \
+                reaction_posts.channel_id reaction_posts.message ticket_panel_posts.channel_id \
+                message_new_channels.channel_id temp_voice_channels.channel_id auto_slowmode.channel_id \
+                invite_links.channel_id nsfw_scans.channel_id form_panels.message"),
+            ("a record of what was", "action_log.target_id action_log.inverse appeals.log_channel \
+                appeals.answers case_proofs.channel_id form_responses.review_channel form_responses.answers \
+                joingate_actions.filters mod_actions.target_id nuke_incidents.data jobs_given_up.payload \
+                reports.target_id reports.channel_id reports.log_channel_id ticket_events.details \
+                ticket_transcripts.log_channel_id backups.image backups.messages bot_messages_undo.message \
+                owner_handovers.paused_roles mcp_writes.target mcp_writes.body verify_actions.same_network"),
+            ("a run that ends with an error or is asked again", "discord_edit.touched discord_edit.made \
+                discord_edit.role_id discord_edit.role_held layout_imports.file layout_imports.parts \
+                layout_imports.report pending_confirms.action role_give_runs.role_id \
+                role_give_runs.with_role auto_setup_runs.steps auto_setup_runs.made \
+                auto_setup_runs.choices auto_setup_runs.plan auto_setup_runs.progress \
+                auto_setup_runs.works auto_setup_runs.todo"),
+            ("matched with the live server by name when it is read", "channel_drafts.draft \
+                channel_drafts.pushing channel_drafts.push_state server_layouts.image server_layouts.rules"),
+            ("made again from what Discord says", "unpermittable_roles.role_id quarantine_overwrites.channel_id"),
+            ("no role and no channel", "embeds.webhook embeds.category_id feeds.target feeds.message \
+                feeds.last_post feeds.route_errors form_panels.forms form_templates.body \
+                forms.channel_made forms.channel_panel forms.channel_issue giveaway_claims.place \
+                giveaway_plans.spec giveaways.winner_ids giveaways.past_winners giveaways.needs_repost \
+                heat_panic.raiders message_sends.posted_id owner_handovers.extra_owners \
+                owner_handovers.trusted_admins owner_handovers.quarantine_whitelist permits.limits \
+                rr_picks.post_id stat_layout.cards sticky_msgs.posted_id ticket_panel_posts.posted_by \
+                ticket_panel_posts.posted_at"),
+        ];
+        let known: std::collections::BTreeSet<&str> = stays
+            .iter()
+            .map(|(_, l)| *l)
+            .chain([moved])
+            .flat_map(str::split_whitespace)
+            .collect();
+        let live: Vec<String> = sqlx::query_scalar(
+            "SELECT c.table_name || '.' || c.column_name FROM information_schema.columns c
+             JOIN information_schema.tables t USING (table_schema, table_name)
+             WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
+               AND (c.udt_name IN ('jsonb', 'json', '_int8')
+                    OR c.column_name ~ 'role|channel|category|parent|target|thread|place|post')
+               AND EXISTS (SELECT 1 FROM information_schema.columns g
+                           WHERE g.table_schema = 'public' AND g.table_name = c.table_name
+                             AND g.column_name = 'guild_id')",
+        )
+        .fetch_all(&t.app.pool)
+        .await
+        .unwrap();
+        let live: std::collections::BTreeSet<&str> = live.iter().map(String::as_str).collect();
+        let new: Vec<_> = live.difference(&known).collect();
+        assert!(new.is_empty(), "say if a restore moves these: {new:?}");
+        let gone: Vec<_> = known.difference(&live).collect();
+        assert!(gone.is_empty(), "these are gone: {gone:?}");
+        t.cleanup().await;
+    }
+
+    /// A trigger for one role, a winner's role that ends later, the verification pass and a saved text
+    /// name the new ids.
+    #[tokio::test]
+    async fn a_relink_moves_triggers_winner_roles_and_texts() {
+        let Some(t) = crate::test_support::T::new(341).await else {
+            return;
+        };
+        let g = t.g(0);
+        let id = g.get() as i64;
+        let (old, new) = (t.base * 100 + 1, t.base * 100 + 2);
+        t.server_config(0, t.owner(), json!({})).await;
+        for q in [
+            "DELETE FROM embeds WHERE guild_id = $1",
+            "DELETE FROM verify_started WHERE guild_id = $1",
+            "INSERT INTO verify_started (guild_id, granted, roles) VALUES ($1, true, ARRAY[$1 * 100 + 1])",
+            "WITH e AS (INSERT INTO embeds (guild_id, name, updated_by, channel_id, message)
+                        VALUES ($1, 'Rules', 1, $1 * 100 + 1,
+                                jsonb_build_object('content', 'See <#' || ($1 * 100 + 1) || '>')) RETURNING id)
+             INSERT INTO message_rules (guild_id, embed_id, kind, spec, created_by, updated_by)
+             SELECT $1, id, 'trigger', jsonb_build_object('channels', '[]'::jsonb, 'roles',
+                    jsonb_build_object('mode', 'only', 'ids', jsonb_build_array(($1 * 100 + 1)::text))), 1, 1 FROM e",
+        ] {
+            t.exec(q).await;
+        }
+        let job = json!({"id": 1, "user": 5, "role": old});
+        let at = crate::app::now_secs() + 3600;
+        let kind = brim_core::giveaways::ROLE_OFF_JOB;
+        brim_core::jobs::enqueue(&t.app.pool, id, kind, job, at)
+            .await
+            .unwrap();
+        relink(&t.app, g, &HashMap::from([(old, new)]), &img(&[old])).await;
+        let (roles, text, channel): (Value, String, i64) = sqlx::query_as(
+            "SELECT r.spec->'roles'->'ids', e.message->>'content', e.channel_id
+             FROM message_rules r JOIN embeds e ON e.id = r.embed_id WHERE r.guild_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        assert_eq!(roles, json!([new.to_string()]));
+        assert_eq!((text, channel), (format!("See <#{new}>"), new as i64));
+        assert_eq!(t.take(kind).await[0].1["role"], json!(new));
+        let kept: Vec<i64> =
+            sqlx::query_scalar("SELECT roles FROM verify_started WHERE guild_id = $1")
+                .bind(id)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, [new as i64]);
+        t.exec("DELETE FROM embeds WHERE guild_id = $1").await;
+        t.exec("DELETE FROM verify_started WHERE guild_id = $1")
+            .await;
+        t.cleanup().await;
     }
 
     /// Sticky roles and a waiting main role restore name the role made again.
