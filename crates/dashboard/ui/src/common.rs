@@ -1822,6 +1822,20 @@ impl Msg {
     }
 }
 
+/// Shows a failed read of a page's data: in its place while there is none yet, else as a toast above the data that stays.
+pub fn read_failed<T: Send + Sync + 'static>(
+    e: String,
+    data: RwSignal<Option<T>>,
+    failed: RwSignal<Option<String>>,
+    msg: Msg,
+) {
+    match data.try_with_untracked(Option::is_none) {
+        Some(true) => failed.set(Some(e)),
+        Some(false) => msg.err(e),
+        None => {}
+    }
+}
+
 /// How long a short toast stays up before it closes itself; matches the `.life` strip in style.css.
 const TOAST_LIFE: Duration = Duration::from_secs(3);
 
@@ -3143,6 +3157,16 @@ mod tests {
         assert_eq!(msg.text.get_untracked(), "");
     }
 
+    #[test]
+    fn a_failed_read_keeps_the_data_on_the_page() {
+        let (data, failed, msg) = (RwSignal::new(None::<u8>), RwSignal::new(None::<String>), super::Msg::default());
+        super::read_failed("lost".into(), data, failed, msg);
+        assert_eq!((failed.get_untracked().as_deref(), msg.text.get_untracked().as_str()), (Some("lost"), ""));
+        failed.set(None);
+        data.set(Some(1));
+        super::read_failed("lost".into(), data, failed, msg);
+        assert_eq!((failed.get_untracked(), msg.text.get_untracked().as_str()), (None, "lost"));
+    }
 
     fn tallest(h: &[f64], at: &[usize], n: usize) -> f64 {
         (0..n).map(|c| h.iter().zip(at).filter(|(_, &k)| k == c).map(|(x, _)| x).sum::<f64>()).fold(0.0, f64::max)

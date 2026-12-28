@@ -71,7 +71,7 @@ pub fn Responses(
                     }
                     data.set(Some(v))
                 }
-                Err(e) => failed.set(Some(e)),
+                Err(e) => read_failed(e, data, failed, msg),
             }
         })
     };

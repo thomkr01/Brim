@@ -34,9 +34,7 @@ pub fn Panels(
                     failed.try_set(None);
                     panels.try_set(Some(v));
                 }
-                Err(e) => {
-                    failed.try_set(Some(e));
-                }
+                Err(e) => read_failed(e, panels, failed, msg),
             }
         })
     };

@@ -63,7 +63,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
                     failed.set(None);
                     data.set(Some(v))
                 }
-                Err(e) => failed.set(Some(e)),
+                Err(e) => read_failed(e, data, failed, msg),
             }
         })
     };
