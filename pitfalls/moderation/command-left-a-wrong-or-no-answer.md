@@ -8,6 +8,10 @@ Seen: moderation, tickets.
 
 ## Cases
 
+### `backups` with a space after the prefix read the command word as the subcommand.
+
+It read the raw message again and skipped one word, but `t! backups take` has the prefix as its own word. *Avoid:* take arguments from the text after the server prefix, not from the whole content. Test: `a_space_after_the_prefix_does_not_move_the_backup_arguments`.
+
 ### `closeall` said "all closed" when closes failed, and the metrics endpoint died on one error.
 
 Failed closes were only logged, and `metrics::serve` returned on the first `accept` error (EMFILE). *Avoid:* a bulk action reports "closed X of Y" (`tickets::close_all`, after a Yes/No through `confirm`) and does not delete the channel that holds its own answer; an answer to a message that may be gone is best effort, never `?`; a long-lived listener logs an accept error and goes on, with a cap on parallel answers.

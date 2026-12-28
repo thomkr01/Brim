@@ -1250,7 +1250,10 @@ async fn backup_prefix(
     if actor == permits::Level::None {
         return Ok(());
     }
-    let mut args = msg.content.split_whitespace().skip(1);
+    // The words after the prefix: a space after it must not count the command word as one.
+    let prefix = app.cfg(gid.get()).await?.misc.prefix.clone();
+    let line = msg.content.strip_prefix(&prefix).unwrap_or(&msg.content);
+    let mut args = line.split_whitespace().skip(1);
     // `bload dh0mfu`-style aliases carry the subcommand in `p.kind`.
     let sub = p
         .kind
@@ -1454,6 +1457,34 @@ mod tests {
     use super::{above_bot, timeout_chunk, Flags, Id, ModKind, MAX_TIMEOUT_S};
     use crate::confirm::Action;
     use crate::modcmds::ModCmd;
+
+    /// `t! backups` and `t! bload ID` read the words after the command, as without the space.
+    #[tokio::test]
+    async fn a_space_after_the_prefix_does_not_move_the_backup_arguments() {
+        let Some(t) = crate::test_support::T::new(784).await else {
+            return;
+        };
+        t.server_config(0, t.owner(), serde_json::json!({})).await;
+        for (id, content, word) in [
+            (1, "t! backups", "backups"),
+            (2, "t! bload dh0mfu", "bload"),
+        ] {
+            let mut message = crate::automod::more_tests::msg(serde_json::json!({
+                "id": id.to_string(), "content": content, "author": {
+                    "id": t.owner().to_string(), "username": "x",
+                    "discriminator": "0", "avatar": null}}));
+            message.guild_id = Some(t.g(0));
+            let m = super::MessageCreate {
+                channel_type: None,
+                message,
+            };
+            let rest = content.strip_prefix("t!").unwrap();
+            let parsed = crate::prefix::parse(rest).unwrap();
+            super::run(&t.app, &m, parsed).await.unwrap();
+            assert_eq!(t.calls(&format!("`{word}`")), 0, "{content}");
+        }
+        assert_eq!(t.calls("POST /channels/7/messages"), 2);
+    }
 
     #[test]
     fn a_permit_without_limits_takes_the_anti_nuke_limit() {
