@@ -3485,4 +3485,27 @@ mod tests {
         button.done().await;
         assert!(matches!(run, Err(ApiError::Busy(_))), "{run:?}");
     }
+
+    /// The web app cannot call `module_of`: its `module_key` has the same arms.
+    #[test]
+    fn the_web_app_knows_every_module_of_a_part() {
+        let arms = |src: &str, start: &str, name: &str| {
+            let body = src.split(start).nth(1).expect(start);
+            let body = body.split("\n}").next().unwrap_or_default();
+            let body = body.replacen(&format!("match {name} {{"), "", 1);
+            body.split_whitespace().collect::<String>()
+        };
+        let core = arms(
+            include_str!("../../core/src/sections.rs"),
+            "pub fn module_of(section: &str) -> Option<&'static str> {",
+            "section",
+        );
+        let ui = arms(
+            include_str!("../ui/src/modules.rs"),
+            "pub fn module_key(part: &str) -> Option<&'static str> {",
+            "part",
+        );
+        assert!(core.contains("server_joins"), "{core}");
+        assert_eq!(ui, core, "ui/src/modules.rs module_key");
+    }
 }

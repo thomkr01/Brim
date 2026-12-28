@@ -1767,4 +1767,16 @@ mod tests {
             .await
             .unwrap();
     }
+
+    /// The web app cannot read [`TOGGLES`]: its switches have the same keys.
+    #[test]
+    fn the_web_app_offers_every_event_switch() {
+        let ui = include_str!("../ui/src/feeds.rs");
+        let list = ui.split("const TOGGLES: &[(&str, &str)] = &[").nth(1);
+        let list = list.and_then(|l| l.split("\n];").next()).expect("TOGGLES");
+        // The strings are key, label, key, label.
+        let keys: Vec<&str> = list.split('"').skip(1).step_by(4).collect();
+        let want: Vec<&str> = TOGGLES.iter().map(|t| t.0).collect();
+        assert_eq!(keys, want, "ui/src/feeds.rs TOGGLES");
+    }
 }

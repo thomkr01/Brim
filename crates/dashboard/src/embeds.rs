@@ -2278,4 +2278,30 @@ mod tests {
             .await
             .unwrap();
     }
+
+    /// The web app cannot call the bot's parser: its variable list holds the same names, and the
+    /// same ones need a member.
+    #[test]
+    fn the_web_app_lists_every_message_variable() {
+        use brim_core::msgvars::{MEMBER_ONLY, PLAIN};
+        let ui = include_str!("../ui/src/msgparts.rs");
+        let list = ui.split("pub const VARS: ").nth(1);
+        let list = list.and_then(|l| l.split("\n];").next()).expect("VARS");
+        // The strings of each variable: name, label, group, example.
+        let text: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        let vars: Vec<(&str, &str)> = text.chunks(4).map(|v| (v[0], v[2])).collect();
+        let sorted = |mut l: Vec<&'static str>| {
+            l.sort_unstable();
+            l
+        };
+        let plain = vars.iter().filter(|v| v.1 != "Role").map(|v| v.0);
+        assert_eq!(sorted(plain.collect()), sorted(PLAIN.to_vec()));
+        let roles = vars.iter().filter(|v| v.1 == "Role").map(|v| v.0);
+        assert_eq!(roles.collect::<Vec<_>>(), ["role", "role.member_count"]);
+        let member = vars.iter().filter(|v| matches!(v.1, "Member" | "Message"));
+        assert_eq!(
+            sorted(member.map(|v| v.0).collect()),
+            sorted(MEMBER_ONLY.to_vec())
+        );
+    }
 }
