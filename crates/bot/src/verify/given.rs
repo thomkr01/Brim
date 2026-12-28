@@ -326,7 +326,7 @@ fn roles_added(e: &AuditLogEntry) -> Vec<Id<RoleMarker>> {
 }
 
 /// The roles an entry added (`added`) or removed.
-fn roles_changed(e: &AuditLogEntry, added: bool) -> Vec<Id<RoleMarker>> {
+pub(crate) fn roles_changed(e: &AuditLogEntry, added: bool) -> Vec<Id<RoleMarker>> {
     e.changes
         .iter()
         .filter_map(|c| match c {

@@ -45,6 +45,7 @@ use crate::{
     backup,
     events::send_log,
     live::Of,
+    verify::given::roles_changed,
 };
 
 fn watched(e: &AuditLogEntry) -> Option<Action> {
@@ -329,19 +330,7 @@ async fn log_uncounted(
         return;
     };
     let ago = replay_age(e.id.get(), replayed);
-    let target = e.target_id.map(|t| t.get());
-    let inv = inverse(action, e);
-    save_actions(
-        app,
-        gid,
-        actor,
-        action,
-        target,
-        &inv,
-        (0, ago),
-        Some(e.id.get()),
-    )
-    .await;
+    save_uncounted(app, gid, actor, action, e, ago).await;
     if !first_in(("cfg_unread", gid.get(), 0), Some(Duration::from_secs(600))) {
         return;
     }
@@ -354,6 +343,21 @@ async fn log_uncounted(
     if let Err(e) = send_log(app, gid.get(), LogKind::AntiNuke, log).await {
         tracing::warn!(?e, "settings failure log failed");
     }
+}
+
+/// Saves an entry with `counted` 0: `/revert` and the Revert Center can undo it.
+async fn save_uncounted(
+    app: &App,
+    gid: Id<GuildMarker>,
+    actor: Id<UserMarker>,
+    action: Action,
+    e: &AuditLogEntry,
+    ago: Duration,
+) {
+    let target = e.target_id.map(|t| t.get());
+    let inv = inverse(action, e);
+    let id = Some(e.id.get());
+    save_actions(app, gid, actor, action, target, &inv, (0, ago), id).await;
 }
 
 /// Edit in Discord: whether this channel entry is one the mode lets through uncounted
@@ -415,19 +419,7 @@ async fn count_audit(
     // but is still logged (counted 0) for /revert and the Revert Center.
     let ago = replay_age(e.id.get(), replayed);
     if spare {
-        let target = e.target_id.map(|t| t.get());
-        let inv = inverse(action, e);
-        save_actions(
-            app,
-            gid,
-            actor,
-            action,
-            target,
-            &inv,
-            (0, ago),
-            Some(e.id.get()),
-        )
-        .await;
+        save_uncounted(app, gid, actor, action, e, ago).await;
         return Ok(());
     }
     // Ticket bots open and close channels all day; the gateway event names the category first.
@@ -955,16 +947,7 @@ async fn guard_perms(
             "gave a role dangerous permissions"
         }
         A::MemberRoleUpdate => {
-            let given: Vec<Id<RoleMarker>> = e
-                .changes
-                .iter()
-                .filter_map(|c| match c {
-                    AuditLogChange::RoleAdded { new, .. } => Some(new),
-                    _ => None,
-                })
-                .flatten()
-                .map(|r| r.id)
-                .collect();
+            let given = roles_changed(e, true);
             if given.is_empty() {
                 return Ok(());
             }
@@ -1237,16 +1220,7 @@ async fn guard_perms(
     // A reaction-role or sticky bot gives the role again at once: log each loop once (as permit roles).
     let mut repeats = String::new();
     if quiet && failed.is_none() && e.action_type == A::MemberRoleUpdate {
-        let mut set: Vec<i64> = e
-            .changes
-            .iter()
-            .filter_map(|c| match c {
-                AuditLogChange::RoleAdded { new, .. } => Some(new),
-                _ => None,
-            })
-            .flatten()
-            .map(|r| r.id.get() as i64)
-            .collect();
+        let mut set = role_ids(e, true);
         set.sort();
         let key = (gid.get(), actor.get(), set);
         match take_back_log_due(&mut TAKE_BACKS.lock().unwrap(), key, Instant::now()) {
@@ -1848,16 +1822,8 @@ async fn guard_permit_removal(app: &App, e: &AuditLogEntry, actor: Id<UserMarker
 
 /// The role ids an entry added (`added`) or removed.
 fn role_ids(e: &AuditLogEntry, added: bool) -> Vec<i64> {
-    e.changes
-        .iter()
-        .filter_map(|c| match c {
-            AuditLogChange::RoleAdded { new, .. } if added => Some(new),
-            AuditLogChange::RoleRemoved { new, .. } if !added => Some(new),
-            _ => None,
-        })
-        .flatten()
-        .map(|r| r.id.get() as i64)
-        .collect()
+    let ids = roles_changed(e, added).into_iter();
+    ids.map(|r| r.get() as i64).collect()
 }
 
 /// What a take-back or give-back of `all` roles did: `done`, or which roles failed.
@@ -2250,10 +2216,13 @@ static ABOVE: std::sync::LazyLock<std::sync::Mutex<Above>> =
 
 /// The roles ranked above Brim's top role, highest first.
 fn above_bot(info: &crate::hierarchy::GuildInfo) -> Vec<u64> {
-    let mut up: Vec<_> = info
-        .roles
+    above(&info.roles, info.bot_top)
+}
+
+fn above(roles: &HashMap<Id<RoleMarker>, i64>, top: i64) -> Vec<u64> {
+    let mut up: Vec<_> = roles
         .iter()
-        .filter(|(_, p)| **p > info.bot_top)
+        .filter(|(_, p)| **p > top)
         .map(|(r, p)| (*p, r.get()))
         .collect();
     up.sort_unstable_by(|a, b| b.cmp(a));
@@ -2278,13 +2247,7 @@ pub fn seed_rank(
     let all = crate::hierarchy::ranked(gid, roles.to_vec());
     let ranks: HashMap<_, _> = all.iter().map(|r| (r.id, r.position)).collect();
     let top = crate::hierarchy::top_position(&ranks, me);
-    let mut up: Vec<_> = ranks
-        .iter()
-        .filter(|(_, p)| **p > top)
-        .map(|(r, p)| (*p, r.get()))
-        .collect();
-    up.sort_unstable_by(|a, b| b.cmp(a));
-    let now = up.into_iter().map(|(_, r)| r).collect();
+    let now = above(&ranks, top);
     ABOVE.lock().unwrap().entry(gid.get()).or_default().0 = Some(now);
 }
 
@@ -4861,18 +4824,6 @@ pub(crate) async fn apply_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse)
     Ok(true)
 }
 
-/// The role ids an entry adds.
-fn roles_added(e: &AuditLogEntry) -> impl Iterator<Item = Id<RoleMarker>> + '_ {
-    e.changes
-        .iter()
-        .filter_map(|c| match c {
-            AuditLogChange::RoleAdded { new, .. } => Some(new),
-            _ => None,
-        })
-        .flatten()
-        .map(|r| r.id)
-}
-
 /// Someone changed a quarantined member's roles: quarantine them too (if `punish`) and undo the
 /// change.
 async fn hold(app: &App, e: &AuditLogEntry, actor: Id<UserMarker>, punish: bool) -> Result<()> {
@@ -4895,7 +4846,7 @@ async fn hold(app: &App, e: &AuditLogEntry, actor: Id<UserMarker>, punish: bool)
             // Q2 (owner decision 11-14): a verify permit verifies by hand, as at the button.
             let v = &cfg.verification;
             if v.enabled
-                && roles_added(e).any(|r| v.roles.contains(&r))
+                && roles_changed(e, true).iter().any(|r| v.roles.contains(r))
                 && crate::verify::given::may_verify(app, gid, actor).await
             {
                 // A failed grant falls back to the undo: the member stays held, not half verified.
@@ -4907,7 +4858,10 @@ async fn hold(app: &App, e: &AuditLogEntry, actor: Id<UserMarker>, punish: bool)
             }
             undo_role_change(app, &cfg, gid, target).await;
             if !punish {
-                let names: Vec<String> = roles_added(e).map(|r| format!("<@&{r}>")).collect();
+                let names: Vec<String> = roles_changed(e, true)
+                    .iter()
+                    .map(|r| format!("<@&{r}>"))
+                    .collect();
                 let log = security_log(
                     "Anti Nuke",
                     "log.anti_nuke.unverified_roles_taken",
@@ -5414,16 +5368,7 @@ fn rejoined_recently(gid: Id<GuildMarker>, user: Id<UserMarker>) -> bool {
 /// The entry adds only roles an autorole gives: no dangerous permissions (as held before a role
 /// lock, read live) and no permit. A failed lookup or an unknown role counts as not plain.
 async fn plain_roles_added(app: &App, gid: Id<GuildMarker>, e: &AuditLogEntry) -> bool {
-    let added: Vec<Id<RoleMarker>> = e
-        .changes
-        .iter()
-        .filter_map(|c| match c {
-            AuditLogChange::RoleAdded { new, .. } => Some(new),
-            _ => None,
-        })
-        .flatten()
-        .map(|r| r.id)
-        .collect();
+    let added = roles_changed(e, true);
     let check = async {
         // Read live: a role created a moment ago is not in the cached guild info.
         let live = app.http.roles(gid).await?.models().await?;
