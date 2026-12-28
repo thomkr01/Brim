@@ -15,8 +15,20 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Source files with their non-test lines: a file's lines stop at its first `#[cfg(test)]`, and a
-/// file of tests is skipped.
+/// Goes past the item under a `#[cfg(test)]` that stands `depth` spaces in. rustfmt puts the end of
+/// an item at the depth of its start: the first line there that ends with `}`, `;` or `,`.
+fn skip_item<'a>(lines: &mut impl Iterator<Item = (usize, &'a str)>, depth: usize) {
+    for (_, l) in lines {
+        let code = l.trim_start();
+        let more = code.is_empty() || code.starts_with("//") || code.starts_with("#[");
+        if !more && l.len() - code.len() == depth && code.ends_with(['}', ';', ',']) {
+            return;
+        }
+    }
+}
+
+/// Source files with their non-test lines: each item under a `#[cfg(test)]` is left out, code after
+/// it is read, and a file of tests is skipped.
 fn lines() -> Vec<(String, usize, String)> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
@@ -39,11 +51,12 @@ fn lines() -> Vec<(String, usize, String)> {
             .to_string_lossy()
             .replace('\\', "/");
         let text = std::fs::read_to_string(&f).unwrap();
-        for (n, line) in text.lines().enumerate() {
-            if line.trim_start().starts_with("#[cfg(test)]") {
-                break;
-            }
-            if !line.trim_start().starts_with("//") {
+        let mut all = text.lines().enumerate();
+        while let Some((n, line)) = all.next() {
+            let code = line.trim_start();
+            if code.starts_with("#[cfg(test)]") {
+                skip_item(&mut all, line.len() - code.len());
+            } else if !code.starts_with("//") {
                 out.push((rel.clone(), n + 1, line.to_string()));
             }
         }
@@ -92,9 +105,10 @@ const HAND_WRITTEN: &[(&str, usize)] = &[
     ("bot/src/protected.rs", 1),
     ("bot/src/purge.rs", 1),
     ("bot/src/raiders/review.rs", 6),
-    ("bot/src/reply.rs", 2),
+    ("bot/src/reply.rs", 10),
     ("bot/src/reports.rs", 4),
     ("bot/src/revert_rows.rs", 1),
+    ("bot/src/settings/mod.rs", 1),
     ("bot/src/temp_voice_panel.rs", 2),
     ("bot/src/tickets/commands.rs", 3),
     ("bot/src/tickets/dm.rs", 1),
@@ -110,6 +124,7 @@ const HAND_WRITTEN: &[(&str, usize)] = &[
     ("dashboard/src/discord_edit.rs", 2),
     ("dashboard/src/mcp.rs", 2),
     ("dashboard/src/msghooks.rs", 1),
+    ("dashboard/src/ops.rs", 6),
     ("dashboard/src/overview.rs", 1),
     ("dashboard/src/raiders/appeal.rs", 2),
     ("dashboard/src/raiders/mod.rs", 3),
