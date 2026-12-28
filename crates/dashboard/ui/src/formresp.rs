@@ -52,8 +52,7 @@ pub fn Responses(
         spawn_local(async move {
             let r = api("GET", &url, None).await;
             if let Ok(v) = &r {
-                let ids = v["responses"].as_array().into_iter().flatten().flat_map(|x| [s(&x["user"]), s(&x["by"])]).collect();
-                learn_names(guild, ids, names).await;
+                learn_names(guild, shown_members(v), names).await;
             }
             // The page is gone, or a newer filter or page was asked for meanwhile.
             if (filter.try_get_untracked(), page.try_get_untracked()) != (Some(asked.0), Some(asked.1)) {
@@ -241,5 +240,38 @@ pub fn Responses(
         </div>
         {detail}
         <Toast msg />
+    }
+}
+
+/// Every member the responses list shows: who sent, who decided and each answer to a member question.
+fn shown_members(v: &Value) -> Vec<String> {
+    let asked: Vec<String> = v["questions"].as_array().into_iter().flatten().filter(|q| q["kind"] == "member").map(|q| s(&q["id"])).collect();
+    let mut ids = Vec::new();
+    for x in v["responses"].as_array().into_iter().flatten() {
+        ids.extend([s(&x["user"]), s(&x["by"])]);
+        for q in &asked {
+            match &x["answers"][q] {
+                Value::Array(l) => ids.extend(l.iter().map(s)),
+                a => ids.push(s(a)),
+            }
+        }
+    }
+    ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn learns_the_members_an_answer_names() {
+        let v = json!({
+            "questions": [{"id": "q1", "kind": "member"}, {"id": "q2", "kind": "role"}, {"id": "q3", "kind": "member"}],
+            "responses": [{"user": "1", "by": "2", "answers": {"q1": "3", "q2": "9", "q3": ["4", "5"]}}],
+        });
+        let mut ids = shown_members(&v);
+        ids.retain(|i| !i.is_empty());
+        ids.sort();
+        assert_eq!(ids, ["1", "2", "3", "4", "5"]);
     }
 }
