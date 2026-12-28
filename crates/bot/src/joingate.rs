@@ -1353,8 +1353,16 @@ async fn tell(
         action,
         Action::Log | Action::Rename | Action::Timeout(..=-1)
     );
+    // No DM tells of a punishment that Brim then does not send, or lacks the permission for.
+    let cannot = || async {
+        crate::discord_health::refusing(gid.get(), action)
+            || app
+                .guild_info(gid)
+                .await
+                .is_ok_and(|i| !crate::discord_health::permitted(&i, action))
+    };
     // Near Discord's limit of refused calls a DM can wait: a closed DM counts as one.
-    if punishing && cfg.joingate.dm_punished && !crate::discord_health::busy() {
+    if punishing && cfg.joingate.dm_punished && !crate::discord_health::busy() && !cannot().await {
         let mut text = if cfg.misc.show_reason_on_auto {
             format!("Automod action: {action:?} ({why})")
         } else {

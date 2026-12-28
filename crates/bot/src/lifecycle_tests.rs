@@ -1139,6 +1139,24 @@ async fn a_failed_staff_lookup_in_a_raid_retries_instead_of_punishing() {
     t.cleanup().await;
 }
 
+/// The Join Gate sends no DM for a kick or ban that Brim lacks the permission for.
+#[tokio::test]
+async fn the_join_gate_tells_no_punishment_it_cannot_do() {
+    let Some(t) = T::new(759).await else { return };
+    let cfg = json!({"joingate": {"enabled": true, "dm_punished": true,
+        "no_avatar": {"enabled": true, "action": "Ban"}}});
+    t.server_config(0, t.owner(), cfg).await;
+    bot_on_top(&t, 0);
+    {
+        let mut all = t.app.guilds.lock().unwrap();
+        let info = Arc::get_mut(all.get_mut(&t.g(0)).unwrap()).unwrap();
+        info.bot_perms = 1 << 1;
+    }
+    join(&t, 0, 7591).await;
+    assert_eq!(t.calls("Automod action: Ban"), 0);
+    t.cleanup().await;
+}
+
 /// A punishment held back for an unread staff level sends its DM from the retry job, once, also
 /// when that job is tried again.
 #[tokio::test]

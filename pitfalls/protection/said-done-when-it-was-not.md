@@ -13,6 +13,10 @@ Seen: CI and release, joins and verification, panic mode and lockdown, restore a
 A refused delete in Discord was only a warning in the log. The row was gone, so nothing could remove the message later.
 *Avoid:* the answer says that the message stays and must be deleted by hand. Test: `a_failed_edit_of_the_post_still_cleans_up_the_emoji`.
 
+### A DM told of a ban that Brim could not do.
+
+The Join Gate sent its DM before it looked at Brim's permission, so each joiner was told of a ban and stayed. *Avoid:* a DM before a punishment asks `refusing` and `permitted` first. Test: `the_join_gate_tells_no_punishment_it_cannot_do`.
+
 ### A log named members and messages that nothing happened to
 
 `voice remove` logged everyone that was picked, also those it skipped, and logged nothing when the list was full after the first. A giveaway whose first post failed was logged as deleted when the later post worked.
