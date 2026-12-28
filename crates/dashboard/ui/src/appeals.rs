@@ -232,14 +232,10 @@ pub fn AppealForm(guild: String) -> impl IntoView {
     };
     load_info();
     let withdraw = move |_| {
+        let url = format!("/api/appeal/{}/withdraw", g.get_value());
+        let call = guard(sending, async move { api("POST", &url, None).await });
         spawn_local(async move {
-            match api(
-                "POST",
-                &format!("/api/appeal/{}/withdraw", g.get_value()),
-                None,
-            )
-            .await
-            {
+            match call.await {
                 // The page of before the appeal: the form to send a new one.
                 Ok(_) => {
                     done.try_set(false);
@@ -322,7 +318,7 @@ pub fn AppealForm(guild: String) -> impl IntoView {
                     <div class="row"><span class=format!("chip {chip}")>{text}</span><b>{format!("{} appeal", s(&r["kind"]))}</b><span class="sp"></span><span class="muted small">{format!("Sent {}", crate::profile::when(&r["at"]))}</span></div>
                     {r["reply"].as_str().map(|t| view! { <p><b>"Staff reply: "</b>{t.to_string()}</p> })}
                     {open.then(|| r["answers"].as_array().cloned().unwrap_or_default().into_iter().map(|a| view! { <p><b>{s(&a["label"])}</b><br/>{s(&a["answer"])}</p> }).collect_view())}
-                    <Show when=move || open><button class="ghost" on:click=withdraw>"Withdraw"</button></Show>
+                    <Show when=move || open><button class="ghost" disabled=move || sending.get() on:click=withdraw>"Withdraw"</button></Show>
                 </div> }
             }
         </For>

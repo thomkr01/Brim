@@ -994,6 +994,11 @@ pub fn NoteList(guild: String) -> impl IntoView {
     }
 }
 
+/// Whether a report can be dismissed or opened again here: one that was actioned in Discord stays as it was recorded.
+fn can_turn(report: &Value) -> bool {
+    matches!(report["status"].as_str(), Some("open" | "dismissed"))
+}
+
 #[component]
 pub fn ReportList(guild: String) -> impl IntoView {
     let cfg = expect_context::<crate::modules::Cfg>().0;
@@ -1027,15 +1032,12 @@ pub fn ReportList(guild: String) -> impl IntoView {
     let rows = named(g, rows, names, |rows: &Vec<Value>| {
         rows.iter().flat_map(|r| [s(&r["reporter_id"]), s(&r["target_id"]), s(&r["handled_by"])]).collect()
     });
+    let busy = RwSignal::new(false);
     let set_open = move |id: i64, open: bool| {
+        let url = format!("/api/guilds/{}/reports/{id}/status", g.get_value());
+        let call = guard(busy, async move { api("POST", &url, Some(json!({"open": open}))).await });
         spawn_local(async move {
-            match api(
-                "POST",
-                &format!("/api/guilds/{}/reports/{id}/status", g.get_value()),
-                Some(json!({"open": open})),
-            )
-            .await
-            {
+            match call.await {
                 Ok(_) => load(),
                 Err(e) => msg.err(e),
             }
@@ -1067,7 +1069,7 @@ pub fn ReportList(guild: String) -> impl IntoView {
                         <a href=jump target="_blank" rel="noopener">"Jump to message"</a></div>
                     <p>{s(&r["content"])}</p>
                     {(!reason.is_empty()).then(|| view! { <p class="muted">"Reason: "{reason}</p> })}
-                    <div class="row"><button class="ghost" on:click=move |_| set_open(id, !open)>{if open { "Dismiss" } else { "Reopen" }}</button></div>
+                    {can_turn(&r).then(|| view! { <div class="row"><button class="ghost" disabled=move || busy.get() on:click=move |_| set_open(id, !open)>{if open { "Dismiss" } else { "Reopen" }}</button></div> })}
                 </div> }
             }
         </For>
@@ -1407,6 +1409,12 @@ mod tests {
         };
         assert_eq!(at_once(read_page(page, left)), None);
         assert_eq!(page.get_untracked(), 0);
+    }
+
+    #[test]
+    fn an_actioned_report_has_no_button() {
+        let can = |s: &str| can_turn(&json!({"status": s}));
+        assert!(can("open") && can("dismissed") && !can("actioned"));
     }
 
     #[test]

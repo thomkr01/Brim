@@ -60,8 +60,10 @@ pub fn FormPage(guild: String, form: String) -> impl IntoView {
         })
     };
     let withdraw = move |_| {
+        let url = format!("{}/withdraw", base.get_value());
+        let call = guard(sending, async move { api("POST", &url, None).await });
         spawn_local(async move {
-            match api("POST", &format!("{}/withdraw", base.get_value()), None).await {
+            match call.await {
                 Ok(_) => {
                     sent.try_set(None);
                     msg.ok("Withdrawn. You can answer again.");
@@ -77,7 +79,7 @@ pub fn FormPage(guild: String, form: String) -> impl IntoView {
         let lines = info.with(|i| i["sent"].as_array().cloned().unwrap_or_default());
         waits().then(|| view! { <div class="card">
             <div class="row"><span class="chip">"Waiting for staff"</span>
-                <span class="sp"></span><button class="ghost" on:click=withdraw>"Withdraw"</button></div>
+                <span class="sp"></span><button class="ghost" disabled=move || sending.get() on:click=withdraw>"Withdraw"</button></div>
             {(!lines.is_empty()).then(|| view! { <h3>"Your answers"</h3> })}
             {lines.into_iter().map(|l| view! { <p class="muted small">{s(&l[0])}</p><p class="keepws">{s(&l[1])}</p> }).collect_view()}
         </div> })
