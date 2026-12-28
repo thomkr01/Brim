@@ -1087,8 +1087,11 @@ async fn many_waiting_responses_get_one_summary() {
     }
     assert_eq!(backlog(&pool, id).await.unwrap(), SUMMARY_ABOVE + 1);
     let (a, b) = tokio::join!(take_backlog(&pool, id), take_backlog(&pool, id));
-    assert_eq!(a.unwrap() + b.unwrap(), SUMMARY_ABOVE + 5, "every row once");
+    let taken = [a.unwrap(), b.unwrap()].concat();
+    assert_eq!(taken.len() as i64, SUMMARY_ABOVE + 5, "every row once");
     assert_eq!(backlog(&pool, id).await.unwrap(), 0);
+    give_backlog_back(&pool, &taken[..3]).await.unwrap();
+    assert_eq!(backlog(&pool, id).await.unwrap(), 3);
     clean(&pool, gid).await;
 }
 

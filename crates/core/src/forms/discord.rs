@@ -183,15 +183,26 @@ pub async fn backlog(pool: &PgPool, form: i64) -> Result<i64> {
 }
 
 /// Marks every response of the form that waits for a post as covered by one summary line and
-/// returns how many. Two jobs at once cannot both get rows, so one summary is posted.
-pub async fn take_backlog(pool: &PgPool, form: i64) -> Result<i64> {
-    Ok(sqlx::query(
-        "UPDATE form_responses SET review_msg = 0 WHERE form_id = $1 AND review_msg IS NULL",
+/// returns their ids. Two jobs at once cannot both get rows, so one summary is posted.
+pub async fn take_backlog(pool: &PgPool, form: i64) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "UPDATE form_responses SET review_msg = 0 WHERE form_id = $1 AND review_msg IS NULL
+         RETURNING id",
     )
     .bind(form)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The summary line of [`take_backlog`] did not go out: its responses wait for a post again.
+pub async fn give_backlog_back(pool: &PgPool, ids: &[i64]) -> Result<()> {
+    sqlx::query(
+        "UPDATE form_responses SET review_msg = NULL WHERE id = ANY($1) AND review_msg = 0",
+    )
+    .bind(ids)
     .execute(pool)
-    .await?
-    .rows_affected() as i64)
+    .await?;
+    Ok(())
 }
 
 /// The ticket opened for a response (a second open finds it), or why none was opened.

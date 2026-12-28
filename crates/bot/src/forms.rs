@@ -1050,9 +1050,9 @@ async fn post_or_sum(
     ch: Id<ChannelMarker>,
 ) -> Result<()> {
     if store::backlog(&app.pool, r.form_id).await? > SUMMARY_ABOVE {
-        let n = store::take_backlog(&app.pool, r.form_id).await?;
-        if n > 0 {
-            let count = n.to_string();
+        let taken = store::take_backlog(&app.pool, r.form_id).await?;
+        if !taken.is_empty() {
+            let count = taken.len().to_string();
             let vars = [
                 ("form_title", r.name.as_str()),
                 ("response_count", count.as_str()),
@@ -1068,6 +1068,7 @@ async fn post_or_sum(
             if let Err(e) = sent {
                 let e = anyhow::Error::from(e);
                 if !permanent(&e) {
+                    store::give_backlog_back(&app.pool, &taken).await?;
                     return Err(e);
                 }
                 tracing::warn!(?e, %gid, "Brim cannot post in the review channel");
@@ -1857,6 +1858,12 @@ mod tests {
         assert_eq!(t.calls("PATCH"), 1, "the post is edited");
         // A burst: more than SUMMARY_ABOVE waiting, one summary and no more posts.
         let many = answer_n(&t, form, &s, 30).await;
+        // The summary line does not go out: the answers wait for the next try.
+        t.set(|m| m.fail_message_5xx = true);
+        let first = json!({"id": many[0]});
+        assert!(response_job(&t.app, gid, &first).await.is_err());
+        t.set(|m| m.fail_message_5xx = false);
+        assert_eq!(store::backlog(&t.app.pool, form).await.unwrap(), 21);
         let before = t.calls("channels/300/messages");
         for id in &many {
             response_job(&t.app, gid, &json!({"id": id})).await.unwrap();
