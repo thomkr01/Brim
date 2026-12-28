@@ -672,7 +672,11 @@ async fn act(
         )),
         text,
     };
-    if kind == ModKind::Warn && app.http.ban(gid, target).await.is_ok() {
+    if kind == ModKind::Warn
+        && crate::http_err::ban(&app.http, gid, target)
+            .await?
+            .is_some()
+    {
         let said = reply::say(app, gid, "reply.report.already_banned", &[]).await;
         return Ok(attempted(said));
     }
@@ -1031,6 +1035,36 @@ async fn tell(app: &App, token: &str, said: &Said) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Discord does not answer whether the member is banned: the press stops, and warns nobody.
+    #[tokio::test]
+    async fn warn_stops_when_the_ban_cannot_be_read() {
+        let Some(t) = crate::test_support::T::new(32).await else {
+            return;
+        };
+        crate::quarantine_tests::server(&t, 0, serde_json::json!({})).await;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO reports (guild_id, reporter_id, target_id, channel_id, message_id, content)
+             VALUES ($1, 5, $2, 6, 7, 'x') RETURNING id",
+        )
+        .bind(t.g(0).get() as i64)
+        .bind(t.base as i64 * 10 + 1)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        t.set(|m| {
+            m.members
+                .insert((t.g(0).get(), t.base * 10 + 1), Vec::new());
+            m.fail_get = true;
+        });
+        let owner = twilight_model::id::Id::new(t.owner());
+        let done = super::act(&t.app, t.g(0), owner, id, "warn").await;
+        assert!(done.is_err());
+        let cases = "SELECT count(*) FROM cases WHERE guild_id = $1";
+        assert_eq!(t.count(cases).await, 0);
+        t.exec("DELETE FROM reports WHERE guild_id = $1").await;
+        t.cleanup().await;
+    }
+
     #[test]
     fn one_press_at_a_time_per_report() {
         let first = super::Acting::claim((0, -77)).unwrap();
