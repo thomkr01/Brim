@@ -65,7 +65,7 @@ pub async fn on_message(
         };
         if here.panel.is_some() {
             // The member reads the channel: nothing is relayed, the message restarts the clock.
-            let member = here.user == m.author.id;
+            let member = here.user == Some(m.author.id);
             let staff = !member && allowed(app, gid, m, false).await?;
             if member || staff {
                 touch(app, gid, m.channel_id, staff).await?;
@@ -366,7 +366,7 @@ async fn run(
     m: &MessageCreate,
     gid: Id<GuildMarker>,
     cfg: &crate::app::GuildCfg,
-    ticket: Option<Id<UserMarker>>,
+    ticket: Option<Option<Id<UserMarker>>>,
     w: &str,
     args: &str,
 ) -> Result<()> {
@@ -393,7 +393,9 @@ async fn run(
         }
         "close" | "c" | "aclose" | "ac" => {
             let Some(user) = ticket else { return Ok(()) };
-            close(app, gid, ch, user, &m.author, args, w.starts_with('a'), 0).await
+            close(app, gid, ch, user, &m.author, args, w.starts_with('a'), 0)
+                .await
+                .map(drop)
         }
         "closeall" | "acloseall" => {
             let action = crate::confirm::Action::CloseTickets {
@@ -411,7 +413,7 @@ async fn run(
                 Err(why) => return why.send(app, gid, ch).await,
             };
             if users.is_empty() {
-                users.extend(ticket.map(|u| u.get()));
+                users.extend(ticket.flatten().map(|u| u.get()));
             }
             if users.is_empty() {
                 return said("reply.ticket.users_missing").await;
@@ -652,9 +654,10 @@ pub async fn close_all(
     let total = open.len();
     let mut closed = 0;
     for (c, u) in open {
-        let (c, u) = (Id::new(c as u64), Id::new(u as u64));
+        let (c, u) = (Id::new(c as u64), Id::new_checked(u as u64));
         match close(app, gid, c, u, staff, reason, anon, 0).await {
-            Ok(()) => closed += 1,
+            Ok(true) => closed += 1,
+            Ok(false) => {}
             Err(e) => tracing::warn!(?e, channel = %c, "closing a ticket failed"),
         }
     }
@@ -1132,9 +1135,18 @@ mod tests {
             json!({"id": staff.to_string(), "username": "s", "discriminator": "0", "avatar": null}),
         )
         .unwrap();
-        close(&t.app, gid, Id::new(CH), Id::new(member), &u, "", false, 0)
-            .await
-            .unwrap();
+        close(
+            &t.app,
+            gid,
+            Id::new(CH),
+            Some(Id::new(member)),
+            &u,
+            "",
+            false,
+            0,
+        )
+        .await
+        .unwrap();
         assert_eq!(t.calls("already being closed"), 1);
         // Cut off by a restart with the channel still there: open again, staff told.
         t.set(|m| {
@@ -1159,9 +1171,18 @@ mod tests {
         assert_eq!(t.count(closed).await, 1);
         // A channel staff already deleted: the close still finishes (Discord answers 404).
         t.exec("INSERT INTO tickets (guild_id, number, user_id, channel_id) VALUES ($1, 3, $1 * 10 + 1, 602)").await;
-        close(&t.app, gid, Id::new(602), Id::new(member), &u, "", false, 0)
-            .await
-            .unwrap();
+        close(
+            &t.app,
+            gid,
+            Id::new(602),
+            Some(Id::new(member)),
+            &u,
+            "",
+            false,
+            0,
+        )
+        .await
+        .unwrap();
         let by = "SELECT count(*) FROM tickets WHERE guild_id = $1 AND number = 3 AND status = 'closed' AND closed_by = $1 * 10 + 3";
         assert_eq!(t.count(by).await, 1);
         // A half-opened ticket from before a restart no longer blocks a new one (T-04).
@@ -1209,5 +1230,92 @@ mod tests {
         assert_eq!(ids("<@1> <@!2> <@&3> 4"), Ok(vec![1, 2, 3, 4]));
         assert_eq!(ids("bob"), Err(()));
         assert_eq!(ids(""), Ok(vec![]));
+    }
+
+    /// A server with tickets on, channel `g + 4` in the ticket category `g + 3`, and a message there by the owner.
+    async fn ticket_place(t: &crate::test_support::T, extra: serde_json::Value) -> MessageCreate {
+        let gid = t.g(0);
+        let (cat, ch) = (Id::new(gid.get() + 3), Id::new(gid.get() + 4));
+        let mut tk = json!({"enabled": true, "category": cat.to_string()});
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            tk[k] = v.clone();
+        }
+        t.server_config(0, t.owner(), json!({"tickets": tk})).await;
+        let info = crate::hierarchy::GuildInfo {
+            owner: Id::new(t.owner()),
+            roles: Default::default(),
+            role_perms: Default::default(),
+            managed: Default::default(),
+            bots: Default::default(),
+            unpermittable: Default::default(),
+            parents: [(ch, cat)].into(),
+            channels: [cat, ch].into(),
+            nsfw: Default::default(),
+            voice: Default::default(),
+            bot_top: 10,
+            fetched: std::time::Instant::now(),
+        };
+        t.app
+            .guilds
+            .lock()
+            .unwrap()
+            .insert(gid, std::sync::Arc::new(info));
+        MessageCreate {
+            channel_type: None,
+            message: serde_json::from_value(json!({"id": "5", "channel_id": ch.to_string(),
+                "guild_id": gid.to_string(), "content": "hello",
+                "author": {"id": t.owner().to_string(), "username": "s", "discriminator": "0", "avatar": null},
+                "member": {"roles": [], "joined_at": "2020-01-01T00:00:00.000000+00:00",
+                    "deaf": false, "mute": false, "flags": 0},
+                "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
+                "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
+                "embeds": [], "components": [], "pinned": false, "type": 0}))
+            .unwrap(),
+        }
+    }
+
+    /// A data delete leaves an open ticket with `user_id = 0`: nothing reaches a member, and every
+    /// close still takes the channel.
+    #[tokio::test]
+    async fn an_open_ticket_of_a_deleted_member_still_works_and_closes() {
+        let Some(t) = crate::test_support::T::new(664).await else {
+            return;
+        };
+        let msg = ticket_place(&t, json!({"auto_close_hours": 1})).await;
+        let gid = t.g(0);
+        let add =
+            "INSERT INTO tickets (guild_id, number, user_id, channel_id) VALUES ($1, 1, 0, $1 + 4)";
+        t.exec(add).await;
+        assert!(on_message(&t.app, &msg, gid, None).await.unwrap());
+        assert_eq!(t.calls("The user was not found"), 1);
+        close_all(&t.app, gid, &msg.author, "", false, None)
+            .await
+            .unwrap();
+        assert_eq!(t.calls(&format!("DELETE /channels/{} ", gid.get() + 4)), 1);
+        t.exec("INSERT INTO tickets (guild_id, number, user_id, channel_id, last_activity_at) VALUES ($1, 2, 0, $1 + 5, now() - interval '2 hours')").await;
+        super::super::auto_close_guild(&t.app, gid).await.unwrap();
+        assert_eq!(t.calls(&format!("DELETE /channels/{} ", gid.get() + 5)), 1);
+        assert_eq!(t.calls("POST /users/@me/channels"), 0, "no DM");
+        let open = "SELECT count(*) FROM tickets WHERE guild_id = $1 AND closed_at IS NULL";
+        assert_eq!(t.count(open).await, 0);
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn closeall_does_not_count_a_channel_that_stays() {
+        let Some(t) = crate::test_support::T::new(665).await else {
+            return;
+        };
+        let msg = ticket_place(&t, json!({})).await;
+        t.exec(
+            "INSERT INTO tickets (guild_id, number, user_id, channel_id) VALUES ($1, 1, 5, $1 + 4)",
+        )
+        .await;
+        t.set(|m| m.fail_delete_channel = true);
+        let text = close_all(&t.app, t.g(0), &msg.author, "", false, None)
+            .await
+            .unwrap();
+        assert!(text.contains("Closed 0 of 1"), "{text}");
+        t.cleanup().await;
     }
 }

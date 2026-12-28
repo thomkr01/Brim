@@ -50,7 +50,7 @@ fn every_d7_log_default_reads_as_the_code_builds_it() {
     );
     let changes = ["- <@5> claimed it".to_string(), "- type set".into()];
     for (kind, changes) in [(None, &[][..]), (Some("Support"), &changes[..])] {
-        let log = tickets::closed_log((&sam, "sam"), "Solved", Id::new(6), kind, changes);
+        let log = tickets::closed_log((&sam, "sam"), "Solved", Some(Id::new(6)), kind, changes);
         exact("ticket", log.time());
     }
     use tickets::{claimed_log, handed_log, type_log};
@@ -95,7 +95,7 @@ fn every_d7_log_default_reads_as_the_code_builds_it() {
 #[test]
 fn an_edited_d7_log_shows_its_values() {
     let sam = user(5, "sam");
-    let log = tickets::closed_log((&sam, "sam"), "Solved", Id::new(6), None, &[])
+    let log = tickets::closed_log((&sam, "sam"), "Solved", Some(Id::new(6)), None, &[])
         .footer("alex | 6")
         .time();
     let (built, vars) = log.parts();

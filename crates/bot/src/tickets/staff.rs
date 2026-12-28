@@ -6,17 +6,21 @@ pub(super) async fn relay(
     app: &App,
     m: &MessageCreate,
     gid: Id<GuildMarker>,
-    user: Id<UserMarker>,
+    user: Option<Id<UserMarker>>,
     text: &str,
     anon: bool,
     snippet: bool,
 ) -> Result<()> {
     let ch = m.channel_id;
     let cfg = app.cfg(gid.get()).await?;
-    if cfg.tickets.blocked.contains(&user) {
+    if user.is_some_and(|u| cfg.tickets.blocked.contains(&u)) {
         return say_key(app, gid, ch, "reply.ticket.staff_blacklisted", &[]).await;
     }
-    let Some(member) = http_err::member(&app.http, gid, user).await? else {
+    let member = match user {
+        Some(u) => http_err::member(&app.http, gid, u).await?.map(|m| (u, m)),
+        None => None,
+    };
+    let Some((user, member)) = member else {
         let vars = [("prefix", cfg.misc.prefix.as_str())];
         return say_key(app, gid, ch, "reply.ticket.user_not_found", &vars).await;
     };
@@ -199,15 +203,18 @@ pub(super) async fn close(
     app: &App,
     gid: Id<GuildMarker>,
     ch: Id<ChannelMarker>,
-    user: Id<UserMarker>,
+    user: Option<Id<UserMarker>>,
     staff: &User,
     reason: &str,
     anon: bool,
     idle_hours: u32,
-) -> Result<()> {
+) -> Result<bool> {
     let cfg = app.cfg(gid.get()).await?;
     let t = &cfg.tickets;
-    let member = http_err::member(&app.http, gid, user).await?;
+    let member = match user {
+        Some(u) => http_err::member(&app.http, gid, u).await?,
+        None => None,
+    };
     // T-03: the ticket counts as closed only once the log is saved and the channel is gone. A
     // second close meanwhile loses here; the check job, queued in the same transaction, finds a
     // close that a restart cut off.
@@ -226,9 +233,10 @@ pub(super) async fn close(
     let Some((number, panel)) = claimed else {
         tx.rollback().await?;
         if idle_hours > 0 {
-            return Ok(());
+            return Ok(false);
         }
-        return say_key(app, gid, ch, "reply.ticket.already_closing", &[]).await;
+        say_key(app, gid, ch, "reply.ticket.already_closing", &[]).await?;
+        return Ok(false);
     };
     brim_core::jobs::enqueue(
         &mut *tx,
@@ -299,7 +307,8 @@ pub(super) async fn close(
     }) {
         tracing::warn!(?e, %ch, "deleting a ticket failed");
         reopen().await?;
-        return say_key(app, gid, ch, "reply.ticket.no_delete_perm", &[]).await;
+        say_key(app, gid, ch, "reply.ticket.no_delete_perm", &[]).await?;
+        return Ok(false);
     }
     sqlx::query(
         "UPDATE tickets SET status = 'closed', closed_at = now(), closed_by = $2
@@ -322,14 +331,14 @@ pub(super) async fn close(
     )
     .await;
     let Some(member) = member else {
-        return Ok(());
+        return Ok(true);
     };
     let Some(s) = server(app, gid).await? else {
-        return Ok(());
+        return Ok(true);
     };
     let dm = app
         .http
-        .create_private_channel(user)
+        .create_private_channel(member.user.id)
         .await?
         .model()
         .await?
@@ -350,7 +359,7 @@ pub(super) async fn close(
     let (text, embeds) = closed(&s, &member.user, reason, (!anon).then_some(staff)).build();
     let post = app.http.create_message(dm).content(&text).embeds(&embeds);
     best_effort(post.await, "ticket closed dm");
-    Ok(())
+    Ok(true)
 }
 
 /// The ticket's type and its type and handler changes, oldest first, for the close log.
@@ -407,7 +416,7 @@ async fn close_log(
     (gid, number, panel): (Id<GuildMarker>, i32, bool),
     ch: Id<ChannelMarker>,
     log: Id<ChannelMarker>,
-    user: Id<UserMarker>,
+    user: Option<Id<UserMarker>>,
     member: Option<&User>,
     staff: &User,
     reason: &str,
@@ -429,7 +438,7 @@ async fn close_log(
     });
     let e = closed_log((staff, &shown), reason, user, kind.as_deref(), &changes).footer(&who);
     let read = match full {
-        true => match history(app, ch, panel.then_some(user)).await {
+        true => match history(app, ch, user.filter(|_| panel)).await {
             // The channel is gone, and the conversation with it: the log goes without the file.
             Err(e) if http_err::gone_any(&e) => None,
             r => Some(r?),
@@ -438,7 +447,11 @@ async fn close_log(
     };
     let (file, complete) = match read {
         Some((text, complete)) => {
-            let f = Attachment::from_bytes(format!("ticket_log_{user}.txt"), text.into_bytes(), 1);
+            let f = Attachment::from_bytes(
+                format!("ticket_log_{}.txt", user.map_or(0, Id::get)),
+                text.into_bytes(),
+                1,
+            );
             (Some(f), complete)
         }
         None => (None, false),
@@ -490,17 +503,22 @@ async fn close_log(
 pub(crate) fn closed_log(
     (staff, shown): (&User, &str),
     reason: &str,
-    user: Id<UserMarker>,
+    user: Option<Id<UserMarker>>,
     kind: Option<&str>,
     changes: &[String],
 ) -> Log {
     let mut e = Log::new("Ticket Closed", RED)
         .author(staff, shown)
         .text(reason)
-        .user("User", user.get())
         .var("reason", reason)
-        .var("member", &brim_logging::embed::user(user.get()))
         .var("staff", shown);
+    // No member line once their data is deleted.
+    e = match user {
+        Some(u) => e
+            .user("User", u.get())
+            .var("member", &brim_logging::embed::user(u.get())),
+        None => e.var("member", "Unknown"),
+    };
     if let Some(k) = kind {
         e = e.line("Type", k);
     }
@@ -579,9 +597,18 @@ mod tests {
             json!({"id": "9", "username": "s", "discriminator": "0", "avatar": null}),
         )
         .unwrap();
-        close(&t.app, gid, Id::new(ch), Id::new(5), &staff, "", false, 0)
-            .await
-            .unwrap();
+        close(
+            &t.app,
+            gid,
+            Id::new(ch),
+            Some(Id::new(5)),
+            &staff,
+            "",
+            false,
+            0,
+        )
+        .await
+        .unwrap();
         let status: String = sqlx::query_scalar("SELECT status FROM tickets WHERE guild_id = $1")
             .bind(gid.get() as i64)
             .fetch_one(&t.app.pool)

@@ -24,6 +24,10 @@ With the authenticator row gone, whoever holds the Discord account could enrol a
 
 After a delete, the Raider List, the appeal and report blacklists and Ban Sync must still block the person, but hold no ID. Root cause risk: a plain hash of a Discord ID is reversed by trying all IDs, and a stand-in that changes after a restart stops matching. *Avoid:* the stand-in is a keyed hash from `forms::derived_key("kept-person")`, negative so it never clashes with a real ID (`persondata::stand_in`); every table that holds one is in `persondata::HASHED`, and every path where the person or staff give the real ID again (join, ban, unban, an interaction, a typed or picked ID on the dashboard) calls `persondata::return_person` first. *Check:* `every_kept_place_is_hashed_or_has_a_reason`, `every_hashed_table_comes_back`.
 
+### A kept row with user 0 was read as a member
+
+A data delete keeps an open ticket and some cases with `user_id = 0`. `Id::new(0)` panics, so each message in such a ticket stopped Auto Mod there, and the auto close task ended for all servers. *Avoid:* read an id from a row that a delete can set to 0 with `Id::new_checked` (tickets), or leave the member out (cases, `cases::TARGET`). *Test:* `an_open_ticket_of_a_deleted_member_still_works_and_closes`, `a_case_with_no_member_lifts_nobody`.
+
 ### A person's own data request has no approver.
 
 A request runs at once as the person's decision (`by` = the person in the `data_request` job). The bot's job accepts that only for the same person; a job naming anyone else must be the bot owner, and the person's own failed request ends as failed so they can ask again. Logins and 2FA cannot be deleted by the bot's role, so they go through `forget_logins` (SECURITY DEFINER, granted to both roles). *Avoid:* never add a second place that deletes `dash_session` or `dash_totp` for a data deletion; call `forget_logins`. *Check:* `datareq` tests in core, bot and dashboard.

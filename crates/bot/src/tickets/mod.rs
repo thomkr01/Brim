@@ -705,7 +705,8 @@ async fn open_ticket(
 /// The open ticket in a channel.
 pub(crate) struct Here {
     pub(crate) number: i32,
-    pub(crate) user: Id<UserMarker>,
+    /// `None` once the member deleted their data (`user_id` 0): staff can still close it.
+    pub(crate) user: Option<Id<UserMarker>>,
     /// The panel id; `None` for a DM ticket, whose member is reached by DM.
     pub(crate) panel: Option<String>,
 }
@@ -738,7 +739,7 @@ async fn ticket_here(
     let row = row.filter(|r| ours || r.2.is_some());
     Ok(row.map(|(number, u, panel)| Here {
         number,
-        user: Id::new(u as u64),
+        user: Id::new_checked(u as u64),
         panel,
     }))
 }
@@ -966,7 +967,7 @@ async fn auto_close_guild(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let me = app.http.user(app.me).await?.model().await?;
     let reason = format!("Closed after {hours} hours without a message.");
     for (ch, user) in due {
-        let (ch, user) = (Id::new(ch as u64), Id::new(user as u64));
+        let (ch, user) = (Id::new(ch as u64), Id::new_checked(user as u64));
         // Messages sent while the bot was offline never reached `touch`: ask Discord for the last one.
         let last = match app.http.channel(ch).await {
             Ok(r) => r.model().await?.last_message_id,

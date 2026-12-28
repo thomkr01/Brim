@@ -662,7 +662,7 @@ async fn staff_button(
     let owner = app.guild_info(gid).await?.owner;
     let staff = app.level(gid, owner, user.id).await?.has("tickets");
     // The member picks the type once, from the first message; staff change it any time.
-    if what == "kindset" && (staff || user.id == here.user) {
+    if what == "kindset" && (staff || here.user == Some(user.id)) {
         let kind = values.first().map_or("", String::as_str);
         let from_menu = i
             .message
@@ -741,7 +741,9 @@ async fn staff_button(
                 data: None,
             };
             client.create_response(i.id, &i.token, &defer).await?;
-            return staff::close(app, gid, ch, here.user, user, &typed, false, 0).await;
+            return staff::close(app, gid, ch, here.user, user, &typed, false, 0)
+                .await
+                .map(drop);
         }
         "note" => {
             let r = text_modal("tk2:noteform", "Add Note", "Staff note", true, 2000);

@@ -61,6 +61,10 @@ Three texts came from the plan and not from the facts. "Panic Mode Triggered" sa
 
 The vanity guard only warned on a failed PATCH (and undid nothing when there was no earlier code), `hold_overwrite` only warned on a failed undo and then logged "undone where it can be", and every failed nuke quarantine said "check that the bot's role is on top", also when the nuker had left or only the `action_log` row failed (which also made `contain_bot` kick a quarantined bot). *Avoid:* a failed undo goes into `undo` or its own failure log, and no "undone" log follows it. `Applied::Failed` carries the reason (left the server, missing permissions, see logs). `record_quarantine` is best effort once the role change worked. The hold's `unsure` branch uses `undo_role_change` (retry and log), not `?`.
 
+### closeall counted a ticket whose channel stayed
+
+`tickets::staff::close` answered Ok also when it left the ticket open, and `closeall` counted each Ok. *Avoid:* a function that can end without its effect says so in its return value. *Test:* `closeall_does_not_count_a_channel_that_stays`.
+
 ### One refused member held back the grant for all
 
 The grant of the verification role to the members already here counted as done only when Discord took every single call. One member it refused made the whole pass wait an hour, and nothing told how far it was, so a setup could not know when channels may be hidden. The time limits of everyone else waited with it, and each look read the whole member list again, every 10 minutes. A role that Brim's own rule refuses was worse: it was noted as given to everyone, so no later look gave it.

@@ -69,7 +69,8 @@ fn command(action: &str, case_no: i32, kind: &str, user: u64) -> Option<ModCmd> 
             active: false,
         });
     }
-    match lift(kind).filter(|(a, _)| *a == action)?.0 {
+    // 0: the member deleted their data, so there is nobody to lift.
+    match lift(kind).filter(|(a, _)| *a == action && user != 0)?.0 {
         "unban" => Some(ModCmd::Unban { user }),
         "untimeout" => Some(ModCmd::Untimeout { user }),
         _ => Some(ModCmd::Unquarantine { user }),
@@ -287,6 +288,13 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A case whose member deleted their data keeps `user_id` 0: no lift, the case still closes.
+    #[test]
+    fn a_case_with_no_member_lifts_nobody() {
+        assert!(command("unban", 7, "ban", 0).is_none());
+        assert!(command("close", 7, "ban", 0).is_some());
     }
 
     #[test]
