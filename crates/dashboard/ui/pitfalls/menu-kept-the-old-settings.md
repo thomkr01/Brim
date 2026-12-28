@@ -20,6 +20,11 @@ The Overview system switches save their section themselves. For a part kept on i
 
 The Discord AutoMod editor kept the rule as it opened it, so Save turned a deactivated rule on again. *Avoid:* an open editor takes over what a button beside it saved. Test: `lockdown::tests::an_open_editor_keeps_the_switch_and_the_name_of_its_row`.
 
+### Delete all data left the deleted settings on the page
+
+The delete starts the settings versions again, so the page and the menu, which take only a newer version, kept the old values.
+*Avoid:* load the app again after an action that resets the versions.
+
 ### Fix on the Overview left the menu switch on the old state
 
 The Overview read the config after a Fix into a signal of its own. *Avoid:* a page that reads the whole config gives it to `modules::Cfg::take`. Test: `only_a_newer_config_is_taken_in`.

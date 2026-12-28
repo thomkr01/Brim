@@ -1214,7 +1214,16 @@ pub fn PurgeData(guild: String) -> impl IntoView {
             need,
             move |_| {
                 typed.set(String::new());
-                msg.ok("All stored data for this server was deleted. Brim now runs on default settings.")
+                busy.set(true);
+                msg.ok("All stored data for this server was deleted. Brim now runs on default settings.");
+                // The page and the menu still hold the deleted settings.
+                // replay: none, it loads the app again after a delete
+                set_timeout(
+                    || {
+                        let _ = web_sys::window().map(|w| w.location().reload());
+                    },
+                    std::time::Duration::from_secs(5),
+                );
             },
         );
     };
