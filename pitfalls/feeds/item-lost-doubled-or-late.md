@@ -31,3 +31,8 @@ GitHub and GitLab send a push event for each branch and cannot filter by branch.
 ### GitHub's public list of events leaves out most of each event.
 
 A push in `/repos/<repo>/events` has no commits, and a pull request has no title, link or author. *Avoid:* `feedfollow::body` reads each part again from its own `url` (only `https://api.github.com/`), and a push from the compare API, so `feedhooks::github_post` gets the body the webhook sends. The list says `merged` and `created` where the webhook says `closed` and `submitted`. The hourly limit (60 without `GITHUB_TOKEN`) does not count toward stopping a feed. An unchanged answer (304) is free only with `GITHUB_TOKEN`; without it, it counts toward the 60. So the time between checks follows the number of followed repositories (`feedfollow::every`): a fixed 10 minutes used up the 60 at about 5 repositories, and the checks then stalled.
+
+### Send latest and the next check posted one commit twice
+
+Send latest queued the newest commit under its own key and did not remember it, so the check of the same round queued it again.
+*Avoid:* every path that posts an item remembers it, but not as the first item of a feed. Test: `a_commit_sent_as_latest_is_not_posted_again`.

@@ -503,6 +503,9 @@ async fn events(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
             feedhooks::queue(st, r.id, &key, out.entry, &out.vars, None, None)
                 .await
                 .map_err(db)?;
+            if let Some(sha) = id.strip_prefix("c:") {
+                remember_sent_commit(&st.db, r.id, sha).await.map_err(db)?;
+            }
         }
         // A webhook feed's `primed` means "connected", and its events come by webhook: no list.
         if !r.hook {
@@ -630,6 +633,25 @@ fn push_of(r: &Due, branch: &str, new: &[&Value]) -> Value {
             head.get(..12).unwrap_or(head)
         ),
     })
+}
+
+/// The commit that Send latest posted is not new to [`commits`]. Only for a feed that has read the
+/// commits before: the first read of another feed would take the older ones as new.
+async fn remember_sent_commit(
+    db: impl sqlx::PgExecutor<'_>,
+    feed: i64,
+    sha: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "insert into feed_seen (feed_id, item) select $1, $2
+         where exists (select 1 from feed_seen where feed_id = $1 and item like 'c:%')
+         on conflict do nothing",
+    )
+    .bind(feed)
+    .bind(format!("c:{sha}"))
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// Posts the new commits of the default branch as one push, oldest first. The first read only
@@ -810,6 +832,34 @@ mod tests {
         let due = due(&mut *tx, 60.0).await.unwrap();
         let ours: Vec<i64> = due.iter().map(|d| d.id).filter(|id| *id < 0).collect();
         assert_eq!(ours, [-2]);
+    }
+
+    /// The commit of Send latest is remembered, but never as the first one of a feed.
+    #[tokio::test]
+    async fn a_commit_sent_as_latest_is_not_posted_again() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let db = brim_core::db::connect(&url).await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        sqlx::query(
+            "insert into feeds (id, guild_id, channel_id, kind, target, created_by)
+             values (-11, 9710000011, 1, 'github', 'a/b', 1)",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let seen = "select item from feed_seen where feed_id = -11 order by item";
+        remember_sent_commit(&mut *tx, -11, "bbb").await.unwrap();
+        let got: Vec<String> = sqlx::query_scalar(seen).fetch_all(&mut *tx).await.unwrap();
+        assert!(got.is_empty(), "{got:?}");
+        sqlx::query("insert into feed_seen (feed_id, item) values (-11, 'c:aaa')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        remember_sent_commit(&mut *tx, -11, "bbb").await.unwrap();
+        let got: Vec<String> = sqlx::query_scalar(seen).fetch_all(&mut *tx).await.unwrap();
+        assert_eq!(got, ["c:aaa", "c:bbb"]);
     }
 
     /// A push read from the list makes the webhook's push post.
