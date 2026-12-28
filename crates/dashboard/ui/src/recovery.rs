@@ -1,7 +1,7 @@
 use crate::common::*;
 use crate::form::Section;
 use leptos::{prelude::*, task::spawn_local};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::time::Duration;
 
 pub(crate) fn when(secs: i64) -> String {
@@ -457,7 +457,9 @@ fn BackupView(id: i64, v: Value, load: Callback<i64>, remove: Callback<i64>) -> 
 /// Live state of panic mode with a manual start and end; `part` picks the settings the page shows.
 #[component]
 pub fn Panic(guild: String) -> impl IntoView {
-    let status = RwSignal::new(json!({}));
+    // None until the first good read: the page does not say "off" of a state it does not know.
+    let status = RwSignal::new(None::<Value>);
+    let failed = RwSignal::new(None::<String>);
     let (msg, need) = (Msg::default(), step_up());
     let busy = RwSignal::new(false);
     let load = {
@@ -465,14 +467,15 @@ pub fn Panic(guild: String) -> impl IntoView {
         move || {
             let g = g.clone();
             spawn_local(async move {
-                if let Ok(v) = api("GET", &format!("/api/guilds/{g}/panic"), None).await {
-                    status.set(v)
+                match api("GET", &format!("/api/guilds/{g}/panic"), None).await {
+                    Ok(v) => status.set(Some(v)),
+                    Err(e) => read_failed(e, status, failed, msg),
                 }
             })
         }
     };
     load();
-    let active = move || status.get()["active"].as_bool().unwrap_or(false);
+    let active = move || status.with(|v| v.as_ref().is_some_and(|v| v["active"] == true));
     let g = guild.clone();
     let toggle = move |_| {
         let (g, what) = (g.clone(), if active() { "end" } else { "start" });
@@ -491,11 +494,15 @@ pub fn Panic(guild: String) -> impl IntoView {
         <div class="card">
             <Show when=active><Pose pose=Brim::Alarm class="pose-side" /></Show>
             <h2>"Status"</h2>
-            <p>{move || match status.get()["ends_at"].as_i64() {
-                Some(t) if active() => format!("Panic mode is on until {}.", when(t)),
-                _ => "Panic mode is off.".to_string(),
-            }}</p>
-            <div class="row"><button disabled=move || busy.get() on:click=toggle>{move || if busy.get() { view! { <Working /> }.into_any() } else { (if active() { "End panic mode now" } else { "Start panic mode now" }).into_any() }}</button></div>
+            {move || match (status.get(), failed.get()) {
+                (None, Some(e)) => view! { <p class="err">{format!("The state of panic mode could not be loaded. Reload the page to try again: {e}")}</p> }.into_any(),
+                (None, None) => view! { <p><Working /></p> }.into_any(),
+                (Some(v), _) => match v["ends_at"].as_i64().filter(|_| v["active"] == true) {
+                    Some(t) => view! { <p>{format!("Panic mode is on until {}.", when(t))}</p> }.into_any(),
+                    None => view! { <p>"Panic mode is off."</p> }.into_any(),
+                },
+            }}
+            <div class="row" class:hide=move || status.with(Option::is_none)><button disabled=move || busy.get() on:click=toggle>{move || if busy.get() { view! { <Working /> }.into_any() } else { (if active() { "End panic mode now" } else { "Start panic mode now" }).into_any() }}</button></div>
             <Toast msg />
         </div>
         <Section guild=guild.clone() name="panic".to_string() />

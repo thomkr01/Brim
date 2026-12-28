@@ -645,7 +645,8 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
         <div data-palette=move || palette.get()>
         <div class="row stat-bar">
             <Show when=admin>
-                <button class="add" on:click=move |_| open_form(Edit::new())><span class="plus" aria-hidden="true">"+"</span>"Add graph"</button>
+                // Off until the saved graphs are here: a save writes the whole layout.
+                <button class="add" disabled=move || !loaded.get() on:click=move |_| open_form(Edit::new())><span class="plus" aria-hidden="true">"+"</span>"Add graph"</button>
                 <button class="ghost" disabled=move || saving.get() on:click=reset>"Reset to default"</button>
             </Show>
             <div class="seg" role="group" aria-label="colours">

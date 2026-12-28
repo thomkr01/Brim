@@ -30,6 +30,7 @@ fn ago(at: i64) -> String {
 pub fn Publish(guild: String, saved: RwSignal<u32>) -> impl IntoView {
     let (msg, need) = (Msg::default(), step_up());
     let (panels, dc) = (RwSignal::new(Vec::<Value>::new()), RwSignal::new(json!({})));
+    let loaded = RwSignal::new(false);
     let (channel, picked, menu) = (
         RwSignal::new(String::new()),
         RwSignal::new(Vec::<String>::new()),
@@ -65,6 +66,7 @@ pub fn Publish(guild: String, saved: RwSignal<u32>) -> impl IntoView {
                         .collect();
                     picked.update(|ids| ids.retain(|id| on.iter().any(|p| p["id"] == id.as_str())));
                     panels.set(on);
+                    loaded.set(true);
                     let public = s(&c["config"]["tickets"]["public_channel_id"]);
                     if public.is_empty() {
                         return others.set(vec![]);
@@ -113,7 +115,7 @@ pub fn Publish(guild: String, saved: RwSignal<u32>) -> impl IntoView {
         </div>
         <div class="row" role="group" aria-label="Panels"><label>"Panels"</label>
             <div class="pick">
-                <Show when=move || panels.with(Vec::is_empty)><span class="muted">"No enabled panels saved yet."</span></Show>
+                <Show when=move || loaded.get() && panels.with(Vec::is_empty)><span class="muted">"No enabled panels saved yet."</span></Show>
                 {move || panels.get().into_iter().map(|p| {
                     let (id, id2) = (s(&p["id"]), s(&p["id"]));
                     view! { <label><input type="checkbox" prop:checked=move || picked.get().contains(&id) on:change=move |e| picked.update(|ids| { ids.retain(|x| *x != id2); if event_target_checked(&e) { ids.push(id2.clone()) } }) />" "{s(&p["name"])}</label> }

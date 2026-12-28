@@ -226,7 +226,7 @@ pub fn Panels(
         view! {
             <div class="row"><h2>"Panels"</h2><span class="sp"></span>
                 <AddButton label="New panel" attr:disabled=!can_add on:click=move |_| { channel.set(String::new()); { opened.set(Some((None, json!([])))); editing.set(Some((None, json!([])))) } } /></div>
-            {none.then(|| view! { <p class="muted">{if forms().is_empty() { "Make a form first." } else { "No panels yet. A panel is a message with a button for each form." }}</p> })}
+            {(none && data.with(Option::is_some)).then(|| view! { <p class="muted">{if forms().is_empty() { "Make a form first." } else { "No panels yet. A panel is a message with a button for each form." }}</p> })}
             <ul class="stack">{all.into_iter().map(|p| {
                 let id = p["id"].as_i64().unwrap_or(0);
                 let b = p["buttons"].clone();

@@ -933,9 +933,11 @@ pub fn Rescue(
     #[prop(optional)]
     keyed: Option<RwSignal<bool>>,
 ) -> impl IntoView {
-    let has_key = RwSignal::new(false);
+    // None until the first good read: a new key must not take the place of one the page does not know of.
+    let has_key = RwSignal::new(None::<bool>);
+    let failed = RwSignal::new(None::<String>);
     if let Some(k) = keyed {
-        Effect::new(move |_| k.set(has_key.get()));
+        Effect::new(move |_| k.set(has_key.get() == Some(true)));
     }
     // After an ownership change: the old key expired, or when a new key can be made (its 7 days).
     let (expired, opens) = (RwSignal::new(false), RwSignal::new(None::<String>));
@@ -954,13 +956,13 @@ pub fn Rescue(
     spawn_local(async move {
         match api("GET", &format!("/api/guilds/{g}/rescue"), None).await {
             Ok(v) => {
-                has_key.set(v["has_key"].as_bool().unwrap_or(false));
+                has_key.set(Some(v["has_key"] == true));
                 expired.set(v["expired"] == true);
                 no_code.set(v["no_code"] == true);
                 opens.set(v["opens_at"].as_str().map(String::from));
                 paused.set(v["paused_owner"].as_str().map(String::from));
             }
-            Err(e) => msg.err(e),
+            Err(e) => read_failed(e, has_key, failed, msg),
         }
     });
     let g = guild.clone();
@@ -975,7 +977,7 @@ pub fn Rescue(
                 need,
                 move |v| {
                     key.set(s(&v["key"]));
-                    has_key.set(true);
+                    has_key.set(Some(true));
                     expired.set(false);
                     no_code.set(false);
                     // Fetch the page access again, so the new-key prompt does not come back from it.
@@ -996,7 +998,7 @@ pub fn Rescue(
                 },
             );
         };
-        if has_key.get_untracked() {
+        if has_key.get_untracked() == Some(true) {
             ask(
                 Ask::new("Make a new rescue key?")
                     .text("The old key and its authenticator code stop working.")
@@ -1038,12 +1040,12 @@ pub fn Rescue(
             </div>
         </Show>
         <div class="card">
-            <p class="muted" class:hide=move || brief && (!key.get().is_empty() || !has_key.get() && opens.get().is_none() && !no_code.get() && !expired.get())>{move || if let Some(at) = opens.get() { format!("This server changed owner. The rescue key made before that keeps working until {at}, then it stops working. Nobody can make a new key before then.") } else if no_code.get() { "The rescue key stopped working: it was made before rescue keys needed an authenticator code. Make a new one.".into() } else if expired.get() { "The rescue key stopped working: it was made before this server changed owner, more than 7 days ago. Make a new one.".into() } else if has_key.get() && brief { "You already have a rescue key. A new one stops the old one.".into() } else if has_key.get() { "A rescue key exists. Regenerating invalidates the old one.".into() } else { "No rescue key yet.".into() }}</p>
+            <p class="muted" class:hide=move || brief && (!key.get().is_empty() || has_key.get() == Some(false) && opens.get().is_none() && !no_code.get() && !expired.get())>{move || if let Some(e) = failed.get() { format!("The state of the rescue key could not be loaded. Reload the page to try again: {e}") } else if has_key.get().is_none() { String::new() } else if let Some(at) = opens.get() { format!("This server changed owner. The rescue key made before that keeps working until {at}, then it stops working. Nobody can make a new key before then.") } else if no_code.get() { "The rescue key stopped working: it was made before rescue keys needed an authenticator code. Make a new one.".into() } else if expired.get() { "The rescue key stopped working: it was made before this server changed owner, more than 7 days ago. Make a new one.".into() } else if has_key.get() == Some(true) && brief { "You already have a rescue key. A new one stops the old one.".into() } else if has_key.get() == Some(true) { "A rescue key exists. Regenerating invalidates the old one.".into() } else { "No rescue key yet.".into() }}</p>
             {(!brief).then(|| view! {
                 <p class="muted">"Use the key on the "<a href="#/">"Servers page"</a>", under \"Lost control over Brim in a server?\""</p>
                 <p class="warn">"If this server changes owner, this rescue key keeps working for 7 days after the change, so whoever holds it can still take Brim's Owner level in that time. Then it stops working, and the new owner makes a new key."</p>
             })}
-            <button class:warn=!brief class:ghost=move || brief && has_key.get() class:hide=move || brief && !key.get().is_empty() disabled=move || busy.get() on:click=regen>{move || busy_label(move || busy.get(), match (has_key.get(), brief) { (false, _) => "Make rescue key", (true, true) => "Make new key", (true, false) => "Regenerate" })}</button>
+            <button class:warn=!brief class:ghost=move || brief && has_key.get() == Some(true) class:hide=move || brief && !key.get().is_empty() disabled=move || busy.get() || has_key.get().is_none() on:click=regen>{move || busy_label(move || busy.get(), match (has_key.get() == Some(true), brief) { (false, _) => "Make rescue key", (true, true) => "Make new key", (true, false) => "Regenerate" })}</button>
             <Show when=move || !key.get().is_empty()>
                 <p><b>"Rescue Key (shown once, store it somewhere safe):"</b></p>
                 <div class="row"><pre class:blur=move || !shown.get()>{move || key.get()}</pre>
@@ -1415,7 +1417,8 @@ pub fn Catch(guild: String) -> impl IntoView {
                         .iter()
                         .any(|(i, _)| i == id)
                 }),
-                _ => false,
+                // Not known: no setup is offered for what may be there already.
+                _ => true,
             };
             set_up.try_set(Some(done));
         });
@@ -1490,7 +1493,8 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
                         .as_str()
                         .is_some_and(|id| crate::form::items(&d, key).iter().any(|(i, _)| i == id))
                 }),
-                _ => false,
+                // Not known: no setup is offered for what may be there already.
+                _ => true,
             };
             set_up.try_set(Some(done));
         });

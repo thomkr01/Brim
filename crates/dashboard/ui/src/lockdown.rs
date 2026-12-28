@@ -102,7 +102,8 @@ fn lock_state(l: &Value) -> String {
 
 #[component]
 pub fn LockdownManage(guild: String) -> impl IntoView {
-    let status = RwSignal::new(json!({}));
+    // None until the first good read: the page says nothing of the locks before it.
+    let status = RwSignal::new(None::<Value>);
     let msg = Msg::default();
     let (secs, single) = (RwSignal::new(0i64), RwSignal::new(false));
     let channel = RwSignal::new(String::new());
@@ -118,7 +119,7 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
         let list = crate::common::start(async move { api("GET", &list, None).await });
         spawn_local(async move {
             match api("GET", &url, None).await {
-                Ok(v) => status.set(v),
+                Ok(v) => status.set(Some(v)),
                 Err(e) => msg.err(e),
             }
             match list.await {
@@ -166,10 +167,7 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
     };
     // Every active lock; kinds are independent, but only one of them may be a join lock.
     let locks = move || {
-        status.get()["locks"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
+        status.with(|v| v.as_ref().and_then(|v| v["locks"].as_array().cloned())).unwrap_or_default()
     };
     let join_locked = move || locks().iter().any(|l| !l["join"].is_null());
     // The locks of single channels, each with a line of its own.
@@ -202,7 +200,7 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                 <Show when=move || join && !is_on()><span class="chip">"Only one join lock at a time"</span></Show>
                 <Show when=move || *kind == "server" && !is_on()><button class="ghost" title="Individual Channels" on:click=move |_| single.update(|x| *x = !*x)>"Individual channels"</button></Show>
                 <Show when=is_on fallback=move || view! {
-                    <Show when=rest fallback=|| view! { <span class="chip ok">"Already unlocked"</span> }>
+                    <Show when=rest fallback=move || status.with(Option::is_some).then(|| view! { <span class="chip ok">"Already unlocked"</span> })>
                         <span class="chip">{move || of(true).map_or(String::new(), |l| lock_state(&l))}</span>
                         <button class="go" disabled=move || busy.get() on:click=move |_| act("unlock", json!({"kind": kind}))>"Unlock again"</button>
                     </Show><button class="danger" disabled=move || busy.get() || (join && join_locked()) on:click=move |_| if *kind == "server" { hide.set(true) } else { lock(kind, None) }>"Lock"</button> }>

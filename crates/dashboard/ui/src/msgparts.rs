@@ -1153,6 +1153,8 @@ pub struct RuleList {
     /// message's `missing` reason.
     pub ready_why: Signal<Option<String>>,
     pub rows: RwSignal<Vec<Value>>,
+    /// The rows are read: until then the list does not say that it is empty.
+    read: RwSignal<bool>,
     pub editing: RwSignal<Option<RwSignal<Value>>>,
     // Made here: a signal made in a click handler belongs to the list, and a list redraw would
     // drop it while the editor still reads it.
@@ -1190,6 +1192,7 @@ impl RuleList {
             embed,
             ready_why,
             rows: RwSignal::new(vec![]),
+            read: RwSignal::new(false),
             editing: RwSignal::new(None),
             draft: RwSignal::new(Value::Null),
             start: StoredValue::new(Value::Null),
@@ -1327,6 +1330,8 @@ impl RuleList {
         let busy = Signal::derive(move || editing.with(Option::is_some));
         if self.locked.get() {
             view! { <p class="muted small">{locked}</p> }.into_any()
+        } else if rows.with(Vec::is_empty) && !self.read.get() {
+            ().into_any()
         } else if rows.with(Vec::is_empty) {
             view! { <Empty title hint label add=new disabled=busy /> }.into_any()
         } else {
@@ -1346,7 +1351,10 @@ impl RuleList {
                 return;
             }
             match r {
-                Ok(v) => self.rows.set(v.as_array().cloned().unwrap_or_default()),
+                Ok(v) => {
+                    self.rows.set(v.as_array().cloned().unwrap_or_default());
+                    self.read.set(true)
+                }
                 Err(e) => self.msg.err(e),
             }
         })

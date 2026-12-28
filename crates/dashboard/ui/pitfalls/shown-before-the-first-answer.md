@@ -23,6 +23,10 @@ The Update page started with `data = Null` and drew at once "Running: unknown", 
 The per-session limit allowed 20 requests at once, and the Tickets tab alone sends about 12 on load, so a quick switch to the next page got 429 on `/config` and `/schema` and showed an empty page.
 *Avoid:* `auth::BURST` (40) must hold two page loads in a row. A page that adds many requests on load needs a check against it; the steady rate (20 a second) stays the guard.
 
+### A switched-off state stood for a failed read
+
+The panic, lockdown and rescue key cards began with an empty value, so a failed read said "Panic mode is off", "Already unlocked" and "No rescue key yet", and offered the button that goes with it. *Avoid:* the state is an `Option`, `None` until the first good read. While it is `None` the page shows the error, says nothing of the state and offers no action on it. Test: none, it needs a browser.
+
 ### Cards moved to other columns when a preview loaded
 
 On Tickets settings the cards showed at once, then the Messages and Panels previews loaded about 0.4 s later. Those cards grew (Panels from 620 to 1044 px), and `Cards` placed the grid again, so five cards moved to other columns while the person looked at the page. *Avoid:* a grid that places its parts by their heights waits until its parts have their final heights. `Cards` keeps the grid hidden until no card shows `Working` (the shared loading sign), at most 2 s, and a wait longer than a moment shows the loading sign in its place. So a card that loads content shows `Working` while it waits, never a loading sign of its own. *Check:* the `cards load` part of `tests/e2e/dashboard.js` keeps the column of each card when the grid first shows on Tickets settings and fails if a card is in another column when the page is still.

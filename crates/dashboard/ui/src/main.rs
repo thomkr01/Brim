@@ -489,7 +489,8 @@ fn Tabs(
 
 #[component]
 fn Bell(route: ReadSignal<Vec<String>>) -> impl IntoView {
-    let rows = RwSignal::new(Vec::<Value>::new());
+    // None until the first answer: the list says neither "no changes" nor a failure before it.
+    let rows = RwSignal::new(None::<Result<Vec<Value>, String>>);
     let appeals = RwSignal::new(Vec::<Value>::new());
     let fetch = move || {
         spawn_local(async move {
@@ -513,18 +514,23 @@ fn Bell(route: ReadSignal<Vec<String>>) -> impl IntoView {
                 let _ = api("POST", "/api/appeal/notifications", None).await;
             });
         }
-        let Some(g) = guild() else { return };
+        let Some(g) = guild() else { return rows.set(Some(Ok(vec![]))) };
         spawn_local(async move {
-            if let Ok(v) = api("GET", &format!("/api/guilds/{g}/history"), None).await {
-                rows.set(v.as_array().cloned().unwrap_or_default())
-            }
+            let r = api("GET", &format!("/api/guilds/{g}/history"), None).await;
+            rows.set(Some(r.map(|v| v.as_array().cloned().unwrap_or_default())))
         });
     };
     view! { <details class="ico" on:toggle=load><summary aria-label="notifications">{icons::icon("bell")}{move || (!appeals.get().is_empty()).then(|| format!(" {}", appeals.get().len()))}</summary><div>
         {move || appeals.get().into_iter().map(|a| view! { <a href=format!("#/appeal/{}", a["guild"].as_str().unwrap_or(""))>{format!("Your {} appeal #{} was {}", a["kind"].as_str().unwrap_or(""), a["id"], if a["status"] == "accepted" { "approved" } else { "denied" })}</a> }).collect_view()}
-        {move || if rows.get().is_empty() { view! { <p class="muted">"No recent changes"</p> }.into_any() } else {
-            let history = format!("#/{}/history", guild().unwrap_or_default());
-            rows.get().into_iter().take(5).map(|r| view! { <a href=history.clone()>{r["name"].as_str().unwrap_or("").to_string()}</a> }).collect_view().into_any() }}
+        {move || match rows.get() {
+            None => ().into_any(),
+            Some(Err(e)) => view! { <p class="err">{format!("The changes could not be loaded: {e}")}</p> }.into_any(),
+            Some(Ok(l)) if l.is_empty() => view! { <p class="muted">"No recent changes"</p> }.into_any(),
+            Some(Ok(l)) => {
+                let history = format!("#/{}/history", guild().unwrap_or_default());
+                l.into_iter().take(5).map(|r| view! { <a href=history.clone()>{r["name"].as_str().unwrap_or("").to_string()}</a> }).collect_view().into_any()
+            }
+        }}
     </div></details> }
 }
 
@@ -611,19 +617,12 @@ fn History(guild: String) -> impl IntoView {
         }
     };
     load();
-    let reads = RwSignal::new(Vec::<Value>::new());
-    {
-        let g = guild.clone();
-        spawn_local(async move {
-            if let Ok(v) = api("GET", &format!("/api/guilds/{g}/mcp-reads"), None).await {
-                if !reads.is_disposed() {
-                    reads.set(v.as_array().cloned().unwrap_or_default());
-                }
-            }
-        });
-    }
+    let (reads, set_reads) = signal(Vec::<Value>::new());
+    let reads_read = RwSignal::new(false);
+    records::fetch(format!("/api/guilds/{guild}/mcp-reads"), set_reads, msg, reads_read);
     // The changes that made no settings version, with the names of the members in them.
     let actions = RwSignal::new(Vec::<Value>::new());
+    let actions_read = RwSignal::new(false);
     let load_actions = {
         let g = StoredValue::new(guild.clone());
         move || {
@@ -643,6 +642,7 @@ fn History(guild: String) -> impl IntoView {
                     records::learn_names(g, ids, names).await;
                     if !actions.is_disposed() && action_page.get_untracked() == at {
                         actions.set(rows);
+                        actions_read.set(true);
                     }
                 }
                 Err(e) => msg.err(format!("The other changes could not be loaded: {e}")),
@@ -712,7 +712,7 @@ fn History(guild: String) -> impl IntoView {
         {move || (access.rank() > 1).then(|| view! {
             <h3>"Other changes"</h3>
             <p class="muted">"Changes that are not settings, such as feeds, forms, giveaways and backups. Settings changes older than the versions above are here too. Kept 90 days, and cannot be rolled back here."</p>
-            {move || actions.get().is_empty().then(|| view! { <p class="muted">"No other changes yet."</p> })}
+            {move || (actions_read.get() && actions.get().is_empty()).then(|| view! { <p class="muted">"No other changes yet."</p> })}
             <div class="stack caselist actionlist"><For each=move || actions.get() key=|r| r["id"].as_i64() let:r>
                 {
                     let text = r["text"].as_str().unwrap_or("").to_string();
@@ -729,7 +729,7 @@ fn History(guild: String) -> impl IntoView {
         })}
         <h3>"AI reads (MCP)"</h3>
         <p class="muted">"Each time an AI client read this server's data through Brim's MCP server. Newest 100, kept 90 days."</p>
-        {move || reads.get().is_empty().then(|| view! { <p class="muted">"No AI reads of this server."</p> })}
+        {move || (reads_read.get() && reads.get().is_empty()).then(|| view! { <p class="muted">"No AI reads of this server."</p> })}
         <div class="stack caselist"><For each=move || reads.get() key=|r| r.to_string() let:r>
             <div class="card bl">
                 <b>{r["tool"].as_str().unwrap_or("").to_string()}</b>
