@@ -587,10 +587,18 @@ async fn top(st: &AppState, range: &str) -> Result<serde_json::Value, ApiError> 
     .bind(TOP)
     .fetch_all(&st.db)
     .await?;
+    // The names all at once: up to TOP Discord reads.
+    let names: Vec<_> = rows
+        .iter()
+        .map(|&(g, ..)| {
+            let st = st.clone();
+            tokio::spawn(async move { st.discord.guild_name(g).await })
+        })
+        .collect();
     let mut out = vec![];
-    for (g, n, members) in rows {
+    for ((g, n, members), name) in rows.into_iter().zip(names) {
         // A server the bot has left has no name any more.
-        let name = st.discord.guild_name(g).await.ok().flatten();
+        let name = name.await?.ok().flatten();
         out.push(json!({"guild_id": g.to_string(), "name": name, "members": members, "n": n}));
     }
     Ok(json!({"days": days, "servers": out}))
