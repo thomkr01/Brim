@@ -145,7 +145,7 @@ fn push(app: &App, gid: Id<GuildMarker>, it: Item) {
     if start {
         match crate::invites::arc(app) {
             Some(app) => {
-                tokio::spawn(async move { run(app, gid).await });
+                crate::stop::spawn(run(app, gid));
             }
             // Before the first gateway event: nothing can post yet.
             None => {

@@ -1,7 +1,8 @@
 //! The one shutdown signal of the bot's own tasks. A task that can outlive its caller (a loop for
 //! the life of the process, a job, a sweep) is started with [`spawn`], or with [`spawn_loop`] when
 //! it takes work and sends it on (logs, feed events, reposts): such a loop must finish the round it
-//! started. At shutdown `main` calls [`end_all`] before the last log flush and the pool close:
+//! started. Short work that must end is handed to `events::spawn_waited`.
+//! At shutdown `main` calls [`end_all`] before the last log flush and the pool close:
 //! - the loops of [`spawn_loop`] stop at their next wait ([`Pause::wait`]), within [`GRACE`];
 //! - then every task still running ends at its next await, as after a crash: jobs were given back.
 //!
@@ -139,31 +140,57 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    /// The files whose tasks can outlive their caller start them only under the stop. The event
-    /// tasks of `run_shard` end by themselves (`events::shutdown` waits for them).
+    /// No bot code starts a task with a plain `tokio::spawn`: nobody would wait for it, and the
+    /// pool would close under it. Use `stop::spawn`, or `events::spawn_waited` for work that must
+    /// end.
     #[test]
     fn tasks_start_under_the_stop() {
-        let main = include_str!("main.rs");
-        let files = [
-            ("main.rs", main.split("async fn run_shard(").next().unwrap()),
-            ("scheduler.rs", include_str!("scheduler.rs")),
-            (
-                "feeds.rs",
-                include_str!("feeds.rs").split("mod tests").next().unwrap(),
-            ),
+        // The two that count their tasks, and each event's own task (`events::handle` counts it).
+        const WANTED: [(&str, &str); 2] = [
+            ("events.rs", "tokio::spawn(async move {"),
+            ("main.rs", "tokio::spawn(events::handle("),
         ];
-        for (name, text) in files {
-            let plain: Vec<_> = text
-                .lines()
-                .enumerate()
-                .filter(|(_, l)| l.contains("tokio::spawn(") && !l.trim_start().starts_with("//"))
-                .map(|(i, _)| i + 1)
-                .collect();
-            assert!(
-                plain.is_empty(),
-                "{name} starts a task with tokio::spawn on lines {plain:?}: use stop::spawn"
-            );
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut dirs = vec![src.clone()];
+        let mut found = vec![];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let name = path
+                    .strip_prefix(&src)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                let test_file = ["tests.rs", "test_support.rs"]
+                    .iter()
+                    .any(|t| name.ends_with(t));
+                if name == "stop.rs" || test_file || !name.ends_with(".rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                // The test module at the end of a file is left out.
+                let code = text
+                    .match_indices("\n#[cfg(test)]\nmod ")
+                    .find(|(i, _)| {
+                        let item = text[*i..].lines().nth(2).unwrap_or_default();
+                        item.ends_with('{')
+                    })
+                    .map_or(text.as_str(), |(i, _)| &text[..i]);
+                for (i, l) in code.lines().enumerate() {
+                    let l = l.trim_start();
+                    let wanted = WANTED.iter().any(|w| w.0 == name && l.starts_with(w.1));
+                    if l.contains("tokio::spawn(") && !l.starts_with("//") && !wanted {
+                        found.push(format!("{name}:{}", i + 1));
+                    }
+                }
+            }
         }
+        assert!(found.is_empty(), "plain tokio::spawn at {found:?}");
     }
 
     #[tokio::test]

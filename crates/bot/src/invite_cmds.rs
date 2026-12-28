@@ -593,7 +593,7 @@ pub(crate) async fn revoke_links(app: &App, gid: Id<GuildMarker>, user: Id<UserM
 /// [`revoke_links`] in its own task, so a protection step never waits for it.
 pub(crate) fn revoke_links_later(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) {
     if let Some(app) = crate::invites::arc(app) {
-        tokio::spawn(async move { revoke_links(&app, gid, user).await });
+        crate::events::spawn_waited(async move { revoke_links(&app, gid, user).await });
     }
 }
 

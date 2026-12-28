@@ -134,7 +134,7 @@ pub async fn serve(app: Arc<App>, addr: String) -> Result<()> {
             continue;
         };
         let app = app.clone();
-        tokio::spawn(async move {
+        crate::stop::spawn(async move {
             let _slot = slot;
             // Read the request first so closing with unread bytes does not reset the reply.
             let _ = tokio::time::timeout(

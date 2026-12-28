@@ -70,7 +70,7 @@ pub(crate) fn role_moved(
         }
     }
     let app = app.clone();
-    tokio::spawn(async move {
+    crate::events::spawn_waited(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
         ABOVE.lock().unwrap().entry(gid.get()).or_default().1 = false;
         let now = match app.guild_info(gid).await {

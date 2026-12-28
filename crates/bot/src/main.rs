@@ -527,7 +527,7 @@ async fn run_shard(
                     welcome::note_ready(&app, r.shard);
                     joingate::note_gap(&app, r.shard);
                     let (pool, sender) = (app.pool.clone(), shard.sender());
-                    tokio::spawn(async move {
+                    stop::spawn(async move {
                         if let Err(e) = presence::apply(&pool, std::slice::from_ref(&sender)).await
                         {
                             tracing::warn!(?e, "setting the bot presence failed");

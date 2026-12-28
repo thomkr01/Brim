@@ -215,7 +215,7 @@ fn spawn_make(
         *n += 1;
     }
     let app = app.clone();
-    tokio::spawn(async move {
+    crate::events::spawn_waited(async move {
         let r = make(&app, gid, user, creator, who).await;
         let mut w = WAITING.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(n) = w.get_mut(&gid.get()) {

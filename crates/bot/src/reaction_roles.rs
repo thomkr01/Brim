@@ -212,7 +212,7 @@ fn push(app: &Arc<App>, job: Job) -> Result<(), Job> {
         !std::mem::replace(&mut q.running, true)
     };
     if start {
-        tokio::spawn(worker(app.clone(), g));
+        crate::events::spawn_waited(worker(app.clone(), g));
     }
     Ok(())
 }

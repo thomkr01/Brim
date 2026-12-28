@@ -180,7 +180,7 @@ fn flush(app: &App) {
         return;
     }
     let pool = app.pool.clone();
-    tokio::spawn(async move {
+    crate::events::spawn_waited(async move {
         // A rule deleted meanwhile is left out (its row would break the foreign key).
         let r = sqlx::query(
             "insert into message_counts (rule_id, channel_id, n)
@@ -357,7 +357,7 @@ async fn sticky(app: &App, m: &Message, guild: Id<GuildMarker>, rules: &Rules) -
         return Ok(());
     }
     let pool = app.pool.clone();
-    tokio::spawn(async move {
+    crate::stop::spawn(async move {
         let member = loop {
             let left = {
                 let mut w = WAITING.lock().unwrap();

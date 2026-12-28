@@ -163,7 +163,7 @@ pub async fn on_join(
             .unwrap()
             .get(&gid.get())
             .map(|d| d.code.clone());
-        tokio::spawn(async move {
+        crate::events::spawn_waited(async move {
             let Ok(Ok(r)) = tokio::time::timeout(std::time::Duration::from_secs(10), rx).await
             else {
                 return;
@@ -944,7 +944,7 @@ async fn raid_found(
         let (app, gid, raid, code) = (app.clone(), gid, raid.clone(), code.clone());
         let flagged: Vec<(u64, String)> = flagged_ids.iter().copied().zip(names).collect();
         let until = until / 1000;
-        tokio::spawn(async move {
+        crate::events::spawn_waited(async move {
             // Once per raid, apart from the first wave: when Brim lacks the raid's permission, the
             // rest of the raid sends none of that punishment (each would be refused and count
             // towards Discord's block of the bot), and staff are told why.

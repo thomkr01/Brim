@@ -241,7 +241,7 @@ fn send(app: &Arc<App>, gid: u64, msg: Msg) {
     let me = tx.downgrade();
     t.actors.insert(gid, tx);
     drop(t);
-    tokio::spawn(actor(app.clone(), gid, rx, me));
+    crate::stop::spawn(actor(app.clone(), gid, rx, me));
 }
 
 struct Actor {

@@ -774,7 +774,7 @@ impl App {
                 Some(n) if n.channel() == "ticket_panel" => {
                     if let Some(gid) = n.payload().parse().ok().and_then(Id::new_checked) {
                         let app = self.clone();
-                        tokio::spawn(async move {
+                        crate::events::spawn_waited(async move {
                             if let Err(e) = crate::tickets::public::ensure(&app, gid).await {
                                 tracing::warn!(?e, %gid, "updating the ticket panel message failed");
                             }
@@ -801,11 +801,12 @@ impl App {
                             }
                         };
                         let app = self.clone();
-                        tokio::spawn(async move {
-                            crate::automod::sync_discord_rule(&app, g, false).await
+                        crate::events::spawn_waited(async move {
+                            crate::automod::sync_discord_rule(&app, g, false).await;
                         });
                         if let Some(gid) = Id::new_checked(g) {
-                            tokio::spawn(on_saved(self.clone(), gid, vec![version]));
+                            let work = on_saved(self.clone(), gid, vec![version]);
+                            crate::events::spawn_waited(work);
                         }
                     }
                 }

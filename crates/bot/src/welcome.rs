@@ -148,7 +148,7 @@ pub fn save_icon(app: &App, gid: Id<GuildMarker>, icon: Option<&twilight_model::
     let Some(h) = icon else { return };
     let (h, db, http) = (h.to_string(), app.pool.clone(), app.api.client().clone());
     // In the background: a slow CDN download must not hold up the GuildCreate or GuildUpdate work.
-    tokio::spawn(async move {
+    crate::stop::spawn(async move {
         if let Err(e) = brim_automod::discord_api::save_icon(&db, &http, gid.get(), &h).await {
             tracing::warn!(?e, guild = gid.get(), "saving the server icon failed");
         }

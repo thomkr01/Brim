@@ -227,7 +227,7 @@ async fn triggered(
     );
     let warned = joingate::warned_roles(join);
     let app = app.clone();
-    tokio::spawn(async move {
+    crate::events::spawn_waited(async move {
         if let Err(e) = send_log_pinging(&app, gid.get(), LogKind::JoinRaid, log, &warned).await {
             tracing::warn!(?e, "voice raid log failed");
         }

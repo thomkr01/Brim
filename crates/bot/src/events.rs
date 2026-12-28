@@ -904,6 +904,20 @@ pub struct Extra {
     pub(crate) was: Option<Arc<crate::hierarchy::GuildInfo>>,
 }
 
+/// Runs `f` in its own task that [`shutdown`] waits for, as for the event that started it. For
+/// work that is handed off and must not be lost; a loop or a queue worker starts under
+/// [`crate::stop`].
+pub(crate) fn spawn_waited<F>(f: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let done = InFlight::new();
+    tokio::spawn(async move {
+        let _done = done;
+        f.await
+    });
+}
+
 /// A handler or log task that shutdown waits for. Counted down on drop, so one that panics does
 /// not stay "in flight" for good.
 struct InFlight;
@@ -1159,16 +1173,15 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 // way. One sender for every server would make one raid's log channel delay the
                 // logs of all servers.
                 if !msgs.is_empty() {
-                    let (app, done) = (app.clone(), InFlight::new());
+                    let app = app.clone();
                     let send = async move {
-                        let _done = done;
                         for m in msgs {
                             if let Err(e) = send_entry(&app, &m).await {
                                 tracing::warn!(?e, channel = %m.channel_id, "log send failed");
                             }
                         }
                     };
-                    tokio::spawn(tracing::Instrument::in_current_span(send));
+                    spawn_waited(tracing::Instrument::in_current_span(send));
                 }
             }
             Err(e) => tracing::warn!(?e, "config read failed, the logs of this event are skipped"),

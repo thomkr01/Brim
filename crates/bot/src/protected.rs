@@ -195,7 +195,7 @@ pub async fn on_channel_update(app: &Arc<App>, c: &Channel) -> Result<()> {
         return Ok(());
     }
     let (app, id, name) = (app.clone(), c.id, c.name.clone().unwrap_or_default());
-    tokio::spawn(async move {
+    crate::events::spawn_waited(async move {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         let kinds = [
             A::ChannelOverwriteCreate,
