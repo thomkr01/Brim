@@ -4580,3 +4580,56 @@ async fn a_setup_run_holds_the_backup_back_and_a_restore_keeps_what_it_made() {
     }
     t.cleanup().await;
 }
+
+/// The member update of a release comes in before the quarantine row is gone: "Remove dangerous
+/// roles" must not take what the release just gave a Trusted Admin.
+#[tokio::test]
+async fn a_release_keeps_a_trusted_admins_roles_with_remove_dangerous_roles_on() {
+    let Some(t) = T::new(30).await else { return };
+    const ADMIN: u64 = 505;
+    let cfg = json!({"misc": {"enforce_permits": true},
+                     "antinuke": {"quarantine_role": Q.to_string()}});
+    server(&t, 0, cfg).await;
+    t.exec("INSERT INTO permit_members_migrated (guild_id) VALUES ($1)")
+        .await;
+    t.exec("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, $1 * 10 + 1)")
+        .await;
+    let u = t.base * 10 + 1;
+    row(&t, 0, u, &[ADMIN as i64]).await;
+    t.set(|m| {
+        let g = t.g(0).get();
+        m.roles.get_mut(&g).unwrap().push((ADMIN, false, 8, 6));
+        m.members.insert((g, u), vec![Q]);
+    });
+    let mut wait = t.app.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM quarantines WHERE guild_id = $1 FOR UPDATE")
+        .bind(t.g(0).get() as i64)
+        .execute(&mut *wait)
+        .await
+        .unwrap();
+    let op = brim_antinuke::Inverse::Unquarantine { user: u };
+    let release = crate::antinuke::apply_inverse(&t.app, t.g(0), &op);
+    let update = async {
+        while roles(&t, 0, u) != Some(vec![ADMIN]) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let m: MemberUpdate = serde_json::from_value(json!({
+            "guild_id": t.g(0).to_string(), "roles": [ADMIN.to_string()],
+            "joined_at": "2026-01-01T00:00:00.000000+00:00", "deaf": false, "mute": false,
+            "pending": false, "avatar": null, "communication_disabled_until": null, "nick": null,
+            "premium_since": null,
+            "user": {"id": u.to_string(), "username": "u", "discriminator": "0", "avatar": null},
+        }))
+        .unwrap();
+        crate::antinuke::enforce_permits(&t.app, &m).await.unwrap();
+        wait.rollback().await.unwrap();
+    };
+    let (released, ()) = tokio::join!(release, update);
+    assert!(released.unwrap());
+    assert_eq!(saved(&t, 0, u).await, None);
+    assert_eq!(roles(&t, 0, u), Some(vec![ADMIN]));
+    // A member with no permit loses the role a moment later: the sweep looks again.
+    let queued = t.take(crate::antinuke::ENFORCE_SWEEP).await;
+    assert_eq!(queued.len(), 1);
+    t.cleanup().await;
+}

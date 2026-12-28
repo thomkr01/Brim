@@ -22,7 +22,7 @@ use sqlx::{
     PgPool,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     time::{Duration, Instant},
 };
@@ -2343,6 +2343,31 @@ pub async fn enforce_permits(app: &App, m: &MemberUpdate) -> Result<()> {
     send_log(app, gid.get(), LogKind::AntiNuke, log).await
 }
 
+/// A release from quarantine that gave the roles back and has not deleted its row yet, by
+/// (server, member).
+struct Releasing((u64, u64));
+static RELEASING: std::sync::LazyLock<std::sync::Mutex<HashSet<(u64, u64)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+impl Releasing {
+    fn begin(gid: Id<GuildMarker>, user: u64) -> Self {
+        let key = (gid.get(), user);
+        RELEASING.lock().unwrap().insert(key);
+        Self(key)
+    }
+
+    fn now(gid: Id<GuildMarker>, user: Id<UserMarker>) -> bool {
+        let all = RELEASING.lock().unwrap();
+        all.contains(&(gid.get(), user.get()))
+    }
+}
+
+impl Drop for Releasing {
+    fn drop(&mut self) {
+        RELEASING.lock().unwrap().remove(&self.0);
+    }
+}
+
 /// What [`enforce_one`] did for a member.
 struct Enforced {
     /// The roles that Discord answered for: taken, or refused.
@@ -2389,6 +2414,15 @@ async fn enforce_one(
     // their roles now would lose the staff for good (the migration reads who holds them).
     if !permits::members_migrated(&app.pool, gid.get() as i64).await? {
         return Ok(None);
+    }
+    // Until its row is gone a release reads as a quarantine, and that has no permit: the sweep
+    // looks again.
+    if Releasing::now(gid, user) {
+        return Ok(Some(Enforced {
+            tried: vec![],
+            refused: vec![],
+            late: Some(anyhow::anyhow!("a release from quarantine still runs")),
+        }));
     }
     let level = permits::resolve(
         &app.pool,
@@ -4655,6 +4689,7 @@ pub(crate) async fn apply_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse)
                     .filter_map(|r| Id::new_checked(*r as u64))
                     .filter(|r| info.roles.contains_key(r))
                     .collect();
+                let _releasing = Releasing::begin(gid, *user);
                 app.http
                     .update_guild_member(gid, Id::new(*user))
                     .roles(&roles)

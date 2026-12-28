@@ -34,6 +34,10 @@ The passes that give a role read the quarantine list once, or just before the gi
 *Avoid:* ask the database right before each give and once after it, and take the role back (`permit_sync::undo_if_held`). It costs no Discord call unless it happened.
 *Check:* `a_quarantine_during_a_give_takes_the_role_back`.
 
+### A release from quarantine lost the roles that it gave back
+
+A release gives the roles back first and deletes the `quarantines` row after Discord answers. The member update of that same call came in between: the row still said "quarantine", so the member had no level, and "Remove dangerous roles" took a Trusted Admin's roles again. *Avoid:* a check that reacts to Brim's own change asks if the change is done (`antinuke::Releasing`), and the sweep looks again. Test: `a_release_keeps_a_trusted_admins_roles_with_remove_dangerous_roles_on`.
+
 ### A rollback's save kept a permission stamp it did not earn.
 
 `saved_level` said a Trusted Admin saved the message, but the previous image's save changes the text without touching that column, so an Editor's text could ping after the roll forward. *Avoid:* a stamp that grants something is valid only together with a marker the older image cannot keep in step (`saved_at = updated_at`); any write by older code then voids it.
