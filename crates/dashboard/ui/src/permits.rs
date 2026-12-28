@@ -81,6 +81,8 @@ pub fn Permits(guild: String) -> impl IntoView {
                 if r.is_ok() {
                     orig.try_set(p);
                     access.tick.update(|n| *n += 1);
+                    // The menu switches need the new version.
+                    crate::modules::Cfg::reload(&g).await;
                 }
                 r
             },
@@ -411,6 +413,7 @@ pub fn StaffRole(
     let busy = RwSignal::new(false);
     let (msg, need) = (Msg::default(), step_up());
     let failed = RwSignal::new(false);
+    let guild_id = StoredValue::new(guild.clone());
     let load = {
         let g = guild.clone();
         move || {
@@ -490,6 +493,8 @@ pub fn StaffRole(
                             }
                         }
                         load();
+                        let g = guild_id.get_value();
+                        spawn_local(async move { crate::modules::Cfg::reload(&g).await });
                         match v["channels"].as_u64() {
                             Some(n) if n > 0 => msg.done(format!("Staff role on. Push the {n} channel changes in Channel Setup to let it into the Staff channels.")),
                             _ => msg.done(if now { "Staff role off" } else { "Staff role on" }),

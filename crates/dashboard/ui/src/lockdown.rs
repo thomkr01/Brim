@@ -620,6 +620,11 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
                     return;
                 }
             }
+            // A rename and a delete of a rule with Brim actions save the settings: the menu needs that version.
+            crate::modules::Cfg::reload(&g.get_value()).await;
+            if g.is_disposed() {
+                return;
+            }
             let path = format!("/api/guilds/{}/discord-rules", g.get_value());
             let list = api("GET", &path, None).await;
             if g.is_disposed() {
