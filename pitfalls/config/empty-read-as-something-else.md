@@ -8,6 +8,10 @@ Seen: dashboard server.
 
 ## Cases
 
+### A dropped key was read as never held back.
+
+The page saves a log event without a channel as a missing key, and the remake of a deleted log channel held back only `null` keys. One deleted event channel then moved every unset event to the new one. *Avoid:* treat a missing key and `null` alike, and write the test with the shape the page saves. Test: `setup_makes_deleted_log_channels_again`.
+
 ### A missing `enabled` key was read as on.
 
 Overview's switches guessed their own defaults and showed Anti Nuke and Join Raid on for a server that never saved them, while the bot, the security score and the pages read them as off. The settings pages ringed cards red only when `enabled` was literally `false`, so a never-switched-on system showed no "Not in use" ring. *Avoid:* read a missing switch as the bot does (the schema default, off for every system). Never keep a second copy of a default in the UI.

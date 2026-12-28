@@ -39,3 +39,7 @@ An edit works on the stored Discord read (`ops::live_edit`). A read older than 2
 ### Some Overview Fixes wrote overwrites while a push could run.
 
 The quarantine role, @everyone and verification Fixes were not in `writes_overwrites`, so a waiting push did not pause and could write a channel from the state before the Fix. *Avoid:* a new Fix that writes an overwrite goes into that list. Test: `fixes_that_write_overwrites_hold_the_draft_lock`.
+
+### The lockdown Fix wrote overwrites without the draft lock.
+
+It has its own route on the Lockdown page, so the list of Fixes did not reach it. *Avoid:* a Fix with its own route takes the lock in the function both ways call (`lockdown::run_fixes`). Test: `a_fix_waits_for_the_channel_setup_lock`.

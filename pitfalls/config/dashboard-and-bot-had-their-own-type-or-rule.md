@@ -12,6 +12,10 @@ Seen: dashboard server.
 
 The UI left the quarantine and main roles out of the role picker, but the server took any role id, and the UI's own list still offered roles the server would refuse. *Avoid:* the server validates with the same rule (`Ctx::pickable`) and sends the allowed ids, and the UI offers only those.
 
+### A queued job was refused by a rule the dashboard did not have.
+
+`protect::why` does not count a lock on one channel, but the bot takes and loads no backup meanwhile. The page said "queued" and the job only logged the refusal. *Avoid:* before a job is queued, ask what the bot asks when it runs it (`recovery::channel_lock`). Test: `a_locked_channel_stops_a_backup_and_a_load`.
+
 ### An import wiped this server's own ids, and a rollback skipped the checks of a save.
 
 `import_config` dropped every id of the file with no regard for this server (logs stopped, the quarantine role and permit roles and members went, permits the file lacked were deleted, a part switched on stayed off with its module). Rollback wrote the whole old version back with its own copy of the checks: no server-key keep, no value repair, no Tickets or Voice channel step or protection check, keys of removed sections came back, the permits and level roles came back on one click, and a data delete's "0" ids came back. *Avoid:* the file's ids are swapped for this server's own value (`own_ids`; where this server has none the id is dropped and named); a save, an import and a rollback all call `prepare_value` and `section_ok`, and `module_channels` and the module switch rule; a rollback takes only the sections picked, the permits only when picked, never a person back (`keep_current_members`), never a removed section, and drops "0" entries (`drop_erased`). A new write path for a config section calls the same steps, never its own copy.
