@@ -510,6 +510,23 @@ async fn a_refused_strip_keeps_the_members_it_could_not_touch() {
     t.cleanup().await;
 }
 
+/// Reactions made while Reaction roles was off are caught up when it is turned on, not only at the
+/// next start.
+#[tokio::test]
+async fn turning_reaction_roles_on_queues_the_catch_up() {
+    let Some(t) = T::new(789).await else { return };
+    t.server_config(0, t.owner(), json!({"reaction_roles": {"enabled": false}}))
+        .await;
+    let jobs = "SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'rr_catchup'";
+    on_saved(&t.app, t.g(0), Some(1)).await.unwrap();
+    assert_eq!(t.count(jobs).await, 0);
+    t.exec("INSERT INTO guild_config (guild_id, version, config) SELECT guild_id, 2, '{\"reaction_roles\": {\"enabled\": true}}' FROM guild_config WHERE guild_id = $1")
+        .await;
+    on_saved(&t.app, t.g(0), Some(2)).await.unwrap();
+    assert_eq!(t.count(jobs).await, 1);
+    t.cleanup().await;
+}
+
 #[tokio::test]
 async fn a_rejoin_gets_no_role_back_from_an_old_reaction() {
     let Some(t) = T::new(909).await else { return };

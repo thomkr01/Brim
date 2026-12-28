@@ -1096,6 +1096,17 @@ pub async fn on_ready(app: &App, shard: Option<twilight_model::gateway::ShardId>
     Ok(())
 }
 
+/// A saved config that turns Reaction roles on (`version`, as [`crate::settings::turned_on`] takes
+/// it) queues the catch-up: the reactions of the time it was off were not acted on.
+pub async fn on_saved(app: &App, gid: Id<GuildMarker>, version: Option<i32>) -> Result<()> {
+    let on = "COALESCE((config->'reaction_roles'->>'enabled')::boolean, false)
+        AND coalesce(config->'modules'->>'community', 'true') <> 'false'";
+    if crate::settings::turned_on(app, gid, version, on).await? {
+        queue_catchup(app, gid.get() as i64, now_secs()).await?;
+    }
+    Ok(())
+}
+
 /// A post was deleted in Discord: the Overview says so.
 pub async fn on_message_delete(app: &App, gid: Id<GuildMarker>, messages: &[i64]) -> Result<()> {
     store::mark_gone(&app.pool, gid.get() as i64, messages).await

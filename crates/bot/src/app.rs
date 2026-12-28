@@ -908,6 +908,9 @@ async fn on_saved(app: Arc<App>, gid: Id<GuildMarker>, versions: Vec<Option<i32>
         if let Err(e) = crate::antinuke::role_saved(&app, gid, *version).await {
             tracing::warn!(?e, %gid, "queueing the move to the new Quarantine role failed");
         }
+        if let Err(e) = crate::reaction_roles::on_saved(&app, gid, *version).await {
+            tracing::warn!(?e, %gid, "queueing the reaction role catch-up failed");
+        }
     }
     if let Err(e) = follow(&app, gid).await {
         // What Discord refused, it refuses again, and the Overview says why; a job tries the rest.
