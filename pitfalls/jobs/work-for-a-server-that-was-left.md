@@ -8,6 +8,10 @@ Seen: jobs.
 
 ## Cases
 
+### The member total counted servers that Brim left
+
+`stats::fold` left a server in `guild_left` out of `servers_total`, but not out of `members_total`, so the owner totals counted its members until the purge. *Avoid:* each query over all servers leaves `guild_left` out, also the second query of one function. *Test:* `members_are_counted`.
+
 ### Work went on for a server Brim had left
 
 Brim was removed from a server, and its jobs, feeds, scheduled messages, ticket closes and unlocks still ran, failed at Discord and used up their tries. When Brim came back in the 30 days that its data is kept, an unban could be given up already, and an old lock or post could still come. Root cause: `guild_left` was read only by the data purge and a few rounds. The job claim and most queries over all servers did not know it.

@@ -383,6 +383,19 @@ async fn members_are_counted() {
         101,
         "set, not added twice"
     );
+    // A server that Brim left keeps its count until the purge: the fold leaves it out.
+    sqlx::query("INSERT INTO guild_left (guild_id) VALUES ($1)")
+        .bind(g)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM stat_daily WHERE guild_id = $1 AND kind = 'members_total'")
+        .bind(g)
+        .execute(&pool)
+        .await
+        .unwrap();
+    fold(&pool).await.unwrap();
+    assert_eq!(daily(&pool, g, "members_total").await, 0);
     crate::db::purge_guild(&pool, g).await.unwrap();
 }
 
