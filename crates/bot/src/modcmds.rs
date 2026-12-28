@@ -917,9 +917,19 @@ pub async fn run(
                 }
             }
         }
-        // Deleting messages needs no role order: a member above the bot can still be purged.
-        let above = !matches!(cmd, ModCmd::Purge { .. })
-            && outranks(&*app.guild_info(gid).await?, target, member.as_ref());
+        // Deleting messages needs no role order: a member above the bot can still be purged. Warnings,
+        // strikes and notes are Brim's own records, so they need none either.
+        let no_order = matches!(
+            cmd,
+            ModCmd::Purge { .. }
+                | ModCmd::ClearWarns { .. }
+                | ModCmd::ClearStrikes { .. }
+                | ModCmd::NoteAdd { .. }
+                | ModCmd::NoteList { .. }
+                | ModCmd::NoteRemove { .. }
+                | ModCmd::NoteSweep { .. }
+        );
+        let above = !no_order && outranks(&*app.guild_info(gid).await?, target, member.as_ref());
         let actor_n = actor_id.get() as i64;
         if let Err(d) = permits::check(actor, perm, actor_n, &level, t as i64, above) {
             return plain(commands::deny_text(perm, t, &level, &d));

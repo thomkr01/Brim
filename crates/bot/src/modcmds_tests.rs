@@ -296,6 +296,55 @@ async fn a_warn_case_is_closed_only_with_the_warn_permit() {
     t.cleanup().await;
 }
 
+/// Warnings, strikes and notes are Brim's own records: a member ranked above Brim can have them
+/// changed. A permit still protects.
+#[tokio::test]
+async fn records_of_a_member_above_brim_can_be_changed() {
+    let Some(t) = crate::test_support::T::new(792).await else {
+        return;
+    };
+    t.server_config(0, t.owner(), serde_json::json!({})).await;
+    t.cache_channels(0, &[]);
+    let (g, user) = (t.g(0).get(), t.base + 5);
+    {
+        let mut all = t.app.guilds.lock().unwrap();
+        let mut info = (*all[&t.g(0)]).clone();
+        info.roles.insert(Id::new(77), 20);
+        all.insert(t.g(0), std::sync::Arc::new(info));
+    }
+    t.set(|m| {
+        m.members.insert((g, user), vec![77]);
+    });
+    let me = permits::Level::Owner;
+    let note = ModCmd::NoteAdd {
+        user,
+        text: "a short note".into(),
+    };
+    for cmd in [
+        note,
+        ModCmd::ClearWarns { user },
+        ModCmd::ClearStrikes { user },
+    ] {
+        let (by, ch) = ((Id::new(t.owner()), &me), Id::new(88));
+        let r = run(
+            &t.app,
+            t.g(0),
+            Id::new(t.owner()),
+            by,
+            ch,
+            cmd,
+            (None, None),
+            false,
+        );
+        let text = Box::pin(r).await.unwrap().text;
+        assert!(!text.contains("above"), "{text}");
+    }
+    let notes = "SELECT count(*) FROM notes WHERE guild_id = $1";
+    assert_eq!(t.count(notes).await, 1);
+    t.exec("DELETE FROM notes WHERE guild_id = $1").await;
+    t.cleanup().await;
+}
+
 #[test]
 fn note_length_entry_names_the_limits() {
     let m = brim_logging::botmsg::render("reply.note.length", None, &[]);

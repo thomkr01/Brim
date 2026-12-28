@@ -8,6 +8,10 @@ Seen: dashboard server.
 
 ## Cases
 
+### A command for Brim's own records asked for the role order.
+
+`clearwarns`, `clearstrikes` and the note commands were refused for a member ranked above Brim, while they change only the database and the dashboard allowed them. *Avoid:* the role order is checked only for an action that Discord would refuse. Test: `records_of_a_member_above_brim_can_be_changed`.
+
 ### A picker's filter is not validation.
 
 The UI left the quarantine and main roles out of the role picker, but the server took any role id, and the UI's own list still offered roles the server would refuse. *Avoid:* the server validates with the same rule (`Ctx::pickable`) and sends the allowed ids, and the UI offers only those.
