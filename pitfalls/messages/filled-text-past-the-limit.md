@@ -20,6 +20,10 @@ Variables and role mentions differ in length from their tokens, so a text that p
 
 The edit path of publish replaced the filled `content` with the saved text so it could clear old text, which posted `{guild.name}` as typed. *Avoid:* only default a missing key; never overwrite a filled body with the saved one.
 
+### Case and proof lists failed with long reasons.
+
+Ten reasons of 1000 characters, or a few long proofs, went into one message, and Discord refused it. *Avoid:* a list clips each line (`modview::LISTED_REASON`) or stops with "and N more". Test: `case_and_proof_lists_fit_one_message`.
+
 ### The nuke owner DM went over 2000 characters.
 
 The `AddRoles` undo text named every role in a long sentence, so a big revert made the DM fail. *Avoid:* keep each undo text short, and test the DM at the list cap.

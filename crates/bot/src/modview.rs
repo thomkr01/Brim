@@ -12,6 +12,8 @@ use twilight_model::channel::message::Embed;
 use crate::app::App;
 
 const PER_PAGE: usize = 10;
+/// The most characters of a reason in a case list.
+const LISTED_REASON: usize = 90;
 
 /// The private mod-log entry for a note change (command or dashboard).
 pub(crate) fn note_log(n: &NoteLog) -> Log {
@@ -154,7 +156,7 @@ pub(crate) fn dehoisted(name: &str) -> Option<String> {
 
 type CaseRow = (i32, String, i64, i64, Option<String>, bool, i64);
 
-fn fmt_case((no, kind, user, moderator, reason, active, at): &CaseRow) -> String {
+fn fmt_case((no, kind, user, moderator, reason, active, at): &CaseRow, max: usize) -> String {
     let user = match brim_core::cases::target(kind, *user, *moderator) {
         Some(u) => format!("<@{u}>"),
         None => "`None`".into(),
@@ -162,7 +164,7 @@ fn fmt_case((no, kind, user, moderator, reason, active, at): &CaseRow) -> String
     format!(
         "`#{no}` {kind}{} {user} by <@{moderator}> <t:{at}:R>: {}",
         if *active { "" } else { " (inactive)" },
-        reason.as_deref().unwrap_or("no reason")
+        brim_logging::embed::clip(reason.as_deref().unwrap_or("no reason"), max)
     )
 }
 
@@ -196,7 +198,10 @@ pub(crate) async fn view_cases(
         let gid = twilight_model::id::Id::new(g as u64);
         crate::reply::say_line(app, gid, "reply.case.none_found", &[]).await
     } else {
-        rows.iter().map(fmt_case).collect::<Vec<_>>().join("\n")
+        // Ten lines must fit one message. `cases N` shows the whole reason.
+        let max = case.map_or(LISTED_REASON, |_| usize::MAX);
+        let lines: Vec<String> = rows.iter().map(|r| fmt_case(r, max)).collect();
+        lines.join("\n")
     })
 }
 
@@ -382,7 +387,7 @@ mod tests {
     fn case_line() {
         let row = (3, "warn".to_string(), 9, 8, None, false, 100);
         assert_eq!(
-            fmt_case(&row),
+            fmt_case(&row, LISTED_REASON),
             "`#3` warn (inactive) <@9> by <@8> <t:100:R>: no reason"
         );
     }

@@ -563,7 +563,13 @@ async fn proof_list(app: &App, gid: Id<GuildMarker>, case: i32) -> Result<Applie
     for (i, (body, verified, by, ai, at)) in rows.iter().enumerate() {
         let who = ai.clone().unwrap_or_else(|| format!("<@{by}>"));
         let mark = if *verified { " (verified)" } else { "" };
-        out.push_str(&format!("\n{}. {body}{mark}: {who}, <t:{at}:f>", i + 1));
+        let line = format!("\n{}. {body}{mark}: {who}, <t:{at}:f>", i + 1);
+        // A message holds 2000 characters; the last 20 are for the count of the rest.
+        if out.chars().count() + line.chars().count() > 1980 {
+            out.push_str(&format!("\n...and {} more", rows.len() - i));
+            break;
+        }
+        out.push_str(&line);
     }
     plain(out)
 }

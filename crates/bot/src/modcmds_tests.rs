@@ -428,3 +428,33 @@ async fn only_a_real_case_edit_counts_in_the_stats() {
     t.exec("DELETE FROM mod_actions WHERE guild_id = $1").await;
     t.cleanup().await;
 }
+
+/// Long reasons and proofs still fit one message; one case shows its whole reason.
+#[tokio::test]
+async fn case_and_proof_lists_fit_one_message() {
+    let Some(t) = crate::test_support::T::new(123).await else {
+        return;
+    };
+    let gid = t.g(0);
+    let g = gid.get() as i64;
+    t.server_config(0, t.owner(), serde_json::json!({})).await;
+    t.exec("INSERT INTO cases (guild_id, case_no, kind, user_id, mod_id, points, reason) SELECT $1, n, 'warn', 5, 6, 0, repeat('x', 1000) FROM generate_series(1, 10) n")
+        .await;
+    t.exec("INSERT INTO case_proofs (guild_id, case_no, kind, body, verified, added_by) SELECT $1, 1, 'text', repeat('y', 900), false, 6 FROM generate_series(1, 4)")
+        .await;
+    let list = crate::modview::view_cases(&t.app, g, None, Some(5), None, None, 0)
+        .await
+        .unwrap();
+    assert!(
+        list.chars().count() <= 2000 && list.contains("`#1`"),
+        "{list}"
+    );
+    let one = crate::modview::view_cases(&t.app, g, Some(1), None, None, None, 0)
+        .await
+        .unwrap();
+    assert!(one.contains(&"x".repeat(1000)));
+    let proofs = super::proof_list(&t.app, gid, 1).await.unwrap().text;
+    assert!(proofs.chars().count() <= 2000, "{proofs}");
+    assert!(proofs.ends_with("...and 2 more"), "{proofs}");
+    t.cleanup().await;
+}
