@@ -2307,8 +2307,10 @@ pub fn Embeds(
                         "Sent. The new copy is in the Sent log.".to_string()
                     }
                     Some(send) => {
-                        let r = api("POST", &format!("{base}/{id}/sends/{send}/edit"), Some(json!({}))).await?;
+                        let r = api("POST", &format!("{base}/{id}/sends/{send}/edit"), Some(json!({}))).await;
+                        // Also after a refusal: a copy that Brim found gone leaves the log.
                         load_sends(id.clone());
+                        let r = r?;
                         if let Some(w) = r["warning"].as_str() {
                             return Err(format!("Edited, but {}{}", w[..1].to_lowercase(), &w[1..]));
                         }
@@ -2323,7 +2325,7 @@ pub fn Embeds(
             }
             match r {
                 Ok(t) => msg.ok(t),
-                Err(e) => msg.err(e),
+                Err(e) => msg.refused(e),
             }
             load();
         })
@@ -2348,7 +2350,10 @@ pub fn Embeds(
                             }
                             load()
                         }
-                        Err(e) => msg.err(e),
+                        Err(e) => {
+                            msg.refused(e);
+                            load()
+                        }
                     }
                 })
             },
@@ -2369,7 +2374,7 @@ pub fn Embeds(
                     msg.ok(format!("Made “{name}”. Pings are off in the copy."))
                 }
                 Ok(_) => msg.ok(format!("Made “{name}”.")),
-                Err(e) => msg.err(e),
+                Err(e) => msg.refused(e),
             }
             load()
         })
@@ -2416,7 +2421,7 @@ pub fn Embeds(
                             }
                             msg.ok(v["done"].as_str().unwrap_or("Copy deleted."))
                         }
-                        Err(e) => msg.err(e),
+                        Err(e) => msg.refused(e),
                     }
                     load_sends(id);
                 })
@@ -2849,7 +2854,7 @@ fn channel_picker(
         let body = json!({"name": n, "parent": p, "staff_only": staff.get_untracked()});
         let u = url.get_value();
         run_act(
-            guard(busy, async move { api("POST", &u, Some(body)).await }),
+            or_read(guard(busy, async move { api("POST", &u, Some(body)).await }), msg, reload),
             msg,
             step_up(),
             move |v| {

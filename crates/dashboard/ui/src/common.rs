@@ -929,8 +929,8 @@ pub async fn api_quiet(method: &str, path: &str, body: Option<Value>) -> Result<
 
 /// A one-click setup that changes nothing the person typed: posts `body` with the config version read
 /// just now. A save of this page can still be on its way (a switch clicked just before); then the
-/// server answers "config changed" and this reads the version again and tries once more. After a
-/// change it reads the config again into the one config signal (`modules::Cfg::reload`).
+/// server answers "config changed" and this reads the version again and tries once more. After the
+/// answer it reads the config again into the one config signal (`modules::Cfg::reload`).
 pub async fn post_fresh(g: &str, path: &str, mut body: Value) -> Result<Value, String> {
     let mut tries = 0;
     loop {
@@ -939,7 +939,8 @@ pub async fn post_fresh(g: &str, path: &str, mut body: Value) -> Result<Value, S
         match api("POST", path, Some(body.clone())).await {
             Err(e) if e == "config changed, reload" && tries == 0 => tries += 1,
             r => {
-                if r.is_ok() {
+                // A refused setup can have stored a part of its work.
+                if r.as_ref().err().is_none_or(|e| e != "step_up_required") {
                     crate::modules::Cfg::reload(g).await;
                 }
                 return r;
@@ -1661,6 +1662,21 @@ fn HelpPanel(steps: &'static [&'static str]) -> impl IntoView {
     }
 }
 
+/// A write that the server refuses can mean that the thing changed meanwhile: then `read` runs, so the page
+/// shows it. The good answer reads in its own branch. Not for the 2FA question, which sends the write again, and
+/// not when the page of `msg` is gone: `read` would then stop the app.
+pub async fn or_read(
+    write: impl std::future::Future<Output = Result<Value, String>>,
+    msg: Msg,
+    read: impl FnOnce(),
+) -> Result<Value, String> {
+    let r = write.await;
+    if r.as_ref().is_err_and(|e| e != "step_up_required") && !msg.text_disposed() {
+        read()
+    }
+    r
+}
+
 /// Runs a request, routing `step_up_required` to the prompt and other errors to `msg`.
 pub fn run_act(
     fut: impl std::future::Future<Output = Result<Value, String>> + 'static,
@@ -1768,7 +1784,7 @@ fn run(
                 let keep = stay
                     || e.starts_with("Server error, code ")
                     || (e.ends_with(')') && e.contains(" (code "));
-                msg.err(e);
+                msg.refused(e);
                 msg.stay.set(keep)
             }
         }
@@ -1785,6 +1801,8 @@ pub struct Msg {
     stay: RwSignal<bool>,
     /// Shown big, green and centred: "Saved!", "Imported!", "Done. ..." (owner decision 2026-11-13).
     big: RwSignal<bool>,
+    /// The error is the answer to an action: a good read leaves it.
+    action: RwSignal<bool>,
 }
 
 impl Msg {
@@ -1808,18 +1826,25 @@ impl Msg {
     }
     /// A failure or a warning: it stays until clicked or replaced, so it can be read and acted on.
     pub fn err(self, e: impl Into<String>) {
+        self.action.set(false);
         self.big.set(false);
         self.bad.set(true);
         self.notice.set(false);
         self.stay.set(true);
         self.text.set(e.into())
     }
+    /// The server refused an action: [`Msg::err`] that the read after it does not take away.
+    pub fn refused(self, e: impl Into<String>) {
+        self.err(e);
+        self.action.set(true)
+    }
     pub fn clear(self) {
         self.text.set(String::new())
     }
-    /// After a good read of a list: an error goes, but what an action just said stays to be read.
+    /// After a good read of a list: the error of an earlier read goes, but what an action just said stays to
+    /// be read.
     pub fn clear_error(self) {
-        if self.bad.try_get_untracked() == Some(true) {
+        if self.bad.try_get_untracked() == Some(true) && self.action.try_get_untracked() == Some(false) {
             self.clear()
         }
     }
@@ -3183,6 +3208,13 @@ mod tests {
         msg.ok("Appeal denied.");
         msg.clear_error();
         assert_eq!(msg.text.get_untracked(), "Appeal denied.");
+        msg.err("The list could not be read.");
+        msg.clear_error();
+        assert_eq!(msg.text.get_untracked(), "");
+        // The page reads again after a refusal, and that read is good.
+        msg.refused("This appeal was decided already.");
+        msg.clear_error();
+        assert_eq!(msg.text.get_untracked(), "This appeal was decided already.");
         msg.err("The list could not be read.");
         msg.clear_error();
         assert_eq!(msg.text.get_untracked(), "");

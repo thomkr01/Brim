@@ -63,11 +63,15 @@ pub fn LayoutGuard(
             busy.set(true);
             let p = format!("/api/guilds/{}/layout/save", g.get_value());
             run_act(
-                async move {
-                    let r = api("POST", &p, None).await;
-                    busy.set(false);
-                    r
-                },
+                or_read(
+                    async move {
+                        let r = api("POST", &p, None).await;
+                        busy.set(false);
+                        r
+                    },
+                    msg,
+                    load,
+                ),
                 msg,
                 need,
                 move |v| {
@@ -204,7 +208,7 @@ pub fn LayoutVersions(guild: String) -> impl IntoView {
                 let p = format!("/api/guilds/{}/layout/{v}/rollback", g.get_value());
                 let body = serde_json::json!({"expected_version": cur});
                 run_change(
-                    guard(busy, async move { api("POST", &p, Some(body)).await }),
+                    or_read(guard(busy, async move { api("POST", &p, Some(body)).await }), msg, load),
                     msg,
                     need,
                     move |r| {

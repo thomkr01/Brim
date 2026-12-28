@@ -209,14 +209,13 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
             run_resumable(
                 move || {
                     let body = body.clone();
-                    async move { api("POST", &path(), Some(body)).await }
+                    // A refused start (a run of another page): its run shows.
+                    or_read(async move { api("POST", &path(), Some(body)).await }, msg, load)
                 },
                 msg,
                 need,
                 move |_| load(),
             );
-            // A refused start (a run of another page): its run shows.
-            load();
         });
     };
     let stop = move |_| {
@@ -227,7 +226,7 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
         ask(a, move |_| {
             let to = format!("{}/stop", path());
             run_act(
-                async move { api("POST", &to, Some(json!({}))).await },
+                or_read(async move { api("POST", &to, Some(json!({}))).await }, msg, load),
                 msg,
                 need,
                 move |_| load(),

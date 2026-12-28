@@ -1305,7 +1305,10 @@ impl RuleList {
                     self.msg.ok(done);
                     self.load()
                 }
-                Err(e) => self.msg.err(e),
+                Err(e) => {
+                    self.msg.refused(e);
+                    self.load()
+                }
             }
         })
     }
@@ -1320,7 +1323,10 @@ impl RuleList {
                         self.msg.ok(done);
                         self.load()
                     }
-                    Err(e) => self.msg.err(e),
+                    Err(e) => {
+                        self.msg.refused(e);
+                        self.load()
+                    }
                 }
             })
         })

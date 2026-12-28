@@ -195,14 +195,16 @@ pub fn LayoutCard(
         run_change_resumable(
             move || {
                 let (g, b) = (g.clone(), body());
-                guard(busy, async move {
+                let call = async move {
                     api(
                         "POST",
                         &format!("/api/guilds/{g}/layout-file/import"),
                         Some(b),
                     )
                     .await
-                })
+                };
+                // Refused while another load runs: that one shows.
+                guard(busy, or_read(call, msg, read_state))
             },
             msg,
             need,

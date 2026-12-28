@@ -313,7 +313,9 @@ pub fn Update() -> impl IntoView {
                 busy.set(sha.clone());
                 let sha = sha.clone();
                 async move {
-                    let r = api("POST", "/api/update", Some(serde_json::json!({"sha": sha}))).await;
+                    let post = api("POST", "/api/update", Some(serde_json::json!({"sha": sha})));
+                    // Refused (a run of another page): that run shows.
+                    let r = or_read(post, msg, move || load(true)).await;
                     // Kept on after a good answer: `load` clears it once the queued run is shown.
                     if r.is_err() {
                         busy.try_set(String::new());

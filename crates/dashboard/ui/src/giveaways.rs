@@ -210,7 +210,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                     // replay: the giveaways after a press
                     set_timeout(load, std::time::Duration::from_secs(6));
                 }
-                Err(e) => msg.err(e),
+                Err(e) => msg.refused(e),
             }
             load();
         })

@@ -70,7 +70,7 @@ pub fn Forms(guild: String) -> impl IntoView {
             }
             match r {
                 Ok(_) => msg.done(done),
-                Err(e) => msg.err(e),
+                Err(e) => msg.refused(e),
             }
             load();
         })

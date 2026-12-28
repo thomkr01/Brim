@@ -61,7 +61,11 @@ pub fn AppealList(guild: String) -> impl IntoView {
                     msg.clear();
                     load()
                 }
-                Err(e) => return msg.err(e),
+                // Decided meanwhile: the list shows it. The reply stays.
+                Err(e) => {
+                    msg.refused(e);
+                    return load();
+                }
             }
             // The reply was for this member; the next decision starts empty.
             reply.try_set(String::new());
@@ -79,7 +83,10 @@ pub fn AppealList(guild: String) -> impl IntoView {
                     reply.try_set(String::new());
                     load()
                 }
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    msg.refused(e);
+                    load()
+                }
             }
         })
     };
@@ -168,7 +175,10 @@ pub fn Blacklist(
                     msg.clear();
                     load()
                 }
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    msg.refused(e);
+                    load()
+                }
             }
         })
     };
@@ -248,7 +258,15 @@ pub fn AppealForm(guild: String) -> impl IntoView {
                     load_mine();
                     load_info()
                 }
-                Err(e) => msg.err(e),
+                // Decided meanwhile.
+                Err(e) => {
+                    msg.refused(e);
+                    load_mine();
+                    // A new form takes the place of the answers: not while one is typed in.
+                    if answers.try_with_untracked(|a| a.iter().all(|t| t.trim().is_empty())) == Some(true) {
+                        load_info()
+                    }
+                }
             }
         })
     };
@@ -270,7 +288,11 @@ pub fn AppealForm(guild: String) -> impl IntoView {
                     msg.ok("Added to your appeal.");
                     load_mine()
                 }
-                Err(e) => msg.err(e),
+                // Decided meanwhile: the rows show it. The box keeps the text.
+                Err(e) => {
+                    msg.refused(e);
+                    load_mine()
+                }
             }
         })
     };
@@ -290,7 +312,11 @@ pub fn AppealForm(guild: String) -> impl IntoView {
                     load_mine();
                     load_info()
                 }
-                Err(e) => msg.err(e),
+                // One appeal can be open already: its row shows. The answers stay.
+                Err(e) => {
+                    msg.refused(e);
+                    load_mine()
+                }
             }
         })
     };

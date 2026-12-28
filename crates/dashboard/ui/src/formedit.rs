@@ -210,7 +210,10 @@ pub fn FormEditor(
                     msg.done("Saved.");
                     reload.try_run(());
                 }
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    msg.refused(e);
+                    reload.try_run(());
+                }
             }
         })
     };
@@ -242,7 +245,10 @@ pub fn FormEditor(
                             msg.done("Template saved.");
                             reload.try_run(());
                         }
-                        Err(e) => msg.err(e),
+                        Err(e) => {
+                            msg.refused(e);
+                            reload.try_run(());
+                        }
                     }
                 })
             },

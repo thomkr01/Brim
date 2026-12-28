@@ -314,7 +314,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
             }
             match r {
                 Ok(_) => msg.done(done),
-                Err(e) => msg.err(e),
+                Err(e) => msg.refused(e),
             }
             load();
         })
@@ -350,7 +350,10 @@ pub fn Feeds(guild: String) -> impl IntoView {
                     }
                     load()
                 }
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    msg.refused(e);
+                    load()
+                }
             }
         })
     };
@@ -420,7 +423,10 @@ pub fn Feeds(guild: String) -> impl IntoView {
                     }
                     match r {
                         Ok(v) => setup.set(Some(v)),
-                        Err(e) => msg.err(e),
+                        Err(e) => {
+                            msg.refused(e);
+                            load()
+                        }
                     }
                 })
             },

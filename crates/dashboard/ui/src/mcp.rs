@@ -60,9 +60,13 @@ pub fn McpTokens() -> impl IntoView {
     let create = move |_| {
         let n = name.get_untracked();
         run_act(
-            guard(busy, async move {
-                api("POST", "/api/mcp-tokens", Some(json!({"name": n}))).await
-            }),
+            or_read(
+                guard(busy, async move {
+                    api("POST", "/api/mcp-tokens", Some(json!({"name": n}))).await
+                }),
+                msg,
+                load,
+            ),
             msg,
             need,
             move |v| {
@@ -76,7 +80,7 @@ pub fn McpTokens() -> impl IntoView {
     };
     let revoke = move |id: i64, n: String| {
         ask(Ask::new(format!("Revoke the token \"{n}\"?")).text("The MCP server that uses it can no longer propose changes, and changes waiting for a code are closed.").yes("Revoke").danger(), move |_| run_act(
-            async move { api("POST", &format!("/api/mcp-tokens/{id}/revoke"), None).await },
+            or_read(async move { api("POST", &format!("/api/mcp-tokens/{id}/revoke"), None).await }, msg, load),
             msg,
             need,
             move |_| {

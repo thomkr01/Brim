@@ -98,7 +98,10 @@ pub fn Panels(
                     msg.done(done);
                     load()
                 }
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    msg.refused(e);
+                    load()
+                }
             }
         })
     };
@@ -144,7 +147,10 @@ pub fn Panels(
                     editing.set(None);
                     load()
                 }
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    msg.refused(e);
+                    load()
+                }
             }
         })
     };

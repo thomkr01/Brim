@@ -10,6 +10,9 @@
 //   Between the last `.await` and such a read stands a question that a gone page answers with no: `is_disposed()`,
 //   `text_disposed()`, a `try_get..` or `Newest` (crates/dashboard/ui/pitfalls/signal-read-after-the-page-is-gone.md).
 // - A read that went well calls `msg.clear_error()`, never `msg.clear()`: that wipes what an action just said.
+// - A write that reads again reads after a refusal too: the thing can have changed meanwhile. The write goes
+//   through `or_read`, or its error arm says `msg.refused(e)` (the read keeps it) and reads. Else it needs a
+//   line in ONE_WAY with the reason (crates/dashboard/ui/pitfalls/part-not-told.md).
 // A double press and an older answer need no check: `inflight.rs` handles them for every request.
 import { close, sources } from './rust-code.mjs';
 
@@ -49,6 +52,26 @@ const SILENT = {
   },
 };
 
+// Writes that read again in another way, by file and a part of the text of the write.
+const ONE_WAY = {
+  'colorpick.rs': { 'saved-colours': 'reads the list of the server after a refusal' },
+  'form.rs': { '/config/{s}': 'a read would replace the edits of the form; the message says to reload' },
+  'lockdown.rs': { '{path}", g.get_value());': 'one read after all the answers, good or not' },
+  'modules.rs': { '/config/{section}': 'reads the config after every answer but the 2FA question' },
+  'pages.rs': { 'let res =': 'Fix all: a refusal is noted, and one read follows all of them' },
+  'permits.rs': { '/permits"': 'a refused save keeps the edits, and the message says to reload' },
+  'pick_here.rs': { '&url, Some(body)': 'reads the config just before it writes' },
+  'profile.rs': { '{base}/': 'reads the profile after every answer', '/api/bot-presence': 'reads the profile after every answer' },
+  'rollback.rs': { '/rollback"': 'reads the history after every answer' },
+  'settings_import.rs': { '/import"': 'a read would replace the edits of the form; the message says to reload' },
+  'setup.rs': {
+    '/config/{sec}': 'reads the version again and goes on',
+    'Some(asked())': 'reads the run itself after a refusal',
+  },
+};
+// Helpers that send the request they are given (recovery.rs).
+const SENDERS = ['queued'];
+
 // Signals that live as long as the app, by file.
 const APP = {
   'common.rs': ['need', 'reset'], // the 2FA question
@@ -57,6 +80,93 @@ const APP = {
 
 const READ = /\b(\w+)(?:\.\w+)?\.(?:get|get_untracked|get_value|with_untracked|with_value)\((?=\s*(?:\)|\||move))/g;
 const GONE = /is_disposed\(\)|text_disposed\(\)|\.try_(?:get|with)\w*\(|read_page\(|\b(?:mine|me|this)\(\)/;
+
+// The brackets around `i`, the innermost first, as [open, after the close].
+const around = (bare, i) => {
+  const open = [];
+  for (let j = 0; j < i; j++) {
+    if ('({['.includes(bare[j])) open.push(j);
+    else if (')}]'.includes(bare[j])) open.pop();
+  }
+  return open.reverse().map((o) => [o, close(bare, o)]);
+};
+
+/** The writes of one file whose good answer reads again and whose refusal does not. */
+function one_way(code, bare) {
+  const closures = [...bare.matchAll(/\blet (\w+)(?:: [^=;]+)? =\s*(?:Callback::new\(\s*)?(?:move )?\|/g)].map((m) => {
+    let to = m.index + m[0].length;
+    while (to < bare.length && bare[to] !== ';') to = '({['.includes(bare[to]) ? close(bare, to) : to + 1;
+    return { name: m[1], from: m.index, to };
+  });
+  const getters = new Set(['load', 'reload', 'refresh', 'changed', 'done', 'check', 'saved']);
+  for (const c of closures) if (/api\(\s*"GET"|read_page\(|fetch(?:_page)?\(/.test(code.slice(c.from, c.to))) getters.add(c.name);
+  // The other names of a reader: `let l = load.clone()`, also in a tuple.
+  for (const m of bare.matchAll(/\blet \(([\w, ]+)\) = \(([^;]*)\);|\blet (\w+) = (\w+)\.clone\(\);/g)) {
+    const names = (m[1] ?? m[3]).split(',').map((n) => n.trim()), from = (m[2] ?? m[4]).split(',').map((v) => v.trim().replace(/\.clone\(\)$/, ''));
+    names.forEach((n, i) => { if (getters.has(from[i])) getters.add(n); });
+  }
+  const call = [...getters].join('|');
+  // A call of a reader or of a callback, a counter that a read follows, or a read in place.
+  const READS = new RegExp(`(?<![\\w.])(?:${call})\\(|\\b(?:${call})(?:\\.try_run|\\.run)\\(|\\b(?:self\\.load|Cfg::reload|load_\\w+)\\(|\\.update\\(\\|(\\w+)\\| \\*\\w+ \\+= 1\\)|api\\(\\s*"GET"`);
+  const reads = (from, to) => READS.test(code.slice(from, to));
+  const handled = (from, to) => {
+    const s = code.slice(from, to);
+    if (/\bor_read\(/.test(s)) return true;
+    for (const m of s.matchAll(/\bis_err(?:_and)?\(|\bif let Err\(/g)) {
+      const open = bare.indexOf('{', from + m.index);
+      if (reads(open, close(bare, open))) return true;
+    }
+    return [...s.matchAll(/\.refused\(/g)].some((m) => {
+      const braces = around(bare, from + m.index).filter(([o]) => bare[o] === '{');
+      let [b, after] = braces;
+      if (/=>\s*$/.test(bare.slice(0, b[0]))) {
+        if (reads(...b)) return true;
+      } else after = b;
+      return reads(after[1], to);
+    });
+  };
+
+  // Functions that send the request they are given: they read after a refusal, or every caller is at fault.
+  const helpers = SENDERS.map((name) => {
+    const m = bare.match(new RegExp(`\\bfn ${name}\\b[^{]*\\{`));
+    return m && { name, reads: /\bor_read\(/.test(bare.slice(m.index, close(bare, m.index + m[0].length - 1))) };
+  }).filter(Boolean);
+
+  const found = [];
+  const seen = new Set();
+  // `at` is where the write is, or where a closure that writes is used; `again`: that closure reads.
+  const judge = (at, write, again = false) => {
+    for (const [o] of around(bare, at)) {
+      const helper = bare[o] === '(' && helpers.find((h) => new RegExp(`\\b${h.name}$`).test(bare.slice(Math.max(0, o - 40), o)));
+      if (helper) {
+        if (!helper.reads) found.push(write);
+        return;
+      }
+    }
+    const own = closures.filter((c) => c.from < at && at < c.to).at(-1);
+    if (own && !/\b(?:run_\w+|spawn_local)\(/.test(bare.slice(own.from, own.to))) {
+      if (handled(own.from, own.to)) return;
+      const fn = around(bare, own.from).filter(([o]) => bare[o] === '{').find(([o]) => /\bfn \w+[^{};]*$/.test(bare.slice(0, o)));
+      for (const u of bare.slice(own.to, fn?.[1]).matchAll(new RegExp(`(?<![\\w.])${own.name}\\b(?!\\s*[:=])`, 'g'))) judge(own.to + u.index, write, again || reads(own.from, own.to));
+      return;
+    }
+    for (const [o, end] of around(bare, at)) {
+      const before = bare.slice(Math.max(0, o - 40), o);
+      const is = bare[o] === '(' ? /\b(?:run_\w+|spawn_local)$/.test(before) : bare[o] === '{' && /\b(?:run_\w+|spawn_local)\(/.test(bare.slice(o, end));
+      if (!is) continue;
+      if (!seen.has(`${o} ${write}`) && (again || reads(o, end)) && !handled(o, end)) found.push(write);
+      seen.add(`${o} ${write}`);
+      return;
+    }
+  };
+  for (const m of code.matchAll(/(?<![\w.])(?:(?:api|api_file)\(\s*(?!"GET")(?=["\w])|post_fresh\(|api_post\()/g)) {
+    if (/\bfn\s+$/.test(code.slice(0, m.index))) continue;
+    const end = close(bare, code.indexOf('(', m.index));
+    // A question sent as a POST changes nothing.
+    if (!/\/(?:check|preview|try|batch)"/.test(code.slice(m.index, end))) judge(m.index, m.index);
+  }
+  return found;
+}
 
 const bad = [];
 const used = new Set();
@@ -113,6 +223,14 @@ for (const { rel, code, bare, fns } of sources(root, ['dashboard/ui'])) {
     if (lost) report(m.index, code.slice(m.index, end).replace(/\s+/g, ' '));
   }
 
+  for (const at of new Set(one_way(code, bare))) {
+    // The write and the line before it, which builds its address.
+    const text = code.slice(code.lastIndexOf('\n', code.lastIndexOf('\n', at) - 1) + 1, close(bare, code.indexOf('(', at)));
+    const known = Object.keys(ONE_WAY[file] || {}).find((k) => text.includes(k));
+    if (known) used.add(`${file} ${known}`);
+    else bad.push(`${rel}:${line(at)}: this write reads again only after a good answer. Use or_read, or msg.refused and read, or give the reason in ONE_WAY: ${code.slice(at, close(bare, code.indexOf('(', at))).replace(/\s+/g, ' ').slice(0, 90)}`);
+  }
+
   const blocks = [];
   for (const m of bare.matchAll(/\basync (?:move )?\{|\basync fn/g)) {
     let o = m.index;
@@ -165,7 +283,9 @@ for (const { rel, code, bare, fns } of sources(root, ['dashboard/ui'])) {
     }
   }
 }
-for (const [file, places] of Object.entries(SILENT)) for (const k of Object.keys(places)) if (!used.has(`${file} ${k}`)) bad.push(`tools/ui-answers.mjs: SILENT names ${file} ${k}, which is gone`);
+for (const [name, list] of Object.entries({ SILENT, ONE_WAY })) {
+  for (const [file, places] of Object.entries(list)) for (const k of Object.keys(places)) if (!used.has(`${file} ${k}`)) bad.push(`tools/ui-answers.mjs: ${name} names ${file} ${k}, which is gone`);
+}
 
 if (bad.length) {
   console.error(bad.join('\n'));

@@ -114,15 +114,21 @@ fn decide(
     msg: Msg,
     need: RwSignal<bool>,
     ok: &'static str,
-    done: impl Fn() + 'static,
+    done: impl Fn() + Clone + 'static,
 ) {
     busy.set(key);
+    let read = done.clone();
     run_act(
-        async move {
-            let r = api("POST", &path, Some(body)).await;
-            busy.try_set("");
-            r
-        },
+        or_read(
+            async move {
+                let r = api("POST", &path, Some(body)).await;
+                busy.try_set("");
+                r
+            },
+            msg,
+            // Decided meanwhile: the list shows it.
+            read,
+        ),
         msg,
         need,
         move |_| {
@@ -143,14 +149,17 @@ fn Queue(msg: Msg, need: RwSignal<bool>) -> impl IntoView {
         fetch_page("/api/raiders/queue?page=".into(), page, set_rows, msg, loaded)
     };
     load();
+    // Account -> the picked category and the typed note: the cards are drawn again after each read.
+    let typed = StoredValue::new(std::collections::HashMap::<String, (String, String)>::new());
     view! {
         <p class="muted">"Automatic listings that wait for your check come first, then pending entries with the most different owners."</p>
         <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"Nothing to review."</p></Show>
         {move || rows.get().into_iter().map(|e| {
             let id = s(&e["user_id"]);
             let auto = e["status"] == "confirmed";
-            let cat = RwSignal::new(s(&e["category"]));
-            let note = RwSignal::new(String::new());
+            let (had_cat, had_note) = typed.with_value(|t| t.get(&id).cloned()).unwrap_or_else(|| (s(&e["category"]), String::new()));
+            let (cat, note, key) = (RwSignal::new(had_cat), RwSignal::new(had_note), StoredValue::new(id.clone()));
+            let keep = move || typed.update_value(|t| { t.insert(key.get_value(), (cat.get_untracked(), note.get_untracked())); });
             let busy = RwSignal::new("");
             let (i1, i2, i3, i4) = (id.clone(), id.clone(), id.clone(), id.clone());
             let approve = move |_| decide((busy, "confirm"), format!("/api/raiders/{i1}/confirm"), json!({"category": cat.get_untracked(), "note": note.get_untracked()}), msg, need, "Confirmed. Servers with the Raider List on will see it.", load);
@@ -162,8 +171,8 @@ fn Queue(msg: Msg, need: RwSignal<bool>) -> impl IntoView {
                 <div class="row">{if auto { view! { <span class="chip orange">"listed automatically, not verified"</span> }.into_any() } else { view! { <span class="chip">"pending"</span> }.into_any() }}<span class="muted">{format!("since {}", when(&e["listed_at"]))}</span></div>
                 {evidence(&e)}
                 <div class="row">
-                    <select aria-label="category" on:change=move |ev| cat.set(event_target_value(&ev))>{CATEGORIES.map(|c| view! { <option value=c prop:selected=move || cat.get() == c>{c}</option> }).to_vec()}</select>
-                    <input placeholder="Public note (servers and the user see it)" aria-label="public note" maxlength="200" prop:value=note on:input=move |ev| note.set(event_target_value(&ev)) />
+                    <select aria-label="category" on:change=move |ev| { cat.set(event_target_value(&ev)); keep() }>{CATEGORIES.map(|c| view! { <option value=c prop:selected=move || cat.get() == c>{c}</option> }).to_vec()}</select>
+                    <input placeholder="Public note (servers and the user see it)" aria-label="public note" maxlength="200" prop:value=note on:input=move |ev| { note.set(event_target_value(&ev)); keep() } />
                     <button class="go" disabled=move || !busy.get().is_empty() on:click=approve>{busy_label(move || busy.get() == "confirm", "Confirm")}</button>
                     {if auto { view! { <button disabled=move || !busy.get().is_empty() on:click=verify>{busy_label(move || busy.get() == "verify", "Verify")}</button><button class="danger" disabled=move || !busy.get().is_empty() on:click=remove>{busy_label(move || busy.get() == "remove", "Remove")}</button> }.into_any() } else { view! { <button class="danger" disabled=move || !busy.get().is_empty() on:click=reject>{busy_label(move || busy.get() == "reject", "Reject")}</button> }.into_any() }}
                 </div>
@@ -275,9 +284,13 @@ pub fn RaiderAppeal() -> impl IntoView {
     let send = move |_| {
         let body = json!({"text": text.get_untracked()});
         run_act(
-            guard(busy, async move {
-                api("POST", "/api/raider-appeal", Some(body)).await
-            }),
+            or_read(
+                guard(busy, async move {
+                    api("POST", "/api/raider-appeal", Some(body)).await
+                }),
+                msg,
+                load,
+            ),
             msg,
             need,
             move |_| {

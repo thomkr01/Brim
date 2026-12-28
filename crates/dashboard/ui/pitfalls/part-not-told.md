@@ -3,10 +3,15 @@
 When: An action or an edit changes what another part of the page shows.
 Do: Give the part a callback or a shared counter that makes it read again, or derive it from the value that changed. Drop state that belongs to the list read before.
 Why: Each part read its data once, or only after its own actions.
-Check: none, because a script cannot see which parts show the same data.
+Check: tools/ui-answers.mjs for a write that reads again only after a good answer. For the rest none, because a script cannot see which parts show the same data.
 Seen: web app.
 
 ## Cases
+
+### A refused action left the page on the old state
+
+The server refuses an action when the thing changed meanwhile ("This response was decided already."). Only the good answer read again, so the row kept the same button and each press was refused.
+*Avoid:* read after a refusal too: `common::or_read` around the write, or `msg.refused(e)` and the read in the error arm. `refused` keeps the message when the read is good. A read after a refusal keeps what the person typed. Check: `tools/ui-answers.mjs`.
 
 ### Edit in Discord left Channel Setup below on the old state
 

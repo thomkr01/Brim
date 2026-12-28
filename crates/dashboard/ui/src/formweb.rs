@@ -32,9 +32,15 @@ pub fn FormPage(guild: String, form: String) -> impl IntoView {
         }
         spawn_local(async move {
             match api("GET", &base.get_value(), None).await {
+                // Drawn again only for a change: a refused answer often changes nothing.
                 Ok(v) => {
-                    info.try_set(v);
+                    if info.try_with_untracked(|old| *old != v) == Some(true) {
+                        answers.try_update(|a| keep_shown(a, &v["questions"]));
+                        info.try_set(v);
+                    }
                 }
+                // A form already on the page stays, with what is typed in it.
+                Err(e) if info.try_with_untracked(Value::is_null) == Some(false) => msg.err(e),
                 Err(e) => {
                     fail.try_set(Some(e));
                 }
@@ -55,7 +61,11 @@ pub fn FormPage(guild: String, form: String) -> impl IntoView {
                     sent.try_set(Some(v));
                     load()
                 }
-                Err(e) => msg.err(e),
+                // The form can have changed: the new questions show, with what is typed.
+                Err(e) => {
+                    msg.refused(e);
+                    load()
+                }
             }
         })
     };
@@ -71,7 +81,11 @@ pub fn FormPage(guild: String, form: String) -> impl IntoView {
                     msg.ok("Withdrawn. You can answer again.");
                     load()
                 }
-                Err(e) => msg.err(e),
+                // Decided meanwhile.
+                Err(e) => {
+                    msg.refused(e);
+                    load()
+                }
             }
         })
     };
@@ -142,6 +156,26 @@ pub fn FormPage(guild: String, form: String) -> impl IntoView {
     }
 }
 
+/// Keeps the answers that the fields of `questions` show: another one would be sent unseen.
+fn keep_shown(answers: &mut Map<String, Value>, questions: &Value) {
+    answers.retain(|id, v| {
+        let Some(q) = questions.as_array().into_iter().flatten().find(|q| s(&q["id"]) == *id) else {
+            return false;
+        };
+        let has = |o: &Value| q["options"].as_array().into_iter().flatten().any(|x| x["label"] == *o);
+        match q["kind"].as_str().unwrap_or("") {
+            "text" => false,
+            "choice" | "dropdown" => has(v),
+            "checkboxes" => v.as_array_mut().is_some_and(|l| {
+                l.retain(has);
+                !l.is_empty()
+            }),
+            "member" | "role" | "channel" => v.is_array(),
+            _ => v.is_string(),
+        }
+    });
+}
+
 /// One question as a field writing into `answers` under its id: text as a string, a choice as
 /// the option's text, several picks as a list.
 fn field(q: Value, answers: RwSignal<Map<String, Value>>, picks: &Value, search: &str) -> AnyView {
@@ -170,14 +204,17 @@ fn field(q: Value, answers: RwSignal<Map<String, Value>>, picks: &Value, search:
     }
     let max = q["max"].as_u64().unwrap_or(4000).to_string();
     let ph = s(&q["placeholder"]);
+    // A form drawn again shows what was typed before.
+    let had = answers.with_untracked(|a| a.get(&id.get_value()).cloned()).unwrap_or_default();
+    let (text, on) = (s(&had), picked(Some(&had)));
     let input = match kind.as_str() {
-        "paragraph" => view! { <textarea class="short" aria-label=title.clone() maxlength=max placeholder=ph on:input=move |e| set(json!(event_target_value(&e)))></textarea> }.into_any(),
+        "paragraph" => view! { <textarea class="short" aria-label=title.clone() maxlength=max placeholder=ph prop:value=text on:input=move |e| set(json!(event_target_value(&e)))></textarea> }.into_any(),
         "choice" => view! { <div class="choices" role="radiogroup" aria-label=title.clone()>{opts.into_iter().map(|o| { let v = o.clone(); view! {
-            <label class="opt"><input type="radio" name=id.get_value() on:change=move |_| set(json!(v.clone())) /> {o}</label> } }).collect_view()}</div> }.into_any(),
+            <label class="opt"><input type="radio" name=id.get_value() checked=o == text on:change=move |_| set(json!(v.clone())) /> {o}</label> } }).collect_view()}</div> }.into_any(),
         "checkboxes" => view! { <div class="choices" role="group" aria-label=title.clone()>{opts.into_iter().map(|o| { let v = o.clone(); view! {
-            <label class="opt"><input type="checkbox" on:change=move |e| toggle(v.clone(), event_target_checked(&e)) /> {o}</label> } }).collect_view()}</div> }.into_any(),
+            <label class="opt"><input type="checkbox" checked=on.contains(&o) on:change=move |e| toggle(v.clone(), event_target_checked(&e)) /> {o}</label> } }).collect_view()}</div> }.into_any(),
         "dropdown" => view! { <select aria-label=title.clone() on:change=move |e| set(json!(event_target_value(&e)))><option value="">"Choose"</option>
-            {opts.into_iter().map(|o| { let v = o.clone(); view! { <option value=v>{o}</option> } }).collect_view()}</select> }.into_any(),
+            {opts.into_iter().map(|o| { let v = o.clone(); let selected = o == text; view! { <option value=v selected=selected>{o}</option> } }).collect_view()}</select> }.into_any(),
         "member" => view! { <UserPick get=Signal::derive(move || json!(list())) set=Callback::new(move |v: Value| set(v)) at=search.to_string() /> }.into_any(),
         "role" | "channel" => {
             let items: Vec<(String, String)> = picks[if kind == "role" { "roles" } else { "channels" }]
@@ -196,7 +233,7 @@ fn field(q: Value, answers: RwSignal<Map<String, Value>>, picks: &Value, search:
                 <ListPick items=items get=Signal::derive(String::new) set=Callback::new(move |v: String| if !v.is_empty() { toggle(v, true) }) none label />
             </div> }.into_any()
         }
-        _ => view! { <input aria-label=title.clone() maxlength=max placeholder=ph on:input=move |e| set(json!(event_target_value(&e))) /> }.into_any(),
+        _ => view! { <input aria-label=title.clone() maxlength=max placeholder=ph prop:value=text on:input=move |e| set(json!(event_target_value(&e))) /> }.into_any(),
     };
     let req = q["required"] != false;
     view! {
@@ -238,5 +275,23 @@ pub fn MyForms() -> impl IntoView {
             }).collect_view().into_any(),
         }}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_form_keeps_only_the_answers_it_shows() {
+        let questions = json!([
+            {"id": "a", "kind": "short"},
+            {"id": "b", "kind": "choice", "options": [{"label": "Yes"}]},
+            {"id": "c", "kind": "checkboxes", "options": [{"label": "Red"}]},
+        ]);
+        let mut answers = json!({"a": "typed", "b": "No", "c": ["Red", "Blue"], "gone": "x"});
+        let answers = answers.as_object_mut().unwrap();
+        keep_shown(answers, &questions);
+        assert_eq!(json!(answers), json!({"a": "typed", "c": ["Red"]}));
     }
 }

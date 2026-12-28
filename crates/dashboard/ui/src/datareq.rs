@@ -83,11 +83,15 @@ pub fn DataRequests() -> impl IntoView {
             );
             busy.set((id, approve));
             run_act(
-                async move {
-                    let r = api("POST", &path, None).await;
-                    busy.try_set((0, false));
-                    r
-                },
+                or_read(
+                    async move {
+                        let r = api("POST", &path, None).await;
+                        busy.try_set((0, false));
+                        r
+                    },
+                    msg,
+                    load,
+                ),
                 msg,
                 need,
                 move |_| {

@@ -421,7 +421,8 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                 }
                 Err(e) => {
                     saving.try_set(false);
-                    msg.err(e)
+                    msg.refused(e);
+                    load()
                 }
             }
         });
@@ -465,7 +466,10 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                             msg.done("Back to the premade graphs.");
                             load()
                         }
-                        Err(e) => msg.err(e),
+                        Err(e) => {
+                            msg.refused(e);
+                            load()
+                        }
                     }
                 });
             },

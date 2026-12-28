@@ -118,7 +118,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             let url = url.clone();
             async move {
                 busy.set(true);
-                let r = api("POST", &url, Some(json!({}))).await;
+                let r = or_read(api("POST", &url, Some(json!({}))), msg, load).await;
                 busy.try_set(false);
                 r
             }
@@ -162,7 +162,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
                     (r, _) => r,
                 };
                 busy.try_set(false);
-                r
+                or_read(std::future::ready(r), msg, load).await
             }
         };
         run_resumable(make, msg, need, move |v| {
@@ -190,7 +190,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             let text = text.clone();
             async move {
                 busy.set(true);
-                let r = api("POST", &format!("{}/create-role", base()), Some(json!({"name": text}))).await;
+                let r = or_read(api("POST", &format!("{}/create-role", base()), Some(json!({"name": text}))), msg, load_roles).await;
                 busy.try_set(false);
                 r
             }

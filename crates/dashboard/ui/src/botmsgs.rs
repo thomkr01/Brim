@@ -340,7 +340,7 @@ pub fn BotMessages(
             doing.set(label.clone());
             let (url, body) = (url.clone(), body.clone());
             async move {
-                let r = api("POST", &url, Some(body)).await;
+                let r = or_read(api("POST", &url, Some(body)), msg, load).await;
                 busy.try_set(false);
                 r
             }

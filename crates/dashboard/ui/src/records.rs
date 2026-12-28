@@ -480,7 +480,7 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
             busy.try_set(false);
             r
         };
-        run_act(sent, msg, need, move |_| {
+        run_act(or_read(sent, msg, load), msg, need, move |_| {
             done(editing, proof);
             load()
         });
@@ -632,7 +632,7 @@ fn lift_button(
                 move |_| {
                     let url = format!("/api/guilds/{g}/members/{u}/lift");
                     run_act(
-                        guard(busy, async move { api("POST", &url, Some(json!({"what": what}))).await }),
+                        or_read(guard(busy, async move { api("POST", &url, Some(json!({"what": what}))).await }), msg, done),
                         msg,
                         need,
                         move |_| {
@@ -939,7 +939,13 @@ pub fn NoteList(guild: String) -> impl IntoView {
                     }
                     load()
                 }
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    msg.refused(e);
+                    // Not after a refused edit of a row: the row can be gone, and its text with it.
+                    if kept.is_none() {
+                        load()
+                    }
+                }
             }
         })
     };
@@ -1052,7 +1058,11 @@ pub fn ReportList(guild: String) -> impl IntoView {
         spawn_local(async move {
             match call.await {
                 Ok(_) => load(),
-                Err(e) => msg.err(e),
+                // Actioned in Discord meanwhile: the list shows it.
+                Err(e) => {
+                    msg.refused(e);
+                    load()
+                }
             }
         })
     };
@@ -1238,7 +1248,10 @@ pub fn VerificationLog(guild: String) -> impl IntoView {
                     msg.ok("Marked as not an alt. They do not match again.");
                     load()
                 }
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    msg.refused(e);
+                    load()
+                }
             }
         });
     };
@@ -1309,7 +1322,10 @@ pub fn NotAltList(guild: String) -> impl IntoView {
                     msg.clear();
                     load()
                 }
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    msg.refused(e);
+                    load()
+                }
             }
         });
     };

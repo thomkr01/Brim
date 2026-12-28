@@ -155,7 +155,10 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                     // replay: the locks after a press
                     set_timeout(load, std::time::Duration::from_secs(6));
                 }
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    msg.refused(e);
+                    load()
+                }
             }
         })
     };
@@ -300,15 +303,16 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
             (own, rest.len() - own)
         });
         let body = json!({"shown": shown});
+        let call = guard(busy, async move {
+            api(
+                "POST",
+                &format!("/api/guilds/{}/lockdown/fix", g.get_value()),
+                Some(body),
+            )
+            .await
+        });
         run_act(
-            guard(busy, async move {
-                api(
-                    "POST",
-                    &format!("/api/guilds/{}/lockdown/fix", g.get_value()),
-                    Some(body),
-                )
-                .await
-            }),
+            or_read(call, msg, check),
             msg,
             need,
             move |_| {
@@ -412,6 +416,8 @@ fn RuleEditor(
     rules: RwSignal<Vec<Value>>,
     dc: RwSignal<Value>,
     done: impl Fn() + Clone + 'static,
+    // Reads the rules again.
+    reload: impl Fn() + Clone + 'static,
 ) -> impl IntoView {
     let val = RwSignal::new(rule.get_untracked().unwrap_or_default());
     let msg = Msg::default();
@@ -439,6 +445,7 @@ fn RuleEditor(
             busy.set(true);
             let (g, body, id, done) =
                 (guild.clone(), val.get_untracked(), id.clone(), done.clone());
+            let reload = reload.clone();
             spawn_local(async move {
                 let r = match id {
                     Some(id) => {
@@ -617,7 +624,7 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
             if errs.is_empty() {
                 msg.clear_error()
             } else {
-                msg.err(errs.join(" "))
+                msg.refused(errs.join(" "))
             }
         })
     };
@@ -641,8 +648,8 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
                         let r = api("POST", &format!("/api/guilds/{}/discord-rules-migrate-words", g.get_value()), None).await;
                         sending.try_set(false);
                         match r {
-                            Ok(_) => { load(); msg.ok("Words migrated."); }
-                            Err(e) => msg.err(e),
+                            Ok(_) => { load(); msg.ok("Words migrated."); if let Some(g) = g.try_get_value() { crate::modules::Cfg::reload(&g).await } }
+                            Err(e) => { msg.refused(e); load() }
                         }
                     });
                 })>"Migrate words to Discord's AutoMod"</button>
@@ -700,7 +707,7 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
         <div class="card empty"><AddButton label="Add new rule" on:click=move |_| picking.set(true) /></div>
         {move || editing.get().map(|_| {
             let done = move || { editing.set(None); load(); };
-            view! { <RuleEditor guild=g.get_value() rule=editing rules dc=dc done /> }
+            view! { <RuleEditor guild=g.get_value() rule=editing rules dc=dc done reload=load /> }
         })}
     }
 }

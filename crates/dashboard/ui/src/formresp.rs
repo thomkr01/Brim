@@ -117,7 +117,12 @@ pub fn Responses(
                         msg.done(if accept { "Accepted." } else { "Denied." });
                         load()
                     }
-                    Err(e) => msg.err(e),
+                    // Decided meanwhile: the list shows it.
+                    Err(e) => {
+                        read.set(None);
+                        msg.refused(e);
+                        load()
+                    }
                 }
             })
         })

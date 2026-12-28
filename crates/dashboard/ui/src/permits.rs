@@ -471,11 +471,11 @@ pub fn StaffRole(
                     json!({"on": true, "role": role})
                 };
                 // Resumable: a change sent after a question or a count has no click to repeat.
+                let read = load.clone();
                 let make = move || {
                     let (g, body) = (g.clone(), body.clone());
-                    crate::common::guard(busy, async move {
-                        api("POST", &format!("/api/guilds/{g}/staff-role"), Some(body)).await
-                    })
+                    let call = async move { api("POST", &format!("/api/guilds/{g}/staff-role"), Some(body)).await };
+                    crate::common::guard(busy, or_read(call, msg, read.clone()))
                 };
                 run_resumable(
                     make,

@@ -103,7 +103,8 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
         run_resumable(
             move || {
                 let (p, b) = (p.clone(), body.clone());
-                crate::common::guard(busy, async move { api("POST", &p, Some(b)).await })
+                let call = async move { api("POST", &p, Some(b)).await };
+                crate::common::guard(busy, or_read(call, msg, load))
             },
             msg,
             need,

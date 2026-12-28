@@ -19,13 +19,15 @@ fn queued<F: std::future::Future<Output = Result<Value, String>> + 'static>(
     make: impl Fn() -> F + 'static,
     msg: Msg,
     need: RwSignal<bool>,
-    reload: impl Fn() + 'static,
+    reload: impl Fn() + Clone + 'static,
 ) {
+    let refused = reload.clone();
     let make = move || {
         busy.set(true);
         let f = make();
+        let refused = refused.clone();
         async move {
-            let r = f.await;
+            let r = or_read(f, msg, refused).await;
             if r.is_err() {
                 busy.try_set(false);
             }
@@ -152,6 +154,7 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
             .location()
             .set_hash(&format!("/{gv}/backups/{code}"));
     };
+    let list = load.clone();
     let apply = Callback::new(move |id: i64| {
         let g = gl.clone();
         preview.set(None);
@@ -163,7 +166,8 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
             },
             msg,
             need,
-            || (),
+            // Deleted meanwhile: the list shows it.
+            list.clone(),
         )
     });
     let remove = Callback::new(move |id: i64| {
@@ -173,15 +177,20 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
                 .yes("Delete")
                 .danger(),
             move |_| {
+                let read = l.clone();
                 run_act(
-                    async move {
-                        api(
-                            "POST",
-                            &format!("/api/guilds/{g}/backups/{id}/delete"),
-                            None,
-                        )
-                        .await
-                    },
+                    or_read(
+                        async move {
+                            api(
+                                "POST",
+                                &format!("/api/guilds/{g}/backups/{id}/delete"),
+                                None,
+                            )
+                            .await
+                        },
+                        msg,
+                        read,
+                    ),
                     msg,
                     need,
                     move |_| {

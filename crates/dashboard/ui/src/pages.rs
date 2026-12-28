@@ -189,8 +189,12 @@ fn SystemToggle(
                         Some(json!({"expected_version": v, "value": value})),
                     )
                     .await;
-                    if r.is_err() {
+                    if let Err(e) = &r {
                         on.set(!x);
+                        // Another save came in between: the next press needs its version.
+                        if e != "step_up_required" {
+                            crate::modules::Cfg::reload(&g).await;
+                        }
                     }
                     busy.set(false);
                     r
@@ -596,11 +600,13 @@ pub fn Score(guild: String) -> impl IntoView {
                 let (gl, me2) = (g.clone(), id.clone());
                 let go = move || {
                     // Resumed after a 2FA code with this row's own fix, also if the row was drawn again meanwhile.
+                    let read = load.clone();
                     let make = move || {
-                        let (g, body, id) = (g.clone(), body.clone(), id.clone());
+                        let (g, body, id, read) = (g.clone(), body.clone(), id.clone(), read.clone());
                         async move {
                             busy.set(Some(id));
-                            let r = api("POST", &format!("/api/guilds/{g}/score/fix"), Some(body)).await;
+                            // Refused: the finding can be another one now, or a part was fixed.
+                            let r = or_read(api("POST", &format!("/api/guilds/{g}/score/fix"), Some(body)), msg, read).await;
                             busy.set(None);
                             r
                         }
@@ -975,27 +981,34 @@ pub fn Rescue(
     let key_copied = RwSignal::new(None::<bool>);
     let (msg, need) = (Msg::default(), step_up());
     let (busy, back_busy) = (RwSignal::new(false), RwSignal::new(false));
-    let g = guild.clone();
-    spawn_local(async move {
-        match api("GET", &format!("/api/guilds/{g}/rescue"), None).await {
-            Ok(v) => {
-                has_key.set(Some(v["has_key"] == true));
-                expired.set(v["expired"] == true);
-                no_code.set(v["no_code"] == true);
-                opens.set(v["opens_at"].as_str().map(String::from));
-                paused.set(v["paused_owner"].as_str().map(String::from));
-            }
-            Err(e) => read_failed(e, has_key, failed, msg),
+    let gs = StoredValue::new(guild.clone());
+    let read = move || {
+        if gs.is_disposed() {
+            return;
         }
-    });
+        spawn_local(async move {
+            match api("GET", &format!("/api/guilds/{}/rescue", gs.get_value()), None).await {
+                Ok(v) => {
+                    has_key.set(Some(v["has_key"] == true));
+                    expired.set(v["expired"] == true);
+                    no_code.set(v["no_code"] == true);
+                    opens.set(v["opens_at"].as_str().map(String::from));
+                    paused.set(v["paused_owner"].as_str().map(String::from));
+                }
+                Err(e) => read_failed(e, has_key, failed, msg),
+            }
+        })
+    };
+    read();
     let g = guild.clone();
     let regen = move |_| {
         let g = g.clone();
         let make = move |_: String| {
+            let call = guard(busy, async move {
+                api("POST", &format!("/api/guilds/{g}/rescue/regenerate"), None).await
+            });
             run_act(
-                guard(busy, async move {
-                    api("POST", &format!("/api/guilds/{g}/rescue/regenerate"), None).await
-                }),
+                or_read(call, msg, read),
                 msg,
                 need,
                 move |v| {
@@ -1043,8 +1056,9 @@ pub fn Rescue(
                 .danger(),
             move |_| {
                 let g = g.clone();
+                let call = guard(back_busy, async move { api("POST", &format!("/api/guilds/{g}/rescue/give-back"), None).await });
                 run_act(
-                    guard(back_busy, async move { api("POST", &format!("/api/guilds/{g}/rescue/give-back"), None).await }),
+                    or_read(call, msg, read),
                     msg,
                     need,
                     move |_| {
@@ -1331,15 +1345,21 @@ pub fn Logging(
     // Optional: private "Logs" and "Staff" categories with a channel per log type that has none yet.
     let setup = move |_| {
         let g = g.clone();
+        let call = guard(busy, async move {
+            let all: Vec<&str> = OPTIONAL_LOGS.iter().map(|(n, _)| *n).collect();
+            crate::common::post_fresh(
+                &g,
+                &format!("/api/guilds/{g}/logging/setup"),
+                json!({"logs": all}),
+            )
+            .await
+        });
         run_act(
-            guard(busy, async move {
-                let all: Vec<&str> = OPTIONAL_LOGS.iter().map(|(n, _)| *n).collect();
-                crate::common::post_fresh(
-                    &g,
-                    &format!("/api/guilds/{g}/logging/setup"),
-                    json!({"logs": all}),
-                )
-                .await
+            or_read(call, msg, move || {
+                // Not over edits typed while it ran.
+                if dirty.try_get_untracked() == Some(false) {
+                    fresh.update(|n| *n += 1)
+                }
             }),
             msg,
             need,
@@ -1427,10 +1447,16 @@ pub fn Catch(guild: String) -> impl IntoView {
             return;
         }
         let g = g.clone();
+        let call = guard(busy, async move {
+            crate::common::post_fresh(&g, &format!("/api/guilds/{g}/catch/setup"), json!({}))
+                .await
+        });
         run_act(
-            guard(busy, async move {
-                crate::common::post_fresh(&g, &format!("/api/guilds/{g}/catch/setup"), json!({}))
-                    .await
+            or_read(call, msg, move || {
+                // Not over edits typed while it ran.
+                if dirty.try_get_untracked() == Some(false) {
+                    fresh.update(|n| *n += 1)
+                }
             }),
             msg,
             need,
@@ -1500,10 +1526,16 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
     let busy = RwSignal::new(false);
     let setup = move |_| {
         let g = g.clone();
+        let call = guard(busy, async move {
+            crate::common::post_fresh(&g, &format!("/api/guilds/{g}/tickets/setup"), json!({}))
+                .await
+        });
         run_act(
-            guard(busy, async move {
-                crate::common::post_fresh(&g, &format!("/api/guilds/{g}/tickets/setup"), json!({}))
-                    .await
+            or_read(call, msg, move || {
+                // Not over edits typed while it ran.
+                if dirty.try_get_untracked() == Some(false) {
+                    fresh.update(|n| *n += 1)
+                }
             }),
             msg,
             need,

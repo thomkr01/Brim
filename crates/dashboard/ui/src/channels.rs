@@ -1389,7 +1389,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     });
     let cancel_push = move || {
         let p = format!("{}/push/cancel", path());
-        run_act(api_post(p), msg, need, move |_| refresh());
+        run_act(or_read(api_post(p), msg, refresh), msg, need, move |_| refresh());
     };
     let stop_push = move || {
         ask(
@@ -1399,7 +1399,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 .danger(),
             move |_| {
                 let p = format!("{}/push/stop", path());
-                run_act(api_post(p), msg, need, move |_| refresh());
+                run_act(or_read(api_post(p), msg, refresh), msg, need, move |_| refresh());
             },
         );
     };
