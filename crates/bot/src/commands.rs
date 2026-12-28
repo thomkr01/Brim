@@ -1017,6 +1017,10 @@ pub(crate) async fn apply_warn_actions(
             let text = format!("<@{uid}> reached {} warn points: `{kind}` needs the `{kind}` permit, so nothing more was done", t.points);
             return Ok(Some((text, false)));
         }
+        // The server's command settings, then the permit's limits.
+        if let Some(no) = crate::cmdcfg::button(app, g, actor_id, actor, kind).await? {
+            return Ok(Some((no, false)));
+        }
         if let Some(no) = gated(app, g, actor_id, actor, kind).await? {
             return Ok(Some((no, false)));
         }

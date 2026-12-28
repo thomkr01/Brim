@@ -502,3 +502,43 @@ async fn a_part_failed_slowmode_keeps_its_case() {
     assert_eq!(note, format!("10s in <#{}>", t.base + 1));
     t.cleanup().await;
 }
+
+/// A warn that reaches a ban does not pass a `ban` command that the server narrowed.
+#[tokio::test]
+async fn a_warn_point_ban_follows_the_command_settings() {
+    let Some(t) = crate::test_support::T::new(128).await else {
+        return;
+    };
+    let gid = t.g(0);
+    let cfg = serde_json::json!({"commands": {"ban": {"only": "owner"}},
+        "misc": {"auto_warn_actions": true, "warn_actions": [{"points": 1, "action": "ban"}]}});
+    t.server_config(0, t.owner(), cfg).await;
+    let warn = cases::NewCase {
+        guild_id: gid.get() as i64,
+        kind: "warn",
+        user_id: 5,
+        mod_id: 6,
+        reason: None,
+        points: 1,
+        duration_s: None,
+        proof: None,
+        inverse: None,
+        feature: "staff",
+    };
+    cases::create(&t.app.pool, warn).await.unwrap();
+    let actor = permits::Level::Custom {
+        rank: 1,
+        perms: ["warn", "ban"].map(String::from).into(),
+        whitelist: vec![],
+        limits: Default::default(),
+    };
+    let cfg = t.app.cfg(gid.get()).await.unwrap();
+    let by = Some((Id::new(6), &actor));
+    let (text, _) = commands::apply_warn_actions(&t.app, &cfg.misc, gid, Id::new(5), 1, by)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(text.contains("can use `ban`"), "{text}");
+    assert_eq!(t.calls("/bans/"), 0);
+    t.cleanup().await;
+}
