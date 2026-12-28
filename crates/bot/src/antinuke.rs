@@ -1564,6 +1564,9 @@ async fn guard_permit_roles(
         return Ok(());
     };
     let added = role_ids(e, true);
+    if added.is_empty() {
+        return Ok(());
+    }
     // A dangerous role is `guard_perms`'s: taken back and logged once, there.
     let ids: Vec<Id<RoleMarker>> = added.iter().map(|r| Id::new(*r as u64)).collect();
     let theirs = dangerous_given(app, gid, &ids).await.unwrap_or_default();
