@@ -142,6 +142,12 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
             }
         })
     };
+    // A preview still on its way must not open the box again.
+    let close = move || {
+        seq.update_value(|n| *n += 1);
+        busy.set(false);
+        preview.set(None);
+    };
     let picker = NodeRef::<leptos::html::Input>::new();
     let read = move |e: leptos::ev::Event| {
         let input = event_target::<web_sys::HtmlInputElement>(&e);
@@ -243,7 +249,7 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
             let skipped = left_out(&json!({"left_out": p["left_out"]}));
             let has_brim = file.with_untracked(|f| f["settings"].is_object());
             let pick = move |m: &'static str| move |_| { mode.set(m.into()); ask() };
-            view! { <crate::common::Modal label="Load layout file" close=Callback::new(move |_| preview.set(None))><div class="card">
+            view! { <crate::common::Modal label="Load layout file" close=Callback::new(move |_| close())><div class="card">
                 <b>"Load layout file"</b>
                 <div class="row tog"><label>"Also delete what the file does not have"</label>
                     <input type="checkbox" class="sw" aria-label="Also delete what the file does not have" prop:checked=move || mode.get() == "match" on:change=move |e| { if event_target_checked(&e) { pick("match")(()) } else { pick("add")(()) } } /></div>
@@ -258,7 +264,7 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
                 {warnings.into_iter().map(|w| view! { <p class="warn" role="note">{w}</p> }).collect_view()}
                 {blocked.clone().map(|b| view! { <p class="err" role="alert">{b}</p> })}
                 <div class="row">
-                    <button class="ghost" on:click=move |_| preview.set(None)>"Cancel"</button>
+                    <button class="ghost" on:click=move |_| close()>"Cancel"</button>
                     <button disabled=move || busy.get() || blocked.is_some() on:click=load>"Load"</button>
                 </div>
             </div></crate::common::Modal> }

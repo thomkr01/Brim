@@ -12,6 +12,14 @@ Seen: web app.
 
 The Feeds page set the picked GitHub event before it read that event's message. After a failed read, Save wrote the old text to the new event. *Avoid:* set the target of an editor only together with what the editor shows. Test: none, it needs a browser.
 
+### A late preview opened a window that was cancelled
+
+Cancel of the layout file box only emptied the preview, so a preview still on its way opened the box again. *Avoid:* closing counts as a newer request: raise the request number too. Test: none, it needs a browser.
+
+### A read that began before an edit put the old settings back
+
+Channel Setup read its data again while a switch was saved. The answer from before the save replaced the draft. *Avoid:* a read notes the edit number when it starts, and is dropped when that number moved or a save runs. Test: none, it needs a browser.
+
 ### A reply was written into the message opened after it.
 
 `save` wrote `cur` after its awaits, so switching to another message mid-save put the first one's id and Sent state into the second. *Avoid:* an async reply checks that the same item is still open (an open counter) before it writes page state.

@@ -606,11 +606,14 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     };
     let g = StoredValue::new(guild);
     let path = move || format!("/api/guilds/{}/channel-setup", g.get_value());
+    // One request at a time: two PUTs in flight could be stored in the wrong order. Edits made
+    // meanwhile stay in the local draft, and the newest one is sent when the reply is back.
+    let pending = RwSignal::new(false);
     let load = move || {
         if data.is_disposed() {
             return;
         }
-        let (p, gid) = (path(), g.get_value());
+        let (p, gid, n) = (path(), g.get_value(), seq.get_value());
         leptos::task::spawn_local(async move {
             let d = start(async move { api("GET", &format!("/api/guilds/{gid}/discord"), None).await });
             let r = api("GET", &p, None).await;
@@ -619,6 +622,8 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 return;
             }
             match r {
+                // An edit made while this was read is newer: its own answer brings the page up to date.
+                Ok(_) if seq.get_value() != n || pending.get_untracked() => {}
                 Ok(v) => adopt(v),
                 // A permit holder of Edit in Discord only: the card above the page is theirs.
                 Err(e) if e.contains("insufficient dashboard access") => denied.set(true),
@@ -633,9 +638,6 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         });
     };
     load();
-    // One request at a time: two PUTs in flight could be stored in the wrong order. Edits made
-    // meanwhile stay in the local draft, and the newest one is sent when the reply is back.
-    let pending = RwSignal::new(false);
     // The press of Push is on its way to the server.
     let pushing = RwSignal::new(false);
     let queued = StoredValue::new(false);
