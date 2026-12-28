@@ -99,7 +99,8 @@ pub async fn resolve(
     let found = app
         .http
         .search_guild_members(gid, name)
-        .limit(5)
+        // The exact name can come after many that only begin with the word.
+        .limit(1000)
         .await?
         .models()
         .await?;
@@ -137,6 +138,21 @@ mod tests {
         assert_eq!(untag("#0"), "#0");
         let cands = [c(1, &["sample_user"])];
         assert_eq!(pick(untag("sample_user#0"), &cands), Pick::One(1));
+    }
+
+    /// The exact name comes after other names that begin with the word.
+    #[tokio::test]
+    async fn an_exact_name_after_many_others_is_found() {
+        let Some(t) = crate::test_support::T::new(817).await else {
+            return;
+        };
+        t.set(|m| {
+            m.search = (1..=8).map(|i| (i, "maximilian")).collect();
+            m.search.push((9, "max"));
+        });
+        let found = resolve(&t.app, t.g(0), "max").await.unwrap();
+        assert_eq!(found, Ok(Id::new(9)));
+        t.cleanup().await;
     }
 
     #[test]

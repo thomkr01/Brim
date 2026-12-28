@@ -39,6 +39,8 @@ pub(crate) struct Mock {
     pub(crate) owners: HashMap<u64, u64>,
     /// Guild -> its system channel.
     pub(crate) system_channels: HashMap<u64, u64>,
+    /// What a member search finds, in Discord's order: (user, username).
+    pub(crate) search: Vec<(u64, &'static str)>,
     /// Members by (guild, user) with their role ids.
     pub(crate) members: HashMap<(u64, u64), Vec<u64>>,
     pub(crate) fail_get: bool,
@@ -714,6 +716,16 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             Some(_) => (204, String::new()),
             None => err(404, 10026),
         },
+        ("GET", ["guilds", g, "members", "search"]) => {
+            let limit = q("limit").unwrap_or(1) as usize;
+            let hit = |(id, name): &(u64, &str)| {
+                let mut j = member(g, &id.to_string(), &[]);
+                j["user"]["username"] = json!(name);
+                j
+            };
+            let page: Vec<Value> = m.search.iter().take(limit).map(hit).collect();
+            (200, json!(page).to_string())
+        }
         ("GET", ["guilds", _, "members", _]) if m.fail_member => err(500, 0),
         ("GET", ["guilds", g, "members", u]) => match m.members.get(&(n(g), n(u))) {
             Some(r) if n(u) == ME && m.new_bot.contains(&n(g)) => {
