@@ -1260,11 +1260,16 @@ pub(crate) async fn may_switch_on_catch(
 }
 
 /// One golden channel setup at a time per server: two at once made two channels. Held until the
-/// caller's commit, then ended with [`Held::done`].
-pub(crate) async fn catch_lock(st: &AppState, guild: i64) -> Result<Held, ApiError> {
+/// caller's commit, then ended with [`Held::done`]. The version is read again under the lock: a
+/// setup that ended after the caller's read would get a second channel.
+pub(crate) async fn catch_lock(st: &AppState, guild: i64, expected: i32) -> Result<Held, ApiError> {
     let mut held = Held(Some(st.db.begin().await?));
-    let golden = held.golden(guild).await;
-    held.or_done(golden).await
+    let locked = async {
+        held.golden(guild).await?;
+        held.unchanged(st, guild, expected).await
+    }
+    .await;
+    held.or_done(locked).await
 }
 
 /// The golden channel: at the bottom of the Information category when Auto Setup made one, else
@@ -1284,7 +1289,7 @@ async fn catch_channel(
         return Err(ApiError::Conflict(cur));
     }
     may_switch_on_catch(&st, &s, guild, &config).await?;
-    let held = catch_lock(&st, guild).await?;
+    let held = catch_lock(&st, guild, cur).await?;
     let (made, t) = crate::discord::recording(make_catch(&st, guild, &mut config)).await;
     let saved = async {
         made?;
@@ -1533,6 +1538,14 @@ impl Held {
         match try_lock(tx, alone, &key).await? {
             true => Ok(()),
             false => Err(ApiError::Busy(busy)),
+        }
+    }
+
+    /// Refuses a config that another save replaced since the caller read `expected`.
+    async fn unchanged(&self, st: &AppState, guild: i64, expected: i32) -> Result<(), ApiError> {
+        match store::current(&st.db, guild).await?.0 {
+            cur if cur == expected => Ok(()),
+            cur => Err(ApiError::Conflict(cur)),
         }
     }
 
@@ -1790,11 +1803,10 @@ async fn hold(
                 "Tickets are being turned on in another tab; reload in a moment",
             ));
         }
-        let cur = store::current(&st.db, guild).await?.0;
-        if expected.is_some_and(|e| cur != e) {
-            return Err(ApiError::Conflict(cur));
+        match expected {
+            Some(e) => held.unchanged(st, guild, e).await,
+            None => Ok(()),
         }
-        Ok(())
     }
     .await;
     held.or_done(locked).await
@@ -1809,10 +1821,7 @@ pub(crate) async fn log_lock(st: &AppState, guild: i64, expected: i32) -> Result
     let locked = async {
         held.drafts(guild).await?;
         held.log(guild).await?;
-        match store::current(&st.db, guild).await?.0 {
-            cur if cur == expected => Ok(()),
-            cur => Err(ApiError::Conflict(cur)),
-        }
+        held.unchanged(st, guild, expected).await
     }
     .await;
     held.or_done(locked).await
@@ -3626,6 +3635,25 @@ mod tests {
             "{:?}",
             r.map(|r| r.0)
         );
+    }
+
+    /// A golden channel setup that read the settings before another one ended makes nothing.
+    #[tokio::test]
+    async fn the_golden_lock_refuses_settings_read_before_another_setup() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_861_100_000).await else {
+            return;
+        };
+        let read = store::current(&st.db, g).await.unwrap().0;
+        let mut tx = st.db.begin().await.unwrap();
+        let after = store::commit(&mut tx, g, read, &json!({}), s.user_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let late = catch_lock(&st, g, read).await.map(drop);
+        let ok = catch_lock(&st, g, after).await.unwrap();
+        ok.done().await;
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+        assert!(matches!(late, Err(ApiError::Conflict(_))), "{late:?}");
     }
 
     /// A Channel Setup push waits while the log channels are set up.
