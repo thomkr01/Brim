@@ -80,6 +80,39 @@ pub(crate) fn Roles(
     </div></div> }
 }
 
+/// How many ended giveaways the page's own read brings at most; "Show older" brings the ones after them.
+const FIRST_ENDED: usize = 25;
+
+/// The ended and cancelled giveaways of an answer.
+fn ended_of(v: &Value) -> Vec<Value> {
+    let all = v["giveaways"].as_array().into_iter().flatten();
+    all.filter(|x| x["status"] != "running").cloned().collect()
+}
+
+/// At least `want` ended giveaways after the ones in `shown`, page by page, and whether more are left. One that ended
+/// after the page was read moves the others a place down, so a row that is there already is left out.
+async fn older_rows<F: std::future::Future<Output = Result<Value, String>>>(
+    shown: &[Value],
+    want: usize,
+    read: impl Fn(usize) -> F,
+) -> Result<(Vec<Value>, bool), String> {
+    let (mut rows, mut skip) = (Vec::<Value>::new(), shown.len());
+    loop {
+        let v = read(skip).await?;
+        let page = ended_of(&v);
+        skip += page.len();
+        for x in &page {
+            if !shown.iter().chain(&rows).any(|o| o["id"] == x["id"]) {
+                rows.push(x.clone());
+            }
+        }
+        let left = v["more"] == true && !page.is_empty();
+        if rows.len() >= want || !left {
+            return Ok((rows, left));
+        }
+    }
+}
+
 #[component]
 pub fn Giveaways(guild: String) -> impl IntoView {
     let g = StoredValue::new(guild.clone());
@@ -101,40 +134,66 @@ pub fn Giveaways(guild: String) -> impl IntoView {
     let older = RwSignal::new(Vec::<Value>::new());
     let more = RwSignal::new(false);
     // The names of the people of the giveaways in an answer.
-    let learn = move |r: &Result<Value, String>| {
+    let learn = move |rows: &[Value]| {
         let mut ids: Vec<String> = vec![];
-        for x in r.iter().filter(|_| !g.is_disposed()).flat_map(|v| v["giveaways"].as_array()).flatten() {
+        for x in rows {
             ids.extend(crate::form::strs(&x["winner_ids"]));
             ids.extend(crate::form::strs(&x["replaced"]));
             ids.extend([s(&x["host"]), s(&x["sponsor"])]);
         }
         learn_names(g.try_get_value().unwrap_or_default(), ids, names)
     };
+    let ended_page = move |skip: usize| {
+        let path = g.try_get_value().map(|g| format!("/api/guilds/{g}/giveaways/ended?skip={skip}"));
+        async move { api("GET", &path.ok_or("")?, None).await }
+    };
+    // How many rows of "Show older" the page holds, or will hold once the read that runs is back.
+    let want = StoredValue::new(0usize);
+    // Only the newest read counts. `reading` keeps "Show older" off, as its place in the list can move.
+    let (turn, reading) = (StoredValue::new(0u32), RwSignal::new(false));
+    // Reads all that the page shows, the rows of "Show older" too: an action can change any of them.
     let load = move || {
+        if g.is_disposed() {
+            return;
+        }
+        turn.update_value(|n| *n += 1);
+        let mine = turn.get_value();
+        reading.set(true);
         spawn_local(async move {
-            let r = api("GET", &base(), None).await;
-            learn(&r).await;
-            if data.is_disposed() {
+            let r = async {
+                let v = api("GET", &base(), None).await?;
+                let first = ended_of(&v);
+                let (old, left) = match want.try_get_value() {
+                    Some(n) if n > 0 && first.len() >= FIRST_ENDED => older_rows(&first, n, ended_page).await?,
+                    _ => (vec![], first.len() >= FIRST_ENDED),
+                };
+                learn(&[v["giveaways"].as_array().cloned().unwrap_or_default(), old.clone()].concat()).await;
+                Ok((v, old, left))
+            }
+            .await;
+            if turn.try_get_value() != Some(mine) {
                 return;
             }
+            reading.set(false);
             match r {
-                Ok(v) => {
+                Ok((v, old, left)) => {
                     failed.set(None);
-                    let ended = v["giveaways"]
-                        .as_array()
-                        .map_or(0, |a| a.iter().filter(|x| x["status"] != "running").count());
-                    more.set(ended >= 25);
-                    older.set(vec![]);
-                    data.set(Some(v))
+                    more.set(left);
+                    want.set_value(old.len());
+                    // The same answer again draws nothing again.
+                    if older.with_untracked(|o| *o != old) {
+                        older.set(old);
+                    }
+                    if data.with_untracked(|d| d.as_ref() != Some(&v)) {
+                        data.set(Some(v))
+                    }
                 }
-                Err(e) => failed.set(Some(e)),
+                Err(e) => read_failed(e, data, failed, msg),
             }
         })
     };
     load();
-    crate::form::load_discord(g.get_value(), dc, move |e| {
-        failed.try_set(Some(e));
-    });
+    crate::form::load_discord(g.get_value(), dc, move |e| msg.err(e));
     let plans_url = move || format!("/api/guilds/{}/giveaway-plans", g.get_value());
     // One action at a time; the list reads again after it.
     let send = move |url: String, body: Value, done: &'static str| {
@@ -147,7 +206,10 @@ pub fn Giveaways(guild: String) -> impl IntoView {
             match r {
                 Ok(_) => {
                     draft.set(None);
-                    msg.done(done)
+                    msg.done(done);
+                    // The bot draws, posts and cancels a moment later.
+                    // replay: the giveaways after a press
+                    set_timeout(load, std::time::Duration::from_secs(6));
                 }
                 Err(e) => msg.err(e),
             }
@@ -610,43 +672,34 @@ pub fn Giveaways(guild: String) -> impl IntoView {
     };
     // "Show older": the next 25 ended giveaways after the ones shown, added below the Ended list.
     let show_older = move || {
-        let shown = data.get_untracked().map_or(0, |v| {
-            v["giveaways"]
-                .as_array()
-                .map_or(0, |a| a.iter().filter(|x| x["status"] != "running").count())
-        });
-        let skip = shown + older.get_untracked().len();
-        busy.set(true);
+        let mut shown = data.with_untracked(|v| v.as_ref().map(ended_of)).unwrap_or_default();
+        shown.extend(older.get_untracked());
+        turn.update_value(|n| *n += 1);
+        let mine = turn.get_value();
+        // A read that an action starts meanwhile brings these rows too.
+        want.update_value(|n| *n += 1);
+        reading.set(true);
         spawn_local(async move {
-            let r = api("GET", &format!("{}/ended?skip={skip}", base()), None).await;
-            learn(&r).await;
-            if data.is_disposed() {
+            let r = older_rows(&shown, 1, ended_page).await;
+            learn(r.as_ref().map_or(&[], |(rows, _)| rows)).await;
+            if turn.try_get_value() != Some(mine) {
                 return;
             }
-            busy.set(false);
+            reading.set(false);
             match r {
-                Ok(v) => {
-                    older.update(|o| {
-                        o.extend(v["giveaways"].as_array().cloned().unwrap_or_default())
-                    });
-                    more.set(v["more"] == true);
+                Ok((rows, left)) => {
+                    older.update(|o| o.extend(rows));
+                    more.set(left);
                 }
                 Err(e) => msg.err(e),
             }
+            want.set_value(older.with_untracked(Vec::len));
         })
     };
     // The ended rows ease in and out (`Grow`), so the rows below slide and never snap.
     let ended_rows = eased(
         move || {
-            let mut rows: Vec<Value> = data.get().map_or(vec![], |v| {
-                v["giveaways"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|x| x["status"] != "running")
-                    .collect()
-            });
+            let mut rows = data.with(|v| v.as_ref().map(ended_of)).unwrap_or_default();
             rows.extend(older.get());
             rows
         },
@@ -664,7 +717,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
             {move || ended_rows.with(|r| r.is_empty()).then(|| view! { <p class="muted">"No ended giveaways yet."</p> })}
             <ul class="stack">
                 <For each=move || ended_rows.get() key=|(r, ..)| r["id"].to_string() children=move |(r, open, appear)| { let cur = crate::pages::now(ended_values, r); view! { <Grow when=open appear>{move || row(cur.get())}</Grow> } } />
-                {move || more.get().then(|| view! { <li class="center"><button class="ghost" disabled=move || busy.get() on:click=move |_| show_older()>"Show older"</button></li> })}
+                {move || more.get().then(|| view! { <li class="center"><button class="ghost" disabled=move || busy.get() || reading.get() on:click=move |_| show_older()>"Show older"</button></li> })}
             </ul>
         }
         .into_any()
@@ -737,7 +790,45 @@ fn Extra(dc: RwSignal<Value>, d: RwSignal<Value>, max: i64) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{fmt_duration, parse_duration};
+    use super::{fmt_duration, older_rows, parse_duration};
+    use serde_json::{json, Value};
+
+    /// Ended giveaways as the server lists them, newest first, 25 on a page.
+    fn page_of(all: &[i64], skip: usize) -> Result<Value, String> {
+        let rows = all.iter().skip(skip).take(25).map(|id| json!({"id": id, "status": "ended"}));
+        Ok(json!({"giveaways": rows.collect::<Vec<_>>(), "more": all.len() > skip + 25}))
+    }
+    fn ids(rows: &[Value]) -> Vec<i64> {
+        rows.iter().filter_map(|r| r["id"].as_i64()).collect()
+    }
+    fn on_page(ids: std::ops::Range<i64>) -> Vec<Value> {
+        ids.rev().map(|id| json!({"id": id, "status": "ended"})).collect()
+    }
+
+    #[test]
+    fn older_giveaways_show_once_when_one_ended_meanwhile() {
+        // The page shows 60 to 36. Then 61 ended, so the next 25 of the server begin with 36 again.
+        let all: Vec<i64> = (1..62).rev().collect();
+        let got = crate::records::at_once(older_rows(&on_page(36..61), 1, |s| std::future::ready(page_of(&all, s))));
+        let (rows, left) = got.unwrap();
+        assert_eq!(ids(&rows), (12..36).rev().collect::<Vec<_>>());
+        assert!(left);
+    }
+
+    #[test]
+    fn every_shown_page_of_older_giveaways_is_read_again() {
+        let all: Vec<i64> = (1..81).rev().collect();
+        let asked = std::cell::Cell::new(0);
+        let read = |s| {
+            asked.set(asked.get() + 1);
+            std::future::ready(page_of(&all, s))
+        };
+        let (rows, left) = crate::records::at_once(older_rows(&on_page(56..81), 50, read)).unwrap();
+        assert_eq!((ids(&rows), left, asked.get()), ((6..56).rev().collect(), true, 2));
+        // The last page ends the list, also when more was asked for.
+        let (rows, left) = crate::records::at_once(older_rows(&on_page(56..81), 75, read)).unwrap();
+        assert_eq!((rows.len(), left), (55, false));
+    }
 
     #[test]
     fn a_length_written_back_reads_the_same() {
