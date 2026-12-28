@@ -1395,6 +1395,30 @@ impl T {
             .insert(self.g(i).get(), owner);
     }
 
+    /// Caches server `i` with these channels as (id, category; 0 for none).
+    pub(crate) fn cache_channels(&self, i: u64, channels: &[(u64, u64)]) {
+        let info = crate::hierarchy::GuildInfo {
+            owner: Id::new(self.owner()),
+            roles: Default::default(),
+            role_perms: Default::default(),
+            managed: Default::default(),
+            bots: Default::default(),
+            unpermittable: Default::default(),
+            parents: channels
+                .iter()
+                .filter(|c| c.1 != 0)
+                .map(|c| (Id::new(c.0), Id::new(c.1)))
+                .collect(),
+            channels: channels.iter().map(|c| Id::new(c.0)).collect(),
+            nsfw: Default::default(),
+            voice: Default::default(),
+            bot_top: 10,
+            fetched: std::time::Instant::now(),
+        };
+        let mut all = self.app.guilds.lock().unwrap();
+        all.insert(self.g(i), std::sync::Arc::new(info));
+    }
+
     pub(crate) fn ban(&self, i: u64, user: u64, reason: &str) {
         let mut m = self.mock.lock().unwrap();
         m.bans.insert((self.g(i).get(), user), reason.into());

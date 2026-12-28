@@ -503,7 +503,7 @@ async fn run(
         "viewsnippet" | "viewsnippets" | "snippetlist" | "vs" => {
             paged(app, m, "tksnip", snippets_page(t, 0)).await
         }
-        "ticketsetup" | "category" => setup(app, m, gid, t, w, args).await,
+        "ticketsetup" | "category" => setup(app, m, gid, w, args).await,
         "pingrole" | "mentionrole" => {
             let mut here = false;
             let mut list = vec![];
@@ -555,6 +555,9 @@ async fn run(
             let log = match given {
                 Some(c) => c,
                 None => {
+                    if let Some(why) = crate::protecting::now(app, gid).await? {
+                        return say(app, ch, error(&brim_core::protect::refusal(why))).await;
+                    }
                     let ows = overwrites(gid, app.me.get(), &staff_roles(app, gid).await?);
                     super::make_log(app, gid, &ows).await?.get()
                 }
@@ -760,14 +763,10 @@ async fn setup(
     app: &App,
     m: &MessageCreate,
     gid: Id<GuildMarker>,
-    t: &TicketsCfg,
     w: &str,
     args: &str,
 ) -> Result<()> {
     let ch = m.channel_id;
-    let pfx = app.cfg(gid.get()).await?.misc.prefix.clone();
-    let channels = &app.guild_info(gid).await?.channels;
-    let exists = t.category.is_some_and(|c| channels.contains(&c));
     let name = if w == "category" && !args.is_empty() {
         args
     } else {
@@ -776,6 +775,20 @@ async fn setup(
     if name.chars().count() > 100 {
         return say_key(app, gid, ch, "reply.ticket.category_name_long", &[]).await;
     }
+    // The lock of `ensure_category` and the dashboard's setup: one maker at a time. The config
+    // is read after it.
+    let mut held = app.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("tickets_setup:{gid}"))
+        .execute(&mut *held)
+        .await?;
+    app.forget_cfg(gid.get());
+    let cfg = app.cfg(gid.get()).await?;
+    let pfx = cfg.misc.prefix.clone();
+    let exists = match cfg.tickets.category {
+        Some(c) => super::category_live(app, gid, c).await?,
+        None => false,
+    };
     if exists {
         let key = if w == "category" {
             "reply.ticket.category_exists"
@@ -783,6 +796,10 @@ async fn setup(
             "reply.ticket.already_set_up"
         };
         return say_key(app, gid, ch, key, &[]).await;
+    }
+    // A nuke revert brings the old category back, and a second one would stay.
+    if let Some(why) = crate::protecting::now(app, gid).await? {
+        return say(app, ch, error(&brim_core::protect::refusal(why))).await;
     }
     let (category, log) = make_category(app, gid, name, w == "ticketsetup").await?;
     let log = log.map(|l| l.to_string());
@@ -798,7 +815,9 @@ async fn setup(
             tk["log_channel"] = json!(l);
         }
     })
-    .await
+    .await?;
+    held.commit().await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -884,6 +903,52 @@ mod tests {
             .await
             .unwrap());
         assert_eq!(count(&t.app, gid).await, 100);
+    }
+
+    /// While Brim protects the server, no ticket category or log channel is made.
+    #[tokio::test]
+    async fn ticket_setup_makes_no_channel_during_panic() {
+        let Some(t) = crate::test_support::T::new(43).await else {
+            return;
+        };
+        t.server_config(0, t.owner(), json!({"tickets": {"enabled": true}}))
+            .await;
+        let gid = t.g(0);
+        t.cache_channels(0, &[(601, 0)]);
+        let msg = MessageCreate {
+            channel_type: None,
+            message: serde_json::from_value(json!({"id": "5", "channel_id": "601",
+            "guild_id": gid.to_string(), "content": "t!",
+            "author": {"id": t.owner().to_string(), "username": "o", "discriminator": "0", "avatar": null},
+            "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
+            "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
+            "embeds": [], "components": [], "pinned": false, "type": 0}))
+            .unwrap(),
+        };
+        t.app.panic_runs.lock().unwrap().insert(
+            gid.get(),
+            crate::app::PanicRun {
+                lock_mod_commands: false,
+                starting: 0,
+            },
+        );
+        for word in ["ticketsetup", "category"] {
+            assert!(on_message(&t.app, &msg, gid, Some(word)).await.unwrap());
+        }
+        // `ticketlog` needs a category.
+        sqlx::query("UPDATE guild_config SET config = jsonb_set(config, '{tickets,category}', '\"600\"') WHERE guild_id = $1")
+            .bind(gid.get() as i64)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        t.app.forget_cfg(gid.get());
+        assert!(on_message(&t.app, &msg, gid, Some("ticketlog"))
+            .await
+            .unwrap());
+        assert_eq!(t.calls(&format!("POST /guilds/{gid}/channels")), 0);
+        assert_eq!(t.calls("Brim is protecting the server now"), 3);
+        t.app.panic_runs.lock().unwrap().remove(&gid.get());
+        t.cleanup().await;
     }
 
     #[test]
