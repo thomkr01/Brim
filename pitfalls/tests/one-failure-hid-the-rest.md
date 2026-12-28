@@ -8,6 +8,10 @@ Seen: tests.
 
 ## Cases
 
+### A fail in the widths part lost the fails of the page sweep
+
+`run.sh` ran the page sweep in the background and the widths part in front, in one subshell under `set -e`. A failed widths part ended the subshell before `wait`, so the log was printed while the sweep still ran and its fails were lost. *Avoid:* take the status with `|| o=$?` before each `wait`. Test: none; a small bash script with the same shape shows it.
+
 ### A timeout in the permit put-back hid the fails before it
 
 The CI sweep failed once with a timeout: the Edit permit dialog showed no role chip. `putback.js` had no part, so the timeout ended the file before it printed the fails it had collected. The cause was not found: 35 local runs passed, also with slow answers and a slow CPU. A lead that is not proven: one of the two arrow keys before it was lost. Then the first row was the permit with no roles, and the dialog opened on it by place.
