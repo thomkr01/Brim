@@ -999,3 +999,19 @@ async fn a_hold_for_staff_ends_only_with_staff() {
     assert!(!waits().await.unwrap());
     end(&t).await;
 }
+
+/// The fail action Ban tells the member before the ban, as Kick does, with a text for a ban with
+/// no end.
+#[tokio::test]
+async fn a_verification_ban_is_told_to_the_member() {
+    let Some(t) = T::new(127).await else { return };
+    let g = server(&t, 0, 1, &[851]).await;
+    t.exec("UPDATE guild_config SET config = jsonb_set(config, '{verification,on_fail}', '\"Ban\"') WHERE guild_id = $1")
+        .await;
+    t.app.forget_cfg(g);
+    t.run_out(0, 851).await;
+    assert_eq!(t.calls(&format!("PUT /guilds/{g}/bans/851")), 1);
+    assert_eq!(t.calls("in time, so you were banned."), 1);
+    assert_eq!(t.calls("7 days"), 0);
+    t.cleanup().await;
+}

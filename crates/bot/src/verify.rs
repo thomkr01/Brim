@@ -1787,6 +1787,10 @@ async fn remove(
             banned = ban;
         }
         FailAction::Ban => {
+            let server = guild_name(app, gid).await;
+            let note = crate::appeals::note(&cfg.appeals, &cfg.misc.ban_appeal_message, gid);
+            let (dm_key, vars) = banned_msg(&server, note.as_deref().unwrap_or_default());
+            let dm = crate::reply::dm_msg(app, Some(gid), user, dm_key, &vars, &[]);
             let ban = app.http.create_ban(gid, user);
             let call = async {
                 match reason {
@@ -1794,9 +1798,12 @@ async fn remove(
                     None => ban.await,
                 }
             };
-            counted(app, gid.get(), Punish::Ban, call).await?;
+            let act = counted(app, gid.get(), Punish::Ban, call);
+            let (told, done) = crate::reply::dm_and_act(true, Some(dm), act).await;
+            done?;
             crate::scheduler::forget_jobs(app, gid, user.get(), crate::scheduler::BANNED, None)
                 .await;
+            dm_failed = told == crate::reply::DmOutcome::Failed;
         }
         FailAction::Quarantine => {
             let kind = crate::antinuke::Kind::Deadline;
@@ -1957,22 +1964,38 @@ pub async fn retry_after_ban(app: &App, gid: Id<GuildMarker>, user: Id<UserMarke
 }
 
 /// The key and variables of the DM a member gets before the removal for not verifying in time.
+/// `ban`: the 7-day ban of the third time.
 pub(crate) fn timed_out_msg(
     server: &str,
     link: bool,
     ban: bool,
-) -> (&'static str, [(&str, &str); 2]) {
+) -> (&'static str, [(&str, &str); 3]) {
+    if ban {
+        let length = " 3 times in 24 hours, so you were banned for 7 days";
+        let next = "When the ban ends, Brim sends you a new invite here, valid for 24 hours.";
+        let vars = [("guild.name", server), ("ban", length), ("next", next)];
+        return ("verify.banned", vars);
+    }
     let again = if link {
         "Use the button below to join again and verify. The invite works once, for 24 hours."
     } else {
         "Ask the server for a new invite to try again."
     };
-    let key = if ban {
-        "verify.banned"
-    } else {
-        "verify.kicked"
-    };
-    (key, [("guild.name", server), ("again", again)])
+    let vars = [("guild.name", server), ("again", again), ("", "")];
+    ("verify.kicked", vars)
+}
+
+/// [`timed_out_msg`] for the fail action Ban, which has no end. `appeal`: the appeal note or "".
+fn banned_msg<'a>(
+    server: &'a str,
+    appeal: &'a str,
+) -> (&'static str, [(&'static str, &'a str); 3]) {
+    let vars = [
+        ("guild.name", server),
+        ("ban", ", so you were banned"),
+        ("next", appeal),
+    ];
+    ("verify.banned", vars)
 }
 
 /// The default pass message (dashboard preview).

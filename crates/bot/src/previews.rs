@@ -468,7 +468,7 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/tickets/public.rs", 3),
     ("bot/src/tickets/staff.rs", 1),
     ("bot/src/undo.rs", 1),
-    ("bot/src/verify.rs", 8),
+    ("bot/src/verify.rs", 9),
     ("bot/src/verify/panel.rs", 1),
     ("bot/src/welcome.rs", 1),
     ("bot/src/whitelist.rs", 5),

@@ -6736,7 +6736,7 @@ fn tickets_and_verify(out: &mut Vec<Def>) {
     d.required = vec!["permissions"];
     out.push(d);
     let g = "Verification";
-    out.push(plain("verify.banned", "Banned for not verifying", g, &["guild.name"], "Timed out. Try again", RED, &format!("{BAN} You did not finish the verification of `{{guild.name}}` in time 3 times in 24 hours, so you were banned for 7 days.\nWhen the ban ends, Brim sends you a new invite here, valid for 24 hours.")));
+    out.push(plain("verify.banned", "Banned for not verifying", g, &["guild.name", "ban", "next"], "Timed out", RED, &format!("{BAN} You did not finish the verification of `{{guild.name}}` in time{{ban}}.\n{{next}}")));
     out.push(plain(
         "verify.ban_ended",
         "Verification ban ended",
@@ -7561,6 +7561,16 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
         "again",
         "How to try again",
         "Use the button below to join again and verify.",
+    ),
+    (
+        "ban",
+        "How often it happened and how long the ban is",
+        " 3 times in 24 hours, so you were banned for 7 days",
+    ),
+    (
+        "next",
+        "What happens after the ban",
+        "When the ban ends, Brim sends you a new invite here, valid for 24 hours.",
     ),
     (
         "setup",
