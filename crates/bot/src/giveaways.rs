@@ -2561,7 +2561,8 @@ pub async fn on_member_remove(app: &App, gid: Id<GuildMarker>, user: Id<UserMark
 
 /// A restore or an anti-nuke revert made channels and roles again (old id -> new id): running
 /// giveaways in a remade channel are posted there again with their entries, and their role rules
-/// name the new roles, so a remade blocked role still keeps its members out. Only logs a failure.
+/// name the new roles, so a remade blocked role still keeps its members out. Ended giveaways move
+/// without a post. Only logs a failure.
 pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &std::collections::HashMap<u64, u64>) {
     let guild = gid.get() as i64;
     for (old, new) in map {
@@ -2571,6 +2572,9 @@ pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &std::collections::Has
         }
         if let Err(e) = plans::relink_channel(&app.pool, guild, *old as i64, *new as i64).await {
             tracing::warn!(?e, "moving giveaway plans to a remade channel failed");
+        }
+        if let Err(e) = store::move_ended(&app.pool, guild, *old as i64, *new as i64).await {
+            tracing::warn!(?e, "moving ended giveaways to a remade channel failed");
         }
         let ids: Result<Vec<i64>, _> = sqlx::query_scalar(
             "SELECT id FROM giveaways WHERE guild_id = $1 AND channel_id = $2 AND status = 'running'",

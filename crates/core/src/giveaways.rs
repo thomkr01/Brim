@@ -1589,13 +1589,28 @@ pub async fn queue_post(
     Ok(n == 1)
 }
 
+/// A channel that a restore made again: an ended giveaway names the new one, so a redraw and a
+/// late draw post their winners there. Nothing is posted again.
+pub async fn move_ended(pool: &PgPool, guild: i64, old: i64, new: i64) -> Result<u64> {
+    Ok(sqlx::query(
+        "UPDATE giveaways SET channel_id = $3
+         WHERE guild_id = $1 AND channel_id = $2 AND status = 'ended'",
+    )
+    .bind(guild)
+    .bind(old)
+    .bind(new)
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
 /// A role that a restore made again: the rules and the extras (winner role, pinged roles) of the
-/// running giveaways and of the templates and plans name the new id. Returns the changed rows. A
+/// running and ended giveaways and of the templates and plans name the new id. Returns the changed rows. A
 /// saved id is a quoted string in the JSON, so a text swap cannot hit another number.
 pub async fn relink_roles(pool: &PgPool, guild: i64, old: i64, new: i64) -> Result<u64> {
     let mut n = 0;
     for (table, only) in [
-        ("giveaways", "AND status = 'running'"),
+        ("giveaways", "AND status IN ('running', 'ended')"),
         ("giveaway_plans", ""),
     ] {
         n += sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -2692,6 +2707,18 @@ mod tests {
         );
         let x = get(&pool, gid, h.id).await.unwrap().unwrap().extras.0;
         assert!(x.reaction && x.thread, "{x:?}");
+
+        // An ended one too: a redraw still gives the role and posts in the remade channel.
+        sqlx::query("UPDATE giveaways SET status = 'ended' WHERE id = $1")
+            .bind(h.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        relink_roles(&pool, gid, 21, 31).await.unwrap();
+        move_ended(&pool, gid, h.channel_id, 77).await.unwrap();
+        let x = get(&pool, gid, h.id).await.unwrap().unwrap();
+        assert_eq!(x.extras.0.winner_role, Some(r(31)));
+        assert_eq!(x.channel_id, 77);
         clean(&pool, gid).await;
     }
 }

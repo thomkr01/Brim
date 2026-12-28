@@ -48,6 +48,10 @@ Discord takes a deleted role out of every channel and sends no event for the cha
 *Avoid:* `backup::give_back` puts the overwrites of a role that was made again on the channels that are still there. It gives no more than the role had when it was deleted (`live::Servers::had`), so a channel that staff closed since the backup stays closed. What a lock holds moves to the new role in `lockdown::relink_roles`, locked.
 *Check:* `a_role_made_again_gets_its_channels_back` (an older backup, a channel lock, a hidden server).
 
+### An ended giveaway kept its old winner role and channel
+
+Only running giveaways moved to the new ids. A redraw, or a draw that waited, gave the deleted role and posted in the deleted channel. *Avoid:* an ended row is still used: move it too (`relink_roles`, `move_ended`). *Check:* the test of `relink_roles` on the extras in crates/core/src/giveaways.rs.
+
 ### Sticky roles and waiting main role restores kept the old role id.
 
 A role made again was not moved in `member_roles` or in `restore_main_roles` jobs, whose ids are JSON numbers that the text swap does not touch. The member never got the new role.
