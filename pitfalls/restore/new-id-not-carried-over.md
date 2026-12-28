@@ -8,6 +8,10 @@ Seen: restore and undo.
 
 ## Cases
 
+### A layout load kept old ids and left channels open to quarantined members
+
+Only the other rewrites ran `after_rewrite` and the quarantine pass, so a layout load left settings on deleted ids and channels with no quarantine deny. *Avoid:* a server rewrite runs inside `as_rewrite` and ends with `after_rewrite`. *Test:* `a_layout_load_moves_settings_and_keeps_quarantine_out`.
+
 ### A restore overwrote what the lock had saved
 
 The id map of a restore also names each role that it found in its place, as an entry from the id to the same id. `relink_roles` took these for roles that were made again and saved their locked permissions over the ones from before the lock. After a nuke revert during a lock, the unlock gave @everyone and the main roles nothing back.

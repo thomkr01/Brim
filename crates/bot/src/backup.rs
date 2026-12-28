@@ -963,24 +963,27 @@ pub(crate) async fn load_layout(
     keep: &HashSet<u64>,
     add_only: bool,
 ) -> Result<(Summary, HashMap<u64, u64>)> {
-    let _one = rewrite_lock(gid).await;
-    let live = snapshot(&app.restore_http, gid).await?;
-    let mut p = plan(image, &live, keep, false);
-    if add_only {
-        p.roles.retain(|c| !matches!(c, Change::Delete(_)));
-        p.channels.retain(|c| !matches!(c, Change::Delete(_)));
-    }
-    let (sum, id_map) = execute(app, gid, (image, &live), p, (false, false)).await;
-    if sum.total() > 0 {
-        let names = live_names(&live);
-        if let Err(e) = crate::channel_push::after_load(app, gid, &names).await {
-            tracing::warn!(
-                ?e,
-                "cancelling the push changes a layout load put back failed"
-            );
+    as_rewrite(app, gid, async {
+        let live = snapshot(&app.restore_http, gid).await?;
+        let mut p = plan(image, &live, keep, false);
+        if add_only {
+            p.roles.retain(|c| !matches!(c, Change::Delete(_)));
+            p.channels.retain(|c| !matches!(c, Change::Delete(_)));
         }
-    }
-    Ok((sum, id_map))
+        let (sum, id_map) = execute(app, gid, (image, &live), p, (false, false)).await;
+        if sum.total() > 0 {
+            let names = live_names(&live);
+            if let Err(e) = crate::channel_push::after_load(app, gid, &names).await {
+                tracing::warn!(
+                    ?e,
+                    "cancelling the push changes a layout load put back failed"
+                );
+            }
+        }
+        after_rewrite(app, gid, (image, &live), &id_map, false).await;
+        Ok((sum, id_map))
+    })
+    .await
 }
 
 /// The names of the live channels and roles, by id.
@@ -1943,6 +1946,40 @@ mod tests {
             let c = m.live[&g].named("general").unwrap();
             assert_eq!(c["topic"], "new");
             assert_eq!(c["permission_overwrites"][0]["id"], "30", "{c}");
+        });
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn a_layout_load_moves_settings_and_keeps_quarantine_out() {
+        use crate::test_support::{Live, T};
+        let Some(t) = T::new(752).await else { return };
+        let g = t.g(0).get();
+        let an = json!({"antinuke": {"quarantine_role": "31"},
+            "misc": {"enforce_quarantine_perms": true},
+            "tickets": {"log_channel": "41"}});
+        t.server_config(0, t.owner(), an).await;
+        t.set(|m| {
+            let mut l = Live::new(g, t.owner(), 0);
+            l.role(31, json!({"name": "Quarantine", "position": 1}));
+            m.live.insert(g, l);
+        });
+        // Channel 41 was deleted here: the load makes it again with a new id.
+        let image: Image = serde_json::from_value(json!({"guild": g, "name": "x",
+            "roles": [], "channels": [{"id": 41, "name": "ticket-log", "kind": 0,
+                "parent": null, "position": 0, "topic": null, "nsfw": false,
+                "overwrites": []}]}))
+        .unwrap();
+        let (_, map) = load_layout(&t.app, t.g(0), &image, &HashSet::new(), true)
+            .await
+            .unwrap();
+        t.app.forget_cfg(g);
+        let cfg = t.app.cfg(g).await.unwrap();
+        assert_eq!(cfg.tickets.log_channel.map(|c| c.get()), Some(map[&41]));
+        t.set(|m| {
+            let c = m.live[&g].named("ticket-log").unwrap();
+            let all = c["permission_overwrites"].as_array().unwrap();
+            assert!(all.iter().any(|o| o["id"] == "31"), "{c}");
         });
         t.cleanup().await;
     }
