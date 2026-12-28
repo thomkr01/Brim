@@ -248,8 +248,11 @@ pub(crate) async fn lock_marked(
         }
         return Ok(true);
     }
-    // Every lock with a snapshot is protection (`protect::why`): Edit in Discord ends.
-    crate::discord_edit::protection(app, gid).await;
+    // A lock of the server is protection (`protect::why`): Edit in Discord ends. A lock of one
+    // channel is none.
+    if !matches!(kind, LockKind::Channel(_)) {
+        crate::discord_edit::protection(app, gid).await;
+    }
     // Held until the lock is applied: a second lock waits, then sees this one as active.
     let _one = exclusive(app, gid).await;
     if let For::Job(id) = who {

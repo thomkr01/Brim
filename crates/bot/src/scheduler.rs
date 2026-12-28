@@ -98,17 +98,21 @@ async fn dispatch(app: &Arc<App>, job: &Job) -> Result<()> {
     }
     // Protection first: Edit in Discord ends when Brim starts to protect the server.
     // One UPDATE, its error only logged: it never holds the protection job back.
-    if matches!(
+    // A lock of one channel is none (`protect::why`): asked for, or finished after a cut off try.
+    let server_lock = job.kind == "lock"
+        && !matches!(job.payload["kind"].as_str(), Some("channel" | "c"))
+        && job.payload["finish"]["Channel"].is_null();
+    let protects = matches!(
         job.kind.as_str(),
-        "lock"
-            | "raid_lock"
+        "raid_lock"
             | crate::automod::LOCK_JOB
             | "raid_punish"
             | "panic_start"
             | "panic_resume"
             | "nuke_revert"
             | "backup_load"
-    ) {
+    );
+    if server_lock || protects {
         crate::discord_edit::protection(app, gid).await;
     }
     // Runs every join step, which needs the shared app.

@@ -12,6 +12,10 @@ Seen: jobs, Message Builder.
 
 `paused_at` existed but nothing set it, so a raid, lockdown, panic mode or nuke did not stop entries or the draw. *Avoid:* the Enter press and the end job read the live state (`giveaways::attacked`: raid detector, panic run, open anti-nuke case, server locks; a lock of one channel does not count) and set the pause at once; a round every 15 s pauses and resumes. A restored or remade role or channel moves into running giveaways (`giveaways::relink`), so a remade blocked role still keeps its members out.
 
+### A lock of one channel ended Edit in Discord.
+
+The lock's code and its job ended the mode for every lock, with a comment that said `protect::why` counts them all. It does not count a lock of one channel. *Avoid:* read `why` before you write what it counts; a `lock` job for a channel has `kind` `channel` or `c`, and its `finish` job names `Channel`. Test `discord_edit::tests::only_a_lock_of_the_server_ends_the_mode`.
+
 ### A plan must not start a giveaway in a server under attack.
 
 The attack state is in the bot's memory, the plan runner is in the dashboard. *Avoid:* the bot's pause round (every 15 s) moves the plans due soon of an attacked server a minute on, with the reason on the plan; it starts once when the attack is over. Tests that call the pause round side by side use `pause_round`, not `sync_pauses`, whose one-round guard makes a second call do nothing.

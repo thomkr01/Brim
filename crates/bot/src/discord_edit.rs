@@ -135,6 +135,62 @@ mod tests {
         t.cleanup().await;
     }
 
+    /// A lock of one channel is no protection of the server: the mode stays on, also when the
+    /// lock runs as a job or finishes a cut off one. A lock of the server ends it.
+    #[tokio::test]
+    async fn only_a_lock_of_the_server_ends_the_mode() {
+        use brim_automod::lockdown::LockKind;
+        let Some(t) = T::new(704).await else { return };
+        let g = t.g(0);
+        t.server_config(0, t.owner(), json!({})).await;
+        t.exec(
+            "INSERT INTO discord_edit (guild_id, started_by, ends_at, state)
+             VALUES ($1, 5, now() + interval '30 minutes', 'on')",
+        )
+        .await;
+        let on = "SELECT count(*) FROM discord_edit WHERE guild_id = $1 AND state = 'on'";
+        t.set(|m| {
+            m.channels.insert(
+                g.get(),
+                json!([{"id": "5", "type": 0, "name": "a", "guild_id": g.to_string()}]),
+            );
+            m.overwrites.insert(5, vec![]);
+            m.channel_guild.insert(5, g.get());
+            m.roles.insert(g.get(), vec![(g.get(), false, 0, 0)]);
+            m.members.insert((g.get(), ME), vec![]);
+        });
+        let by = t.owner().to_string();
+        let run = |payload: serde_json::Value| async {
+            let id = brim_core::jobs::enqueue(
+                &t.app.pool,
+                g.get() as i64,
+                "lock",
+                payload.clone(),
+                crate::app::now_secs() + 3600,
+            )
+            .await
+            .unwrap();
+            let job = brim_core::jobs::Job {
+                id,
+                guild_id: g.get() as i64,
+                kind: "lock".into(),
+                payload,
+                attempts: 0,
+            };
+            crate::scheduler::run_claimed(&t.app, vec![job]).await;
+        };
+        let locked = crate::lockdown::lock(&t.app, g, LockKind::Channel(5)).await;
+        assert!(locked.unwrap(), "the channel is locked");
+        assert_eq!(t.count(on).await, 1, "a channel lock");
+        run(json!({"kind": "channel", "channel": "5", "by": by})).await;
+        assert_eq!(t.count(on).await, 1, "a channel lock as a job");
+        run(json!({"finish": LockKind::Channel(5)})).await;
+        assert_eq!(t.count(on).await, 1, "the finish of a channel lock");
+        run(json!({"kind": "server", "by": by})).await;
+        assert_eq!(t.count(on).await, 0, "a server lock");
+        t.cleanup().await;
+    }
+
     /// Anti Nuke and Edit in Discord: only the starter's channel makes and edits go uncounted,
     /// each one noted in the mode's list; a delete of the starter and a make of anyone else count.
     #[tokio::test]
