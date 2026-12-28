@@ -15,6 +15,10 @@
 //   it reaches icon-only buttons and makes them ovals. (Cause of the oval cross, 2026-12-13.)
 // - Every shared part that holds content is a flex or grid box centred on both axes (REQUIRED below).
 // - src/*.rs: an icon-only button has the class `ib`; a close or remove cross is the CloseButton part, never a hand-written button with icon("close").
+// - A rule that spaces its letters and centres them has the same space on the left (padding-left or text-indent):
+//   the last letter has a space after it, so the text sits left of the middle.
+// - The pages the server makes itself (a <style> in crates/dashboard/src): each takes the shared LABEL_CSS, which ends the box of
+//   a label or button at its letters. A font with uneven space above and below them put the text above the middle (2026-12-28).
 // UI_ROOT can point at another copy of the ui folder (used to count the fails on main).
 import { readFileSync, readdirSync } from 'node:fs';
 
@@ -27,11 +31,10 @@ const fail = (kind, where, text) => {
 };
 
 const raw = readFileSync(new URL('style.css', UI), 'utf8');
-const css = raw.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
-
 // --- parse leaf rules (selector, declarations, line) -----------------------------------------------------------
-const rules = [];
-{
+const parse = (text) => {
+  const css = text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
+  const rules = [];
   const stack = [];
   let start = 0;
   let line = 1;
@@ -58,7 +61,9 @@ const rules = [];
       start = i + 1;
     } else if (c === ';' && stack.length === 0) start = i + 1;
   }
-}
+  return rules;
+};
+const rules = parse(raw);
 
 // --- selector specificity (a, b, c) ----------------------------------------------------------------------------
 function spec(sel) {
@@ -157,6 +162,33 @@ for (const [re, name, [disp, ai, jc]] of REQUIRED) {
 }
 // A row of buttons (class `acts`, the foot of a window) has a gap: without the rule its buttons touch.
 if (!rules.some((r) => r.sel.split(/,(?![^()]*\))/).some((s) => s.trim() === '.acts') && /flex/.test(r.decls.display || '') && (r.decls.gap || r.decls['column-gap']))) fail('buttons touching', 'style.css', '.acts: needs display:flex and a gap');
+
+// --- spaced letters, and the pages the server makes itself ------------------------------------------------------------
+const spaced = (list, file, centred) => {
+  for (const r of list) {
+    const gap = r.decls['letter-spacing'];
+    if (!gap || !/^\.?\d/.test(gap) || !/[1-9]/.test(gap)) continue;
+    if (!centred && !/center/.test(r.decls['text-align'] || '')) continue;
+    if (![r.decls['padding-left'], r.decls['text-indent']].includes(gap)) fail('spaced text left of the middle', `${file}:${r.line}`, `${r.sel} { letter-spacing:${gap} }: needs padding-left or text-indent of ${gap}`);
+  }
+};
+spaced(rules, 'style.css', false);
+{
+  const DASH = new URL('../src/', UI);
+  let label = null;
+  for (const f of readdirSync(DASH).filter((n) => n.endsWith('.rs'))) {
+    const text = readFileSync(new URL(f, DASH), 'utf8');
+    label ??= text.match(/const LABEL_CSS: &str =\s*"([^"]*)"/)?.[1] ?? null;
+    for (const m of text.matchAll(/<style>([\s\S]*?)<\/style>/g)) {
+      const at = `src/${f}:${text.slice(0, m.index).split('\n').length}`;
+      if (!/^\{(LABEL_CSS|css)\}/.test(m[1]) || !text.includes('LABEL_CSS')) fail('page without the shared label rule', at, 'start its <style> with LABEL_CSS (verify.rs)');
+      const page = parse(m[1].replace(/^\{\w+\}/, '').replaceAll('{{', '{').replaceAll('}}', '}'));
+      spaced(page, at, page.some((r) => /center/.test(r.decls['text-align'] || '')));
+    }
+  }
+  const trims = parse(label ?? '').some((r) => ['button', '.tag'].every((s) => r.sel.split(',').includes(s)) && r.decls['text-box'] === 'trim-both cap alphabetic');
+  if (!trims) fail('shared part not centred by layout', 'src/verify.rs', 'LABEL_CSS: button and .tag need text-box:trim-both cap alphabetic');
+}
 
 // --- page code -------------------------------------------------------------------------------------------------------
 const SRC = new URL('src/', UI);
