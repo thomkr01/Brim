@@ -239,13 +239,20 @@ async fn done(app: &App, r: &Row, res: Result<(), Fail>) -> Result<()> {
             .line("Feed", &feed_label(r))
             .line("Channel", &format!("<#{}>", r.channel_id))
             .line("Why", &error.unwrap_or_default())
-            .line(
-                "Effect",
-                "Brim stops checking it. Fix the cause, then click Send latest on the dashboard's Webhooks page.",
-            );
+            .line("Effect", effect(r));
         send_log(app, r.guild_id as u64, LogKind::Webhook, log).await?;
     }
     Ok(())
+}
+
+/// What a stopped feed does, and the button that starts it again. A webhook feed stores no address
+/// to read the latest item from.
+fn effect(r: &Row) -> &'static str {
+    if r.target.is_empty() {
+        "Brim posts none of its events. Fix the cause, then click Turn on again on the dashboard's Webhooks page."
+    } else {
+        "Brim stops checking it. Fix the cause, then click Send latest on the dashboard's Webhooks page."
+    }
 }
 
 /// "**Name** (`address`)" for logs.
@@ -1269,6 +1276,13 @@ mod tests {
         };
         assert_eq!(hook_name(&own), "News");
         // Discord refuses these: the source's name, then "Feed".
+        // A webhook feed has no address, so Send latest cannot start it again.
+        assert!(effect(&row()).contains("Send latest"));
+        let hook = Row {
+            target: String::new(),
+            ..row()
+        };
+        assert!(effect(&hook).contains("Turn on again"));
         let bad = Row {
             name: Some("Discord news".into()),
             ..row()
