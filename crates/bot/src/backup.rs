@@ -1082,17 +1082,25 @@ async fn restore_in(
     if let (Some(f), Some(old)) = (filters, &image.webhooks) {
         if f.restore && f.delete_webhooks {
             let mut known: HashSet<u64> = old.iter().map(|w| w.id).collect();
-            // The Message Builder's webhooks stay: only they can edit the copies they posted.
-            // Unread: delete none, rather than one of them.
-            let read = match crate::msghooks::ours(app, gid).await {
-                Ok(ours) => {
+            // The Message Builder's webhooks stay (only they can edit the copies they posted), and
+            // so do the webhooks on the webhook whitelist. Unread: delete none, rather than one of
+            // them.
+            let kept = async {
+                anyhow::Ok((
+                    crate::msghooks::ours(app, gid).await?,
+                    app.cfg(gid.get()).await?,
+                ))
+            };
+            let read = match kept.await {
+                Ok((ours, cfg)) => {
                     known.extend(ours);
+                    known.extend(cfg.whitelist.spam.webhooks.iter().map(|w| w.get()));
                     true
                 }
                 Err(e) => {
                     tracing::warn!(
                         ?e,
-                        "restore: reading Custom messages webhooks failed, no webhook deleted"
+                        "restore: reading the webhooks to keep failed, no webhook deleted"
                     );
                     false
                 }
@@ -1998,6 +2006,35 @@ mod tests {
             let all = c["permission_overwrites"].as_array().unwrap();
             assert!(all.iter().any(|o| o["id"] == "31"), "{c}");
         });
+        t.cleanup().await;
+    }
+
+    /// A webhook on the webhook whitelist stays, also when it is newer than the backup.
+    #[tokio::test]
+    async fn a_restore_keeps_a_whitelisted_webhook() {
+        let Some(t) = crate::test_support::T::new(872).await else {
+            return;
+        };
+        let cfg = serde_json::json!({"whitelist": {"webhooks": ["72"]}});
+        t.server_config(0, t.owner(), cfg).await;
+        let image = Image {
+            webhooks: Some(vec![]),
+            ..Default::default()
+        };
+        let filters = BackupsCfg {
+            restore: true,
+            delete_webhooks: true,
+            restore_roles: false,
+            delete_roles: false,
+            restore_channels: false,
+            delete_channels: false,
+            ..Default::default()
+        };
+        restore(&t.app, t.g(0), &image, &HashSet::new(), Some(&filters))
+            .await
+            .unwrap();
+        assert_eq!(t.calls("DELETE /webhooks/71"), 1);
+        assert_eq!(t.calls("DELETE /webhooks/72"), 0);
         t.cleanup().await;
     }
 
