@@ -4719,6 +4719,21 @@ async fn a_release_sends_the_managed_roles_the_member_holds_now() {
     t.cleanup().await;
 }
 
+/// The Staff role is turned off: a held member does not get it back at the release.
+#[tokio::test]
+async fn the_staff_role_leaves_the_saved_roles_of_a_held_member() {
+    let Some(t) = T::new(812).await else { return };
+    server(&t, 0, json!({})).await;
+    let u = t.base * 10 + 1;
+    row(&t, 0, u, &[ROLE as i64, AUTOROLE as i64]).await;
+    let walk = crate::scheduler::Walk::whole();
+    crate::permit_sync::staff_role_off(&t.app, t.g(0), ROLE, &walk)
+        .await
+        .unwrap();
+    assert_eq!(saved(&t, 0, u).await, Some(vec![AUTOROLE as i64]));
+    t.cleanup().await;
+}
+
 #[tokio::test]
 async fn a_member_who_left_is_released() {
     let Some(t) = T::new(753).await else { return };

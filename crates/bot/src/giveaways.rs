@@ -2083,19 +2083,7 @@ pub(crate) async fn role_off_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> 
     }
     // A quarantined member and one who left hold no role now: the release or the rejoin must not
     // give this one back.
-    for q in [
-        "UPDATE quarantines SET saved_roles = array_remove(saved_roles, $3)
-         WHERE guild_id = $1 AND user_id = $2",
-        "UPDATE member_roles SET roles = array_remove(roles, $3)
-         WHERE guild_id = $1 AND user_id = $2 AND $3 = ANY(roles)",
-    ] {
-        sqlx::query(q)
-            .bind(gid.get() as i64)
-            .bind(user.get() as i64)
-            .bind(role.get() as i64)
-            .execute(&app.pool)
-            .await?;
-    }
+    crate::antinuke::forget_saved_role(&app.pool, gid, Some(user), role).await?;
     let Err(e) = app.http.remove_guild_member_role(gid, user, role).await else {
         return Ok(());
     };

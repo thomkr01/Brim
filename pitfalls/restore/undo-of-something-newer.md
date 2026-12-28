@@ -49,7 +49,8 @@ The undo rows covered creates and bans only. *Avoid:* each counted action that c
 
 The end of a temporary giveaway role took it from the member. A quarantined member and one who left do not hold it then, so the call did nothing, and the saved roles gave it back later with no end.
 
-*Avoid:* what ends a role also takes it out of `quarantines.saved_roles` and `member_roles.roles` (`role_off_job`).
+The removal of a left-over reaction role, of the Staff role that was turned off and of the role of Edit in Discord had the same gap.
+*Avoid:* what takes a role for good calls `antinuke::forget_saved_role`, which takes it out of `quarantines.saved_roles` and `member_roles.roles`.
 
 *Check:* `a_role_that_ended_is_not_saved_for_later`.
 

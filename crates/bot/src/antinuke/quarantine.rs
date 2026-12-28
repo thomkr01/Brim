@@ -241,6 +241,30 @@ pub(super) async fn restore_row(pool: &PgPool, (g, u): (i64, i64), s: Saved) -> 
     Ok(())
 }
 
+/// Brim takes `role` from `user` (None: from everyone) for good: it also leaves the lists that a
+/// release from quarantine and a rejoin give back.
+pub(crate) async fn forget_saved_role(
+    pool: &PgPool,
+    gid: Id<GuildMarker>,
+    user: Option<Id<UserMarker>>,
+    role: Id<RoleMarker>,
+) -> sqlx::Result<()> {
+    for q in [
+        "UPDATE quarantines SET saved_roles = array_remove(saved_roles, $3)
+         WHERE guild_id = $1 AND ($2::bigint IS NULL OR user_id = $2) AND $3 = ANY(saved_roles)",
+        "UPDATE member_roles SET roles = array_remove(roles, $3)
+         WHERE guild_id = $1 AND ($2::bigint IS NULL OR user_id = $2) AND $3 = ANY(roles)",
+    ] {
+        sqlx::query(q)
+            .bind(gid.get() as i64)
+            .bind(user.map(|u| u.get() as i64))
+            .bind(role.get() as i64)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
 /// The quarantine role while it still exists in Discord, and the managed roles, read live.
 pub(super) async fn quarantine_parts(
     app: &App,

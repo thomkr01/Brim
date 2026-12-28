@@ -805,6 +805,8 @@ async fn take_staff_role(
         {
             return Ok(());
         }
+        // Members in quarantine, and those who left, do not hold it now but would get it back.
+        crate::antinuke::forget_saved_role(&app.pool, gid, None, role).await?;
         let page = members_page(app, gid, after).await?;
         let mut late = None;
         for m in page.iter().filter(|m| m.roles.contains(&role)) {

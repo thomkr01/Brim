@@ -433,9 +433,14 @@ async fn the_strip_job_takes_the_role_only_from_its_pickers() {
     store::note_given(&t.app.pool, g as i64, USER as i64, 60, true)
         .await
         .unwrap();
+    // In quarantine: the release must not give the role back.
+    t.exec("INSERT INTO quarantines (guild_id, user_id, saved_roles) SELECT $1, user_id, '{60,61}' FROM rr_given WHERE guild_id = $1")
+        .await;
     strip_job(&t.app, t.g(0), &json!({"role": 60}))
         .await
         .unwrap();
+    let saved = "SELECT saved_roles[1] + 100 * cardinality(saved_roles)::bigint FROM quarantines WHERE guild_id = $1";
+    assert_eq!(t.count(saved).await, 161, "only 61 is left");
     assert_eq!(t.calls(&del(&t, USER, 60)), 1, "the picker loses it");
     assert_eq!(t.calls(&del(&t, other, 60)), 0, "the other member keeps it");
     let left = t

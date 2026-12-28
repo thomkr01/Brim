@@ -1122,6 +1122,7 @@ pub async fn strip_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()>
         }
         for u in users {
             if let Some(user) = Id::new_checked(u as u64) {
+                crate::antinuke::forget_saved_role(&app.pool, gid, Some(user), role).await?;
                 change_role(app, gid, user, role, false).await?;
             }
             store::note_given(&app.pool, g, u, r, false).await?;

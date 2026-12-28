@@ -96,6 +96,7 @@ pub(crate) async fn end_job(app: &App, gid: Id<GuildMarker>, p: &serde_json::Val
     {
         return Ok(());
     }
+    crate::antinuke::forget_saved_role(&app.pool, gid, Some(user), role).await?;
     if let Err(e) = app.http.remove_guild_member_role(gid, user, role).await {
         let e = anyhow::Error::from(e);
         // Gone: the member left, or the role was deleted.
@@ -118,6 +119,21 @@ mod tests {
     use twilight_model::guild::audit_log::AuditLogEntry;
 
     const ROLE: u64 = 118_001;
+
+    /// The mode ends while its starter is quarantined: the release does not give the role back.
+    #[tokio::test]
+    async fn the_end_takes_the_role_from_the_saved_roles_too() {
+        let Some(t) = T::new(819).await else { return };
+        t.exec(
+            "INSERT INTO quarantines (guild_id, user_id, saved_roles) VALUES ($1, 5, '{118001}')",
+        )
+        .await;
+        let p = json!({"user": "5", "role": ROLE.to_string()});
+        super::end_job(&t.app, t.g(0), &p).await.unwrap();
+        let left = "SELECT cardinality(saved_roles)::bigint FROM quarantines WHERE guild_id = $1";
+        assert_eq!(t.count(left).await, 0);
+        t.cleanup().await;
+    }
 
     /// Anti Nuke and Edit in Discord: only the starter's channel makes and edits go uncounted,
     /// each one noted in the mode's list; a delete of the starter and a make of anyone else count.
