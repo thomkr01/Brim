@@ -275,7 +275,8 @@ pub fn Permits(guild: String) -> impl IntoView {
                 }).collect_view() }}
                 {move || cfg.with(|c| c["custom"].as_array().is_none_or(Vec::is_empty)).then(|| view! { <p class="muted" role="listitem">"No permits of your own yet. Make one for a staff group, such as Moderators, with Add new permit, then add people to it by their Discord user ID."</p> })}
             </div>
-            <StaffRole guild=staff_guild />
+            // Its numbers are for Trusted Admins and owners: below them the server refuses the card.
+            {(access.rank() >= 3).then(|| view! { <StaffRole guild=staff_guild version /> })}
             <Fade when=Signal::derive(move || open.get().is_some())>{move || dlg.get().map(dialog)}</Fade>
             <Fade when=Signal::derive(move || deleting.get().is_some())>{move || del.get().map(|n| { let r = NodeRef::new(); focus_on_open(r); view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Delete permit" on:keydown=move |e| dialog_keys(&e, || deleting.set(None))><div class="card"><p>{format!("Delete the permit \"{}\"?", cfg.get_untracked()["custom"][n]["name"].as_str().unwrap_or(""))}</p>
                 <div class="row"><button class="ghost" on:click=move |_| deleting.set(None)>"Cancel"</button><button class="danger" on:click=move |_| { open.set(None); delete(n); deleting.set(None) }>"Delete"</button></div></div></div> } })}
@@ -397,7 +398,12 @@ pub fn off_text(v: &Value) -> String {
 /// the setup wizard. Off by default. On: Brim makes a "Staff" role (or uses the one picked) and gives it to
 /// every staff member. Off asks first and says what changes. Only the Owner and Extra Owners can change it.
 #[component]
-pub fn StaffRole(guild: String) -> impl IntoView {
+pub fn StaffRole(
+    guild: String,
+    /// The config version the page saves with: a change here makes a new one.
+    #[prop(optional)]
+    version: Option<RwSignal<i64>>,
+) -> impl IntoView {
     let state = RwSignal::new(None::<Value>);
     let roles = RwSignal::new(Vec::<(String, String)>::new());
     let pick = RwSignal::new(String::new());
@@ -469,6 +475,13 @@ pub fn StaffRole(guild: String) -> impl IntoView {
                     msg,
                     need,
                     move |v| {
+                        // Only one step up: a bigger one means that another save came in between, and the
+                        // page's next save must be refused.
+                        if let Some(at) = version {
+                            if v["version"].as_i64() == at.try_get_untracked().map(|n| n + 1) {
+                                at.try_update(|n| *n += 1);
+                            }
+                        }
                         load();
                         match v["channels"].as_u64() {
                             Some(n) if n > 0 => msg.done(format!("Staff role on. Push the {n} channel changes in Channel Setup to let it into the Staff channels.")),

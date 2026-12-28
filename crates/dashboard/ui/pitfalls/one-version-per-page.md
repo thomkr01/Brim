@@ -12,6 +12,10 @@ Seen: web app.
 
 The one-click setups (Auto Setup, log setup, golden channel, tickets, ticket panel publish) read the config version and posted it. A switch clicked just before saves on its own; when that save landed between the read and the post, the server answered 409 and the person saw "config changed, reload". *Avoid:* a one-click action that changes nothing the person typed goes through `post_fresh` in `common.rs`: it reads the version just before the post and, on that 409, reads again and tries once more. A save of typed edits never does this: its 409 must still stop it, so another tab's save is not overwritten.
 
+### A Staff role change made the next permit save refused
+
+The Permits page read the config version once, and the Staff role card saved a new one. The next Save said "config changed" and the edits were lost with the reload. *Avoid:* give a part that saves the version of its page. Test: none, it needs a browser.
+
 ### One version per widget on a page that saves several sections
 
 Each Overview switch loaded the config and kept its own version, so after one saved, the next sent an old version and was refused ("config changed, reload"). Five switches also meant five identical config requests.

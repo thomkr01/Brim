@@ -16,6 +16,10 @@ The cards of the setup were locked by access level, but the fields under Advance
 
 *Check:* the part "Advanced for a Trusted Admin" of `tests/e2e/setup.js`, and the UI test `a_kept_choice_counts_only_where_nothing_changed_since`.
 
+### Editors and Viewers got the Staff role card
+
+The card asks a route for Trusted Admins, so each visit showed an error and a loading sign that stayed. *Avoid:* draw a card only for the level that its first read needs. Test: none, it needs a browser.
+
 ### The setup offered what the person could not save
 
 Below Trusted Admin a person may turn most protections on, but may not turn them off or change their values. The setup sent the recommended values along, so the server refused each whole part, and the browser test had made-up answers that hid it. Extra Owners were sent to a rescue key that only the owner account can make, and a Trusted Admin read "is protected" while the parts of the Owner were off.
