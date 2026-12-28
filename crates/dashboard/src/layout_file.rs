@@ -567,6 +567,7 @@ mod tests {
             "DELETE FROM lock_snapshots WHERE guild_id = $1",
             "DELETE FROM auto_slowmode WHERE guild_id = $1",
             "DELETE FROM temp_voice_channels WHERE guild_id = $1",
+            "DELETE FROM server_layouts WHERE guild_id = $1",
         ];
         for sql in clean {
             sqlx::query(sql).bind(g).execute(&st.db).await.unwrap();
@@ -616,6 +617,26 @@ mod tests {
         assert_eq!(c["more"]["rate_limit_per_user"], 5, "{file}");
         assert_eq!(c["overwrites"], json!([]), "{file}");
         assert_eq!(file["left_out"]["short_lived_channels"], 1, "{file}");
+
+        // Nor does the saved layout, and the page does not call them a difference.
+        let (_, config) = store::current(&st.db, g).await.unwrap();
+        let l = ops::live(&st, g, &config).await.unwrap();
+        let image = crate::layout::image_of(&st, g, &l).await.unwrap();
+        let c = &image.channels[0];
+        assert_eq!(c.more["rate_limit_per_user"], 5);
+        assert!(c.overwrites.is_empty());
+        sqlx::query(
+            "INSERT INTO server_layouts (guild_id, version, image, source, created_by)
+             VALUES ($1, 1, $2, 'import', 7)",
+        )
+        .bind(g)
+        .bind(sqlx::types::Json(&image))
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let page = crate::layout::get_layout(State(st.clone()), s.clone(), Path(g));
+        let page = page.await.unwrap().0;
+        assert_eq!(page["differences"], json!([]), "{page}");
 
         sqlx::query(add)
             .bind(g)

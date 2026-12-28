@@ -298,15 +298,20 @@ pub fn differences(saved: &Image, live: &Image) -> Vec<Difference> {
     out
 }
 
-/// The live server as a layout image: ranked roles, index channel positions, server settings.
-fn image_of(l: &ops::Live) -> Image {
-    Image {
+/// The live server as a layout image: ranked roles, index channel positions, server settings. A
+/// channel locked alone, or slowed by Auto Mod, stands in it as it was before.
+pub(crate) async fn image_of(st: &AppState, guild: i64, l: &ops::Live) -> Result<Image, ApiError> {
+    let mut image = Image {
         name: l.guild["name"].as_str().unwrap_or_default().into(),
         settings: Some(settings_of(&l.guild)),
         channels: normalized(l.image.channels.clone()),
         webhooks: None,
         ..l.image.clone()
-    }
+    };
+    // False while Brim protects the server: the image stays as it is, for the list of differences
+    // only. Nothing is saved then.
+    brim_core::push::live::backup_image(&st.db, guild, &mut image).await?;
+    Ok(image)
 }
 
 /// Discord snowflake to its creation time in Unix milliseconds.
@@ -389,7 +394,7 @@ async fn view(st: &AppState, guild: i64, level: Level) -> Res {
     }
     let (_, config) = store::current(&st.db, guild).await?;
     let l = ops::live(st, guild, &config).await?;
-    let live = image_of(&l);
+    let live = image_of(st, guild, &l).await?;
     let ids = saved.channels.iter().chain(&live.channels).map(|c| c.id);
     let t = temp_channels(&st.db, guild, ids).await?;
     let mut out = differences(&without(saved, &t.all), &without(live, &t.open));
@@ -409,7 +414,7 @@ async fn view(st: &AppState, guild: i64, level: Level) -> Res {
     })))
 }
 
-async fn get_layout(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+pub(crate) async fn get_layout(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let level = require(&st, &s, guild, Level::Admin, false).await?;
     view(&st, guild, level).await
 }
@@ -441,7 +446,7 @@ async fn save(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
     if !blocking.is_empty() {
         return Ok(Json(json!({"saved": false, "blocking": blocking})));
     }
-    let image = image_of(&l);
+    let image = image_of(&st, guild, &l).await?;
     let t = temp_channels(&st.db, guild, image.channels.iter().map(|c| c.id)).await?;
     let image = without(image, &t.open);
     // Version and the Owner rule in one statement, so two saves cannot both be "the first".
@@ -531,7 +536,7 @@ async fn try_record_own(
         .map(|c| c.id)
         .chain(l.image.channels.iter().map(|c| c.id));
     let temp = temp_channels(&st.db, guild, ids).await?;
-    let live = without(image_of(&l), &temp.open);
+    let live = without(image_of(st, guild, &l).await?, &temp.open);
     let image = take_in(&saved, &live, t, l.bot_pos);
     if image == saved {
         return Ok(());
