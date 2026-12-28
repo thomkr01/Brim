@@ -24,6 +24,12 @@ An error after the last step is only ignored when every step went through. A loa
 
 *Check:* `a_failed_log_does_not_load_a_backup_again` (crates/bot/src/lifecycle_tests.rs), the end of `a_file_from_one_server_loads_whole_onto_another` (crates/bot/src/layout_import.rs), and `a_stopped_load_does_not_block_the_next_file` (crates/dashboard/src/layout_file.rs).
 
+### A run that failed part way reported nothing
+
+The revert marked each row as it undid it, and returned an error without its counts. The next try read only the open rows, so History named fewer actions than Brim undid.
+*Avoid:* the counts live outside the step that can fail, and the part that is done is reported before the error goes up.
+*Check:* `a_run_that_fails_part_way_reports_the_rows_it_undid` (crates/bot/src/revert_rows.rs).
+
 ### A stopped unlock guessed how far it had come
 
 An unlock that lost the database halfway had saved nothing about its steps. The rest was worked out from the live permissions: every role was put back a second time, so a permission that staff took meanwhile came back. A channel counted as locked only when its overwrite was exactly the one of the lock, so one more change by staff left it locked for ever. The rest of an older unlock also cleared the marks of panic mode's own lock.

@@ -53,11 +53,15 @@ pub(crate) async fn run(
     let owner = app.guild_info(gid).await?.owner;
     let level = app.level(gid, owner, by).await?;
     let owners = payload["owners"] == true && matches!(level, Level::Owner | Level::ExtraOwner);
-    let r = crate::backup::as_rewrite(app, gid, undo(app, gid, (owner, by, owners), &ids)).await?;
-    // What this part did is reported now: the next part reads only the rows still open.
-    if !r.paused || r.done > 0 || !r.failed.is_empty() {
+    let mut r = Report::default();
+    let undone = undo(app, gid, (owner, by, owners), &ids, &mut r);
+    let undone = crate::backup::as_rewrite(app, gid, undone).await;
+    // What this part did is reported now, also when it failed: the next try reads only the rows
+    // still open.
+    if (undone.is_ok() && !r.paused) || r.done > 0 || !r.failed.is_empty() {
         report(app, gid, by, &r).await;
     }
+    undone?;
     if r.paused {
         // Brim protects the server now: the rest waits, without a counted try.
         brim_core::jobs::retry(&app.pool, job_id, 60, false).await?;
@@ -73,7 +77,8 @@ async fn undo(
     gid: Id<GuildMarker>,
     (owner, by, owners): (Id<UserMarker>, Id<UserMarker>, bool),
     ids: &[i64],
-) -> Result<Report> {
+    r: &mut Report,
+) -> Result<()> {
     let g = gid.get() as i64;
     // Newest first so later changes are undone before the ones they depend on.
     let rows: Vec<(i64, i64, Value, Option<i32>)> = sqlx::query_as(
@@ -85,13 +90,12 @@ async fn undo(
     .bind(ids)
     .fetch_all(&app.pool)
     .await?;
-    let mut r = Report::default();
     // Read once per actor: each read asks Discord, and a nuker has hundreds of rows.
     let mut immune_of = HashMap::new();
     for (id, actor_id, raw, case_no) in rows {
         if protecting::now(app, gid).await?.is_some() {
             r.paused = true;
-            return Ok(r);
+            return Ok(());
         }
         // An owner's, TA's or Brim's own row is undone only when an owner asked for it.
         if let Some(a) = Id::<UserMarker>::new_checked(actor_id as u64).filter(|_| !owners) {
@@ -162,7 +166,7 @@ async fn undo(
             .await?;
         r.done += 1;
     }
-    Ok(r)
+    Ok(())
 }
 
 /// The History line and the server log of a finished run.
@@ -285,6 +289,42 @@ mod tests {
         // Run again (a restart): nothing is undone twice.
         run(&t.app, gid, 0, &payload).await.unwrap();
         assert_eq!(t.calls(&format!("guilds/{g}/bans/6")), 1, "one unban only");
+        t.exec("DELETE FROM dashboard_audit WHERE guild_id BETWEEN $1 AND $1 + 9")
+            .await;
+        t.cleanup().await;
+    }
+
+    /// A run that fails part way still says what it undid: the retry reads only the open rows.
+    #[tokio::test]
+    async fn a_run_that_fails_part_way_reports_the_rows_it_undid() {
+        let Some(t) = T::new(180).await else { return };
+        let gid = t.g(0);
+        let g = gid.get() as i64;
+        let owner = t.owner();
+        t.exec("DELETE FROM dashboard_audit WHERE guild_id BETWEEN $1 AND $1 + 9")
+            .await;
+        t.server_config(0, owner, serde_json::json!({})).await;
+        t.ban(0, 5, "nuker's ban");
+        // Newest first: the second row is undone, then the actor of the first cannot be read.
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "INSERT INTO action_log (guild_id, actor_id, action, target_id, inverse) VALUES
+             ($1, 41, 'ban', 6, '{\"op\": \"unban\", \"user\": 6}'),
+             ($1, 40, 'ban', 5, '{\"op\": \"unban\", \"user\": 5}') RETURNING id",
+        )
+        .bind(g)
+        .fetch_all(&t.app.pool)
+        .await
+        .unwrap();
+        t.set(|m| m.fail_at = Some(format!("GET /guilds/{g}/members/41")));
+        let payload = serde_json::json!({"ids": ids, "by": owner, "owners": false});
+        assert!(run(&t.app, gid, 0, &payload).await.is_err());
+        let line: String =
+            sqlx::query_scalar("SELECT text FROM dashboard_audit WHERE guild_id = $1")
+                .bind(g)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        assert!(line.contains("1 action(s) undone"), "{line}");
         t.exec("DELETE FROM dashboard_audit WHERE guild_id BETWEEN $1 AND $1 + 9")
             .await;
         t.cleanup().await;
