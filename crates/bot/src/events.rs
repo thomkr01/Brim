@@ -781,26 +781,9 @@ pub async fn send_log_rows(
     embed: Log,
     rows: &[Component],
 ) -> Result<()> {
-    let Some(ch) = app.cfg(guild).await?.logging.target(kind, None) else {
-        return Ok(());
-    };
-    let mentions = AllowedMentions::default();
-    let embed = embed.time();
-    let meta = Meta::of(&embed);
-    send_with(
-        app,
-        Id::new(guild),
-        ch,
-        (&log_key(kind), &meta),
-        "",
-        &embed.build(),
-        rows,
-        &mentions,
-        &[],
-        false,
-    )
-    .await
-    .map(drop)
+    send_log_files(app, guild, kind, embed, &[], &[], rows)
+        .await
+        .map(drop)
 }
 
 /// A log of one `event`, routed as the logger's own are (custom type, event route, kind route, general
