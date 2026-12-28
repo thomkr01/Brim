@@ -106,15 +106,19 @@ pub(super) async fn tick(app: &App) -> Result<bool, Fail> {
         (Ok(_), None) => (String::new(), None),
     };
     let sends = parsed.is_ok() && (clock_ok || by_messages);
+    // A "once" run that waits out a pause keeps waiting when the message count comes first.
+    let waits_on = parsed.is_ok() && waiting && !clock_due;
+    let next = if waits_on { at } else { next };
     // The claim: the next run is stored before this one is sent.
     sqlx::query(
-        "update message_rules set next_at = $2, due_messages = false, waiting_once = false, last_run = now(),
+        "update message_rules set next_at = $2, due_messages = false, waiting_once = $4, last_run = now(),
              last_clock = case when $3 then now() else last_clock end
          where id = $1",
     )
     .bind(rule)
     .bind(next)
     .bind(clock_ok)
+    .bind(waits_on)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -440,6 +444,45 @@ mod tests {
             }
         }
         assert_eq!(sends(&t, rid).await, 1);
+        t.cleanup().await;
+    }
+
+    /// The message count fills while a "once" run waits out a pause: it goes on waiting.
+    #[tokio::test]
+    async fn a_message_run_keeps_a_waiting_once_run() {
+        let _one = TICKING.lock().await;
+        let Some(t) = T::new(814).await else { return };
+        let at = Utc::now() - chrono::Duration::minutes(2);
+        let (date, time) = (
+            at.format("%Y-%m-%d").to_string(),
+            at.format("%H:%M").to_string(),
+        );
+        let lines = json!([{"kind": "once", "date": date, "time": time},
+            {"kind": "messages", "n": 50}]);
+        let spec = json!({"tz": "UTC", "start": 0, "lines": lines});
+        let soon = "now() + interval '1 minute'";
+        let (_, _, rid) = rule(&t, spec, soon, t.owner() as i64).await;
+        sqlx::query(
+            "update message_rules set waiting_once = true, due_messages = true where id = $1",
+        )
+        .bind(rid)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        for _ in 0..50 {
+            if !tick(&t.app).await.unwrap() {
+                break;
+            }
+        }
+        assert_eq!(sends(&t, rid).await, 1, "the message run");
+        let waits: bool = sqlx::query_scalar(
+            "select waiting_once and next_at > now() and not due_messages from message_rules where id = $1",
+        )
+        .bind(rid)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        assert!(waits);
         t.cleanup().await;
     }
 
