@@ -1566,8 +1566,9 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             if let Err(e) = crate::reaction_roles::on_leave(app, m.guild_id, m.user.id).await {
                 tracing::warn!(?e, "removing a leaver's reaction role picks failed");
             }
-            verify::on_leave(app, m.guild_id.get(), m.user.id.get()).await;
+            // It reads whether they still waited for verification, which `verify::on_leave` ends.
             crate::greetings::on_leave(app, m.guild_id, &m.user).await;
+            verify::on_leave(app, m.guild_id.get(), m.user.id.get()).await;
             crate::sticky::on_leave(app, m.guild_id, m.user.id).await?
         }
         Event::BanRemove(b) => {

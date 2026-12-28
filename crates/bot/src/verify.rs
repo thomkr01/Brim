@@ -310,6 +310,9 @@ pub async fn on_join(
             tracing::warn!(?e, "creating the verification channel failed");
         }
     }
+    if let Err(e) = limit::waits(&app.pool, gid, user).await {
+        tracing::warn!(?e, "noting a joiner who must verify failed");
+    }
     if v.verify.quarantine_on_join {
         if let Err(e) = quarantine(app, gid, user).await {
             tracing::warn!(?e, "quarantining an unverified joiner failed");
@@ -616,7 +619,7 @@ pub async fn web_grant(
 
 /// The alt account finder keeps a member's hashes while they are in the server: a leave marks them,
 /// and the hourly prune deletes them an hour later unless a ban came (`data_purge`). A "Not an
-/// alt" pair goes at once.
+/// alt" pair and the mark of a member who still had to verify go at once.
 pub(crate) async fn on_leave(app: &App, guild: u64, user: u64) {
     alt_rows(
         app,
@@ -628,6 +631,13 @@ pub(crate) async fn on_leave(app: &App, guild: u64, user: u64) {
     alt_rows(
         app,
         "delete from alt_allowed where guild_id = $1 and (user_id = $2 or other_id = $2)",
+        guild,
+        user,
+    )
+    .await;
+    alt_rows(
+        app,
+        "delete from verify_waiting where guild_id = $1 and user_id = $2",
         guild,
         user,
     )
@@ -2069,6 +2079,9 @@ pub(crate) async fn grant(
             .bind(user.get() as i64)
             .execute(&app.pool)
             .await?;
+    }
+    if let Err(e) = limit::waits_no_more(&app.pool, gid, user).await {
+        tracing::warn!(?e, "ending the wait of a member who passed failed");
     }
     // After the roles are set and the join quarantine is gone, so neither wipes the restored roles.
     if let Err(e) = crate::sticky::restore_pending(app, gid, user).await {

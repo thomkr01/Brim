@@ -125,11 +125,43 @@ pub(super) async fn later(pool: &PgPool, g: i64, user: u64, secs: i64) -> sqlx::
     Ok(())
 }
 
+/// A joiner must verify, with a time limit or without. Their leave gets no goodbye.
+pub(super) async fn waits(
+    pool: &PgPool,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO verify_waiting (guild_id, user_id) VALUES ($1, $2)
+         ON CONFLICT (guild_id, user_id) DO UPDATE SET at = now()",
+    )
+    .bind(gid.get() as i64)
+    .bind(user.get() as i64)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// They passed, or staff gave them the role.
+pub(super) async fn waits_no_more(
+    pool: &PgPool,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM verify_waiting WHERE guild_id = $1 AND user_id = $2")
+        .bind(gid.get() as i64)
+        .bind(user.get() as i64)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Verification is off: nobody has a limit. Who is here then gets the role when it is on again, but
 /// not who waits for staff.
 pub(super) async fn drop_all(pool: &PgPool, g: i64) -> sqlx::Result<()> {
     sqlx::query(
-        "DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2 AND payload->>'staff' IS NULL",
+        "WITH waits AS (DELETE FROM verify_waiting WHERE guild_id = $1)
+         DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2 AND payload->>'staff' IS NULL",
     )
     .bind(g)
     .bind(DEADLINE)

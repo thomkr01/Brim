@@ -93,6 +93,11 @@ pub(crate) async fn prune_rows(pool: &sqlx::PgPool) -> Vec<&'static str> {
             "pruning Discord's old waits",
             "DELETE FROM discord_waits WHERE until < now()",
         ),
+        // Their leave ends the mark. This is for a leave that Brim did not see.
+        (
+            "pruning old marks of joiners who must verify",
+            "DELETE FROM verify_waiting WHERE at < now() - interval '30 days'",
+        ),
         // Wrong entry codes only matter while a giveaway runs.
         (
             "pruning old giveaway code tries",

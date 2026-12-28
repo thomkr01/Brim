@@ -414,6 +414,9 @@ async fn on_roles(app: &App, e: &AuditLogEntry) -> Result<()> {
     if !v.enabled || v.roles.is_empty() {
         return Ok(());
     }
+    if added.iter().any(|r| v.roles.contains(r)) && may_verify(app, gid, actor).await {
+        super::limit::waits_no_more(&app.pool, gid, target).await?;
+    }
     // Cheap filters first: no REST call for a role that opens nothing verification opens, or
     // for a member found verified already.
     let gate = gate(app, gid, &v.roles, &added).await?;

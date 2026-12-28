@@ -115,12 +115,14 @@ pub(crate) fn on_audit(app: &App, e: &twilight_model::guild::audit_log::AuditLog
     m.insert((g.get(), t.get()), Instant::now());
 }
 
-/// A member still waiting for verification: held by a join quarantine, or a time limit runs.
+/// A member still waiting for verification: held by a join quarantine, a time limit runs, or they
+/// joined and did not pass yet.
 async fn unverified(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> anyhow::Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM quarantines WHERE guild_id = $1 AND user_id = $2 AND on_join)
              OR EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'verify_deadline'
-                       AND payload->>'user' = $3)",
+                       AND payload->>'user' = $3)
+             OR EXISTS(SELECT 1 FROM verify_waiting WHERE guild_id = $1 AND user_id = $2)",
     )
     .bind(gid.get() as i64)
     .bind(user.get() as i64)
@@ -414,6 +416,38 @@ mod tests {
             .execute(&t.app.pool)
             .await
             .unwrap();
+    }
+
+    /// With action Nothing a joiner has no time limit: until they pass they count as unverified all
+    /// the same, and nothing of it stays after a leave.
+    #[tokio::test]
+    async fn a_joiner_with_no_time_limit_counts_as_unverified() {
+        let Some(t) = crate::test_support::T::new(29).await else {
+            return;
+        };
+        let g = t.g(0);
+        let role = 503u64;
+        let cfg = serde_json::json!({"verification": {"enabled": true, "mode": "Web", "target": "Everyone",
+            "on_fail": "Nothing", "roles": [role.to_string()], "channel": "700"}});
+        crate::quarantine_tests::server(&t, 0, cfg).await;
+        let (stays, leaves) = (t.base * 10 + 1, t.base * 10 + 2);
+        for u in [stays, leaves] {
+            t.set(|m| {
+                m.members.insert((g.get(), u), vec![]);
+            });
+            crate::verify::on_join(&t.app, g, Id::new(u), false, false, None, None).await;
+            assert!(unverified(&t.app, g, Id::new(u)).await.unwrap());
+        }
+        let passed = crate::verify::web_grant(&t.app, g, Id::new(stays), &[], &[], &[]).await;
+        assert!(passed.is_ok(), "{passed:?}");
+        assert!(!unverified(&t.app, g, Id::new(stays)).await.unwrap());
+        let gone = serde_json::from_value(serde_json::json!({"guild_id": g.to_string(),
+            "user": {"id": leaves.to_string(), "username": "u", "discriminator": "0", "avatar": null}}))
+        .unwrap();
+        let gone = twilight_gateway::Event::MemberRemove(gone);
+        crate::events::handle(t.app.clone(), gone, Default::default()).await;
+        assert!(!unverified(&t.app, g, Id::new(leaves)).await.unwrap());
+        t.cleanup().await;
     }
 
     /// A 5,000-member join wave in 10 seconds: at most one post a second, every member in a post

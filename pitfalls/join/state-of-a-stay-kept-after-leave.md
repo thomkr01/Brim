@@ -8,6 +8,10 @@ Seen: joins and verification, moderation.
 
 ## Cases
 
+### A goodbye went to a member who never passed verification
+
+"Still unverified" was read from the join quarantine or the time limit job. A server with no action at the time limit has neither, so a joiner who left got a goodbye with no greeting before it. *Avoid:* keep the state itself (`verify_waiting`), not a side effect of one setting, and read it before the leave deletes it. Test: `a_joiner_with_no_time_limit_counts_as_unverified`.
+
 ### A reaction role press lost its join time in the queue.
 
 The job kept only the roles of the press, so `flags()` read the join time as the epoch and judged every member as old. *Avoid:* the job carries the joined and timeout values of the press (`Pressed`).
