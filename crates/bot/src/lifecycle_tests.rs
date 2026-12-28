@@ -2927,10 +2927,12 @@ fn every_job_kind_has_everyday_words() {
             let f = f.trim_end_matches("/mod");
             f.contains(krate) && f.ends_with(&format!("/{home}"))
         });
-        // Constants a module hands on from the core.
-        let again = files
-            .iter()
-            .filter(|(f, _)| f.contains("/core/src/forms/") || f.ends_with("/core/src/push/run"));
+        // Constants a module hands on from its own parts or from the core.
+        let again = files.iter().filter(|(f, _)| {
+            f.contains("/bot/src/antinuke/")
+                || f.contains("/core/src/forms/")
+                || f.ends_with("/core/src/push/run")
+        });
         let value = at
             .chain(again)
             .find_map(|(_, s)| Some(s.split_once(&find)?.1.split_once(';')?.0))

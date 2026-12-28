@@ -433,7 +433,8 @@ pub async fn publish(pool: &PgPool) -> Result<()> {
 // typed send path when one exists.
 #[cfg(test)]
 const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
-    ("bot/src/antinuke.rs", 2),
+    ("bot/src/antinuke/guards.rs", 1),
+    ("bot/src/antinuke/report.rs", 1),
     ("bot/src/appeals.rs", 3),
     ("bot/src/automod.rs", 1),
     ("bot/src/confirm.rs", 5),
