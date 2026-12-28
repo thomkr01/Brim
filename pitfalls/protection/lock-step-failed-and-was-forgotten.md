@@ -24,6 +24,10 @@ Panic mode opened its whitelisted categories only in its start. When Discord was
 
 *Check:* the test `a_late_panic_lock_leaves_its_categories_open` (crates/bot/src/lifecycle_tests.rs).
 
+### A lock moved to a remade channel or role counted as done when Discord did not take it
+
+The lock kept the state `locked`, so no job finished it. *Avoid:* `store::lock_cut` before the calls, `finish_later` on failure. *Test:* `a_moved_lock_that_discord_did_not_take_is_finished_later`.
+
 ### A whitelisted category that did not answer stayed closed
 
 Panic mode opens its whitelisted categories one time, before its lock. When Discord did not answer about one category and the lock worked, only Brim's own log knew it, and members could not write there until panic mode ended. A restart in the middle of the start had the same result.

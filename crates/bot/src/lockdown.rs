@@ -1466,6 +1466,7 @@ async fn relink_roles_now(
     let mut strip: std::collections::BTreeSet<u64> = Default::default();
     let mut writes = vec![];
     let mut moved = vec![];
+    let mut touched = vec![];
     for mut snap in locks {
         // What is left of a refused unlock locks nothing: the role came back as it was.
         if snap.is_left() {
@@ -1531,32 +1532,58 @@ async fn relink_roles_now(
             let r = store::update_lock(&app.pool, gid.get(), &snap).await;
             forget_locks(gid.get());
             r?;
+            touched.push(snap.kind.clone());
         }
         moved.push(snap);
     }
+    // Cut off until all is written: a failure or a restart then leaves them for the finish job.
+    // One that was cut off before stays so.
+    let cut = store::locking(&app.pool, gid.get()).await?;
+    let ours: Vec<Snapshot> = moved
+        .iter()
+        .filter(|s| touched.contains(&s.kind) && !cut.iter().any(|c| c.kind == s.kind))
+        .cloned()
+        .collect();
+    for snap in &ours {
+        store::lock_cut(&app.pool, gid.get(), snap).await?;
+    }
+    let mut roles = vec![];
     for (role, now) in live.into_iter().filter(|r| strip.contains(&r.0)) {
         let taken = moved.iter().fold(now, |p, l| p & l.locked_role(role, p));
         let perms = moved.iter().fold(taken, |p, l| p | l.locked_role(role, 0));
         if perms != now {
-            let op = Op::SetRolePerms { role, perms };
-            exec(app, gid, &op, &mut Snapshot::default()).await?;
+            roles.push(Op::SetRolePerms { role, perms });
         }
     }
-    for (kind, (channel, role)) in writes {
-        let Some(snap) = moved.iter_mut().find(|s| s.kind == kind) else {
-            continue;
-        };
+    let mut done = run_ops(app, gid, &mut Snapshot::default(), roles).await;
+    for snap in &mut moved {
         // A channel that is gone too is locked when it is made again.
-        if let Err(e) = exec(app, gid, &Op::Overwrite { channel, role }, snap).await {
-            tracing::warn!(
-                ?e,
-                channel,
-                role,
-                "locking a role made again in a channel failed"
-            );
+        let ops: Vec<Op> = writes
+            .iter()
+            .filter(|w| w.0 == snap.kind)
+            .map(|&(_, (channel, role))| Op::Overwrite { channel, role })
+            .collect();
+        let r = run_ops(app, gid, snap, ops).await;
+        done = done.and_then(|mut all| {
+            all.extend(r?);
+            Ok(all)
+        });
+    }
+    match done {
+        Ok(refused) => {
+            for snap in &ours {
+                store::lock_done(&app.pool, gid.get(), snap).await?;
+            }
+            tell_kept(app, gid, 0, &refused).await;
+            Ok(())
+        }
+        Err(e) => {
+            for kind in ours.iter().filter_map(|s| s.kind.as_ref()) {
+                finish_later(app, gid, kind).await?;
+            }
+            Err(e)
         }
     }
-    Ok(())
 }
 
 /// A locked channel a restore made again (old id -> new id) comes with the backup's overwrites, so
@@ -1611,7 +1638,15 @@ async fn relink_channels_now(
         // One lock that fails does not stop the others.
         let r = async {
             move_lock_rows(app, gid, &old, &snap).await?;
-            let refused = apply(app, gid, snap.clone(), lock_ops(&snap, &[])).await?;
+            // As a new lock: cut off until all is written.
+            store::lock_cut(&app.pool, gid.get(), &snap).await?;
+            let refused = match apply(app, gid, snap.clone(), lock_ops(&snap, &[])).await {
+                Ok(refused) => refused,
+                Err(e) => {
+                    finish_later(app, gid, &LockKind::Channel(new)).await?;
+                    return Err(e);
+                }
+            };
             tell_kept(app, gid, 0, &refused).await;
             anyhow::Ok(())
         };

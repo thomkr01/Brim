@@ -3362,3 +3362,56 @@ async fn a_timeout_appeal_of_a_member_who_left_waits_for_them() {
     assert_eq!(status().await, "accepted");
     t.cleanup().await;
 }
+
+/// A lock moved to a channel or role made again stays cut off while Discord does not take it.
+#[tokio::test]
+async fn a_moved_lock_that_discord_did_not_take_is_finished_later() {
+    use crate::test_support::Live;
+    let Some(t) = T::new(279).await else { return };
+    let (gid, g) = (t.g(0), t.g(0).get());
+    t.server_config(0, t.owner(), json!({})).await;
+    t.exec("DELETE FROM lock_snapshots WHERE guild_id = $1")
+        .await;
+    t.exec("DELETE FROM scheduled_jobs WHERE guild_id = $1")
+        .await;
+    t.set(|m| {
+        let mut l = Live::new(g, t.owner(), 0);
+        l.role(70, json!({"permissions": "2048", "position": 1}));
+        l.channel(50, json!({"name": "general"}));
+        l.role(8, json!({"permissions": "8", "position": 5}));
+        m.live.insert(g, l);
+        // The role reads of a lock come from here.
+        let roles = vec![(g, false, 0, 0), (70, false, 2048, 1), (8, false, 8, 5)];
+        m.roles.insert(g, roles);
+        m.members.insert((g, crate::test_support::ME), vec![8]);
+    });
+    let channel = Snapshot {
+        kind: Some(LockKind::Channel(5)),
+        channel_denies: vec![(5, g)],
+        ..Default::default()
+    };
+    let server = Snapshot {
+        kind: Some(LockKind::Server),
+        role_perms: vec![(7, 2048)],
+        masks: vec![(7, 2048)],
+        ..Default::default()
+    };
+    for snap in [&channel, &server] {
+        store::save_lock(&t.app.pool, g, snap).await.unwrap();
+        store::lock_done(&t.app.pool, g, snap).await.unwrap();
+    }
+    crate::lockdown::forget_locks(g);
+    t.set(|m| m.fail_writes = Some((0, 100, 500)));
+    crate::lockdown::relink_roles(&t.app, gid, &[(7, 70)].into()).await;
+    crate::lockdown::relink_channels(&t.app, gid, &[(5, 50)].into()).await;
+    let cut = store::locking(&t.app.pool, g).await.unwrap();
+    assert_eq!(cut.len(), 2, "{cut:?}");
+    assert_eq!(pending(&t, 0, "lock").await.len(), 2);
+    t.set(|m| m.fail_writes = None);
+    crate::lockdown::finish(&t.app, gid).await.unwrap();
+    assert!(store::locking(&t.app.pool, g).await.unwrap().is_empty());
+    t.exec("DELETE FROM lock_snapshots WHERE guild_id = $1")
+        .await;
+    crate::lockdown::forget_locks(g);
+    t.cleanup().await;
+}
