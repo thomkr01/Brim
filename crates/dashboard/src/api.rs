@@ -1073,6 +1073,8 @@ pub async fn put_section(
         return Err(ApiError::Conflict(cur));
     }
     let stored = config.clone();
+    let mut as_sent = stored.clone();
+    as_sent[section.as_str()] = b.value.clone();
     let fixed = section_into(&st, &s, guild, &section, b.value, &mut config).await?;
     let web = matches!(section.as_str(), "verification" | "lockdown");
     if let Some(e) = brim_automod::join::web_mode_error(&config).filter(|_| web) {
@@ -1121,7 +1123,18 @@ pub async fn put_section(
         },
     )
     .await;
-    Ok(Json(json!({"version": version, "fixed": fixed})))
+    // What is stored and was not sent (channels made here, a module turned on): the page takes it
+    // in, or its next save puts the old values back.
+    let changed: serde_json::Map<String, Value> = config
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, v)| as_sent[k.as_str()] != **v)
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    Ok(Json(
+        json!({"version": version, "fixed": fixed, "changed": changed}),
+    ))
 }
 
 /// Replaces EO/TA lists and custom permits; recorded as a config version so it can be rolled back.
@@ -3826,14 +3839,9 @@ pub(crate) mod g3_handler_tests {
         }
     }
 
-    /// An import that turns Temporary voice on makes its channels as the switch does, and makes
-    /// none while Brim protects the server. The locks are free again after each answer.
-    #[tokio::test]
-    async fn an_import_turning_voice_on_makes_its_channels_unless_protecting() {
+    /// A Discord that makes channels and lists what it made, numbered from 900.
+    async fn channel_mock(st: &mut AppState, g: i64) -> crate::Shared<String, Value> {
         use axum::routing::post;
-        let Some((mut st, s, g)) = setup(9_776_000_000).await else {
-            return;
-        };
         let made: crate::Shared<String, Value> = Default::default();
         let (m, seen) = (made.clone(), made.clone());
         let app = axum::Router::new()
@@ -3858,6 +3866,55 @@ pub(crate) mod g3_handler_tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         st.discord.api = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, app).await });
+        made
+    }
+
+    /// The page holds what it sent: without what the server made or switched on, its next save
+    /// stores the old values over them and makes the channels again.
+    #[tokio::test]
+    async fn a_save_answers_what_it_stored_that_the_page_did_not_send() {
+        let Some((mut st, s, g)) = setup(9_780_500_000).await else {
+            return;
+        };
+        let made = channel_mock(&mut st, g).await;
+        let off = json!({"voice": {"enabled": false}, "modules": {"community": false}});
+        put_version(&st, g, 1, off).await;
+        let save = |v: i64, value: Value| {
+            let body = body(json!({"expected_version": v, "value": value}));
+            put_section(
+                State(st.clone()),
+                s.clone(),
+                Path((g, "voice".to_string())),
+                body,
+            )
+        };
+        let Json(r) = save(1, json!({"enabled": true})).await.unwrap();
+        let (_, c) = store::current(&st.db, g).await.unwrap();
+        assert_eq!(
+            r["changed"],
+            json!({"voice": c["voice"], "modules": c["modules"]})
+        );
+        assert_eq!(
+            r["changed"]["voice"]["creators"],
+            json!([{"channel": "901"}])
+        );
+        assert_eq!(r["changed"]["modules"]["community"], true);
+        // Stored as sent: nothing to read back.
+        let version = r["version"].as_i64().unwrap();
+        let Json(r) = save(version, c["voice"].clone()).await.unwrap();
+        assert_eq!(r["changed"], json!({}));
+        assert_eq!(made.lock().unwrap().len(), 2);
+        cleanup(&st, g).await;
+    }
+
+    /// An import that turns Temporary voice on makes its channels as the switch does, and makes
+    /// none while Brim protects the server. The locks are free again after each answer.
+    #[tokio::test]
+    async fn an_import_turning_voice_on_makes_its_channels_unless_protecting() {
+        let Some((mut st, s, g)) = setup(9_776_000_000).await else {
+            return;
+        };
+        let made = channel_mock(&mut st, g).await;
         put_version(&st, g, 1, json!({"voice": {"enabled": false}})).await;
         let file =
             json!({"voice": {"enabled": true, "creators": [{"channel": "323456789012345678"}]}});

@@ -52,7 +52,7 @@ pub fn ChannelHere(
                         let url = format!("/api/guilds/{g}/config/{section}");
                         let v = api("PUT", &url, Some(body)).await?;
                         if let Some(s) = side {
-                            s.saved(v["version"].as_i64().unwrap_or(0), &section, &value);
+                            s.saved(&section, &value, &v);
                         }
                         Ok(v)
                     }

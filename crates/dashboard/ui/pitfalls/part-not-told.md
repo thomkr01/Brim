@@ -13,6 +13,10 @@ Seen: web app.
 The server refuses an action when the thing changed meanwhile ("This response was decided already."). Only the good answer read again, so the row kept the same button and each press was refused.
 *Avoid:* read after a refusal too: `common::or_read` around the write, or `msg.refused(e)` and the read in the error arm. `refused` keeps the message when the read is good. A read after a refusal keeps what the person typed. Check: `tools/ui-answers.mjs`.
 
+### A save that made channels did not read them back
+
+Turning Tickets or Temporary voice on in the form made their channels, but the form and the menu kept what was sent. The next save stored the empty values over them and made the channels again. A part turned on in an off module left the module shown as off. *Avoid:* the save answers `changed` (each section that was stored in another way than sent), and every copy takes it in with `modules::apply_save`. Tests: `a_save_answers_what_it_stored_that_the_page_did_not_send`, `a_save_takes_in_what_the_server_stored_in_another_way`.
+
 ### Edit in Discord left Channel Setup below on the old state
 
 Save and Discard start a push, but only the card read again.

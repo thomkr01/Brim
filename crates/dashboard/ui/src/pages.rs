@@ -206,10 +206,10 @@ fn SystemToggle(
                     all.update(|a| {
                         if let Some(a) = a {
                             a["version"] = r["version"].clone();
-                            a["config"][part] = stored.clone();
+                            modules::apply_save(&mut a["config"], part, &stored, &r);
                         }
                     });
-                    side.saved(r["version"].as_i64().unwrap_or(0), part, &stored);
+                    side.saved(part, &stored, &r);
                 },
             );
         };

@@ -42,15 +42,48 @@ impl Cfg {
         }
         newer
     }
-    /// A save just stored `value` as `section` at `version`: every copy of the config (the sidebar, the module pages,
-    /// the Overview, the open form) reads this one signal, so none of them is left on the old version.
-    pub fn saved(&self, version: i64, section: &str, value: &Value) {
+    /// A save just sent `value` as `section` and got `answer`: every copy of the config (the sidebar, the module
+    /// pages, the Overview, the open form) reads this one signal, so none of them is left on the old version.
+    pub fn saved(&self, section: &str, value: &Value, answer: &Value) {
         self.0.try_update(|c| {
             if c["config"].is_object() {
-                c["version"] = json!(version);
-                c["config"][section] = value.clone();
+                c["version"] = answer["version"].clone();
+                apply_save(&mut c["config"], section, value, answer);
             }
         });
+    }
+}
+
+/// Puts into `config` what a save of `section` stored: `value` as sent, then what the server stored in another way
+/// (`changed` of the answer: the channels it made, a module it turned on).
+pub fn apply_save(config: &mut Value, section: &str, value: &Value, answer: &Value) {
+    config[section] = value.clone();
+    for (k, stored) in answer["changed"].as_object().into_iter().flatten() {
+        config[k.as_str()] = stored.clone();
+    }
+}
+
+/// [`apply_save`] for the boxes of a form: what was typed while the save ran stays. `sent` is the config that was
+/// saved from.
+pub fn take_changed(boxes: &mut Value, sent: &Value, answer: &Value) {
+    for (k, stored) in answer["changed"].as_object().into_iter().flatten() {
+        let k = k.as_str();
+        let (now, was) = (&mut boxes[k], &sent[k]);
+        let (Some(now), Some(stored)) = (now.as_object_mut(), stored.as_object()) else {
+            if *now == *was {
+                *now = stored.clone();
+            }
+            continue;
+        };
+        let keys: Vec<String> = now.keys().chain(stored.keys()).cloned().collect();
+        for f in keys {
+            if now.get(&f) == was.get(&f) {
+                match stored.get(&f) {
+                    Some(x) => now.insert(f, x.clone()),
+                    None => now.remove(&f),
+                };
+            }
+        }
     }
 }
 
@@ -692,5 +725,28 @@ mod tests {
         assert_eq!(module_off(&c, "catch"), Some("protection"));
         assert_eq!(part_on(&c, "catch"), Some(false));
         assert_eq!(module_on(&c, "Protection"), Some(false));
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_save_takes_in_what_the_server_stored_in_another_way() {
+        let sent = json!({"voice": {"enabled": true, "open": false}, "modules": {"community": false}});
+        let answer = json!({"changed": {
+            "voice": {"enabled": true, "open": false, "creators": [{"channel": "9"}]},
+            "modules": {"community": true},
+        }});
+        let mut orig = sent.clone();
+        super::apply_save(&mut orig, "voice", &sent["voice"], &answer);
+        assert_eq!(orig, answer["changed"]);
+        // "open" was switched on while the save ran: it stays, and the made channel comes in.
+        let mut boxes = sent.clone();
+        boxes["voice"]["open"] = json!(true);
+        super::take_changed(&mut boxes, &sent, &answer);
+        assert_eq!(boxes["voice"], json!({"enabled": true, "open": true, "creators": [{"channel": "9"}]}));
+        assert_eq!(boxes["modules"]["community"], true);
     }
 }

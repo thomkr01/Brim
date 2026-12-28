@@ -1707,9 +1707,13 @@ pub fn Section(
                         // Save bar, and a later section builds on the version this one made.
                         version.try_set(last["version"].as_i64().unwrap_or(0));
                         fixed.extend(last["fixed"].as_array().cloned().unwrap_or_default());
-                        orig.try_update(|o| o[s.as_str()] = cur[s.as_str()].clone());
+                        orig.try_update(|o| crate::modules::apply_save(o, s, &cur[s.as_str()], &last));
+                        // Only then: the boxes are drawn again after each change of them.
+                        if last["changed"].as_object().is_some_and(|c| !c.is_empty()) {
+                            val.try_update(|v| crate::modules::take_changed(v, &cur, &last));
+                        }
                         if let Some(sd) = side {
-                            sd.saved(version.try_get_untracked().unwrap_or(0), s, &cur[s.as_str()]);
+                            sd.saved(s, &cur[s.as_str()], &last);
                         }
                     }
                     last["fixed"] = json!(fixed);

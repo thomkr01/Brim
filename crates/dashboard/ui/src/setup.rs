@@ -952,9 +952,9 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         match api("PUT", &url, Some(body)).await {
                             Ok(v) => {
                                 if let Some(s) = side {
-                                    s.saved(v["version"].as_i64().unwrap_or(0), sec, value);
+                                    s.saved(sec, value, &v);
                                 }
-                                set_path(&mut saved, sec, value.clone());
+                                crate::modules::apply_save(&mut saved, sec, value, &v);
                                 last = v;
                             }
                             // The 2FA prompt: the whole save runs again after it.
