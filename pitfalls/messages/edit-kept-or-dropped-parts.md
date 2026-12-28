@@ -8,6 +8,11 @@ Seen: message limits and logs, permits.
 
 ## Cases
 
+### A copy with only {text} dropped the fields of a log.
+
+A copy of a facts entry replaced the log's fields, so `{text}` (only the description) lost "Status:", "Reason:" and others.
+*Avoid:* a copy that shows `{text}` keeps the fields; test `a_text_frame_keeps_the_fields_of_the_log`.
+
 ### A missing key wiped data.
 
 `write_permits` read a custom permit without `members` as "no members", so an old UI tab or older MCP client that saved a permit cleared everyone listed. *Avoid:* a new list field on a saved object keeps its stored value when the key is missing or `null`; only an explicit list, `[]` too, changes it.

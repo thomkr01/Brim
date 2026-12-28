@@ -34,8 +34,8 @@ pub fn bot_embed(key: &str, stored: Option<&Value>, vars: &[(&str, &str)]) -> Em
 
 /// Lays a saved copy of entry `key` over `embed`: title and text from the copy (filled with the
 /// log's own and with `extra`, the log's values), colour, footer, author and pictures when the
-/// copy sets them. For an entry of facts (`whole`) the copy's fields replace the log's own, else
-/// they are added. Over Discord's limits (4096 text, 6000 in all, 25 fields) the log is sent as
+/// copy sets them. For an entry of facts (`whole`) the copy's fields replace the log's own, unless
+/// it shows `{text}`; else they are added. Over Discord's limits (4096 text, 6000 in all, 25 fields) the log is sent as
 /// built, so an edit never loses a log.
 pub fn over(
     key: &str,
@@ -60,9 +60,10 @@ pub fn over(
     let o = bot_embed(key, Some(stored), &vars);
     // The frame's own lines must not push the log's lines past Discord's 4096: send it as built.
     let text = vars[1].1;
-    let clipped = !text.is_empty()
-        && stored.to_string().contains("{text}")
-        && !o.description.as_deref().is_some_and(|d| d.contains(text));
+    // `{text}` is everything the default shows, so the log's fields stay too.
+    let wraps = stored.to_string().contains("{text}");
+    let clipped =
+        !text.is_empty() && wraps && !o.description.as_deref().is_some_and(|d| d.contains(text));
     if clipped {
         return embed.clone();
     }
@@ -79,7 +80,7 @@ pub fn over(
     }
     e.image = o.image.or(e.image);
     e.thumbnail = o.thumbnail.or(e.thumbnail);
-    if whole {
+    if whole && !wraps {
         e.fields = o.fields;
     } else {
         e.fields.extend(o.fields);
@@ -143,4 +144,26 @@ pub fn security_log(title: &str, key: &str, vars: &[(&str, &str)]) -> crate::Log
         log = log.var(k, v);
     }
     log
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `{text}` is everything the default shows: a frame written as a facts copy keeps the fields.
+    #[test]
+    fn a_text_frame_keeps_the_fields_of_the_log() {
+        let embed = crate::Log::new("Verification", 1).build();
+        let embed = Embed {
+            fields: vec![twilight_model::channel::message::embed::EmbedField {
+                inline: false,
+                name: "Status:".into(),
+                value: "did not verify".into(),
+            }],
+            ..embed
+        };
+        let stored = serde_json::json!({"embeds": [{"title": "{title}", "description": "{text}"}]});
+        let e = over("log.verification.passed", &stored, &embed, &[], true);
+        assert_eq!(e.fields, embed.fields);
+    }
 }
