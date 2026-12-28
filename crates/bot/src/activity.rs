@@ -241,7 +241,7 @@ pub async fn on_reaction(app: &App, r: &ReactionAdd) -> Result<()> {
 }
 
 /// Thread events: remember the parent; a new thread with a blacklisted name is deleted, and
-/// every new thread heats its owner like a message.
+/// every new thread of a person heats its owner like a message.
 pub async fn on_thread(app: &App, t: &Channel) -> Result<()> {
     let (Some(gid), Some(parent)) = (t.guild_id, t.parent_id) else {
         return Ok(());
@@ -260,21 +260,21 @@ pub async fn on_thread(app: &App, t: &Channel) -> Result<()> {
         return Ok(());
     }
     let w = enabled_weights(am);
-    if let Some(reason) = thread_name_hit(app, &cfg, gid, (t, parent, owner), true).await? {
-        return heat_up(
-            app,
-            &cfg,
-            gid,
-            owner,
-            (w.per_blacklisted_word, parent),
-            reason,
-        )
-        .await;
-    }
-    if !am.anti_spam || spam_exempt(app, &cfg, gid, owner, t.id).await? {
+    let (points, reason) = match thread_name_hit(app, &cfg, gid, (t, parent, owner), true).await? {
+        Some(reason) => (w.per_blacklisted_word, reason),
+        None if am.anti_spam && !spam_exempt(app, &cfg, gid, owner, t.id).await? => {
+            (w.base, "Thread spam")
+        }
+        None => return Ok(()),
+    };
+    // Another bot gets no heat, as for its messages. An unread account counts as a person.
+    if crate::verify::given::is_bot(app, owner)
+        .await
+        .unwrap_or(false)
+    {
         return Ok(());
     }
-    heat_up(app, &cfg, gid, owner, (w.base, parent), "Thread spam").await
+    heat_up(app, &cfg, gid, owner, (points, parent), reason).await
 }
 
 /// A rename can add a word after the create passed. An update names no actor and also comes for a
@@ -767,6 +767,37 @@ mod tests {
         assert_eq!(t.calls("Thread deleted"), 0);
         t.exec("DELETE FROM automod_strikes WHERE guild_id BETWEEN $1 AND $1 + 9")
             .await;
+        t.cleanup().await;
+    }
+
+    /// Another bot's thread with a refused name is deleted and logged, never heated.
+    #[tokio::test]
+    async fn another_bot_s_thread_gets_no_heat() {
+        let Some(t) = T::new(757).await else { return };
+        let gid = t.g(0);
+        let cfg = json!({"automod": {"enabled": true, "anti_spam": true,
+            "filters": {"words": {"filter": {"enabled": true}, "strict": ["scam"]}}}});
+        t.server_config(0, t.owner(), cfg).await;
+        let bot = t.base + 5;
+        t.set(|m| {
+            m.bots.push(bot);
+            m.members.insert((gid.get(), bot), vec![]);
+        });
+        on_thread(&t.app, &new_thread(&t, bot, "scam here"))
+            .await
+            .unwrap();
+        for _ in 0..12 {
+            on_thread(&t.app, &new_thread(&t, bot, "hello"))
+                .await
+                .unwrap();
+        }
+        assert_eq!(t.calls("DELETE /channels/41"), 1, "the name still goes");
+        assert_eq!(t.calls("PATCH"), 0, "no timeout");
+        assert_eq!(
+            t.count("SELECT count(*) FROM automod_strikes WHERE guild_id = $1")
+                .await,
+            0
+        );
         t.cleanup().await;
     }
 

@@ -297,7 +297,7 @@ fn member_lock(gid: Id<GuildMarker>, user: Id<UserMarker>) -> Arc<tokio::sync::M
 }
 
 /// A bot account, cached. A failed lookup is tried once more after 2 s.
-async fn is_bot(app: &App, user: Id<UserMarker>) -> Result<bool> {
+pub(crate) async fn is_bot(app: &App, user: Id<UserMarker>) -> Result<bool> {
     if let Some(b) = BOTS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
