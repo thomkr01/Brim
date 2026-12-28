@@ -86,7 +86,7 @@ pub fn Panels(
             }
         })
     });
-    let act = move |url: String, body: Value, done: &'static str, leave: bool| {
+    let act = move |url: String, body: Value, done: &'static str| {
         busy.set(true);
         spawn_local(async move {
             let r = api("POST", &url, Some(body)).await;
@@ -96,9 +96,6 @@ pub fn Panels(
             match r {
                 Ok(_) => {
                     msg.done(done);
-                    if leave {
-                        editing.set(None);
-                    }
                     load()
                 }
                 Err(e) => msg.err(e),
@@ -244,7 +241,7 @@ pub fn Panels(
                         <button class="ghost" disabled=move || busy.get() on:click=move |_| { channel.set(posted.clone()); { opened.set(Some((Some(id), b.clone()))); editing.set(Some((Some(id), b.clone()))) } }>"Edit"</button>
                         <button class="danger" aria-label="delete this panel" disabled=move || busy.get() on:click=move |_| ask(
                             Ask::new("Delete this panel?").text("The message is taken down. The forms stay.").yes("Delete").danger(),
-                            move |_| act(format!("{}/{id}/delete", base()), json!({}), "Deleted.", false))>"Delete"</button>
+                            move |_| act(format!("{}/{id}/delete", base()), json!({}), "Deleted."))>"Delete"</button>
                     </div>
                 </div></li> }
             }).collect_view()}</ul>
