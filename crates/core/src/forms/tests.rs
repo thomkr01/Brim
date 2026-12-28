@@ -884,6 +884,36 @@ async fn a_scheduled_form_keeps_its_opening_when_saved_again() {
     clean(&pool, gid).await;
 }
 
+/// A form opened again after its close time is open: the time that is over goes. One that is saved
+/// while open, in the moment before its close job runs, closes.
+#[tokio::test]
+async fn a_form_opened_after_its_close_time_takes_answers() {
+    let Some((pool, gid)) = db(31).await else {
+        return;
+    };
+    let mut s = staff();
+    s.closes_at = Some(Utc::now() + chrono::TimeDelta::days(1));
+    let id = create(&pool, gid, 9, &s).await.unwrap().unwrap();
+    set(
+        &pool,
+        "UPDATE forms SET closes_at = now() - interval '1 minute' WHERE id = $1",
+        id,
+    )
+    .await;
+    let state = async || {
+        let f = get(&pool, gid, id).await.unwrap().unwrap();
+        (f.open, f.closes_at.is_some())
+    };
+    let setup = get(&pool, gid, id).await.unwrap().unwrap().setup();
+    update(&pool, gid, id, &setup).await.unwrap().unwrap();
+    assert_eq!(state().await, (false, true), "closed on time");
+    let mut again = get(&pool, gid, id).await.unwrap().unwrap().setup();
+    again.open = true;
+    update(&pool, gid, id, &again).await.unwrap().unwrap();
+    assert_eq!(state().await, (true, false), "open");
+    clean(&pool, gid).await;
+}
+
 #[test]
 fn the_dm_embed_option_is_off_unless_set() {
     assert!(!Body::default().dm_embed);

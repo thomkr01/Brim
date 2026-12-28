@@ -711,7 +711,8 @@ pub async fn create(pool: &PgPool, guild: i64, by: i64, s: &Setup) -> Result<Res
     }
     // Off stays off: no open job may turn on a form staff switched off.
     let opens = secs(s.opens_at).filter(|_| s.open);
-    let closes = secs(s.closes_at);
+    // An open form with a close time that is over would refuse everyone.
+    let closes = secs(s.closes_at).filter(|t| !(s.open && *t <= now));
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO forms (guild_id, kind, name, description, open, body, opens_at, closes_at, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
@@ -740,19 +741,23 @@ pub async fn update(pool: &PgPool, guild: i64, id: i64, s: &Setup) -> Result<Res
         return Ok(Err(p));
     }
     let mut tx = pool.begin().await?;
-    let old: Option<Times> = sqlx::query_as(
-        "SELECT opens_at, closes_at FROM forms WHERE id = $1 AND guild_id = $2 FOR UPDATE",
+    let old: Option<(_, _, bool)> = sqlx::query_as(
+        "SELECT opens_at, closes_at, open FROM forms WHERE id = $1 AND guild_id = $2 FOR UPDATE",
     )
     .bind(id)
     .bind(guild)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(old) = old else {
+    let Some((opened, closed, was_open)) = old else {
         return Ok(Ok(false));
     };
     // Off stays off: no open job may turn on a form staff switched off.
     let opens = secs(s.opens_at).filter(|_| s.open);
-    let closes = secs(s.closes_at);
+    // Opened again after its close time: that time is over, else the form says open and refuses
+    // everyone. One that was still open closes now.
+    let passed = |t: &DateTime<Utc>| *t <= now;
+    let closes = secs(s.closes_at).filter(|t| !(s.open && !was_open && passed(t)));
+    let open = open_now(s, now) && !closes.as_ref().is_some_and(passed);
     sqlx::query(
         "UPDATE forms SET kind = $3, name = $4, description = $5, open = $6, body = $7,
            opens_at = $8, closes_at = $9, updated_at = now() WHERE id = $1 AND guild_id = $2",
@@ -762,13 +767,13 @@ pub async fn update(pool: &PgPool, guild: i64, id: i64, s: &Setup) -> Result<Res
     .bind(s.kind.as_str())
     .bind(s.name.trim())
     .bind(&s.description)
-    .bind(open_now(s, now))
+    .bind(open)
     .bind(Json(&s.body))
     .bind(opens)
     .bind(closes)
     .execute(&mut *tx)
     .await?;
-    queue_times(&mut tx, guild, id, old, (opens, closes)).await?;
+    queue_times(&mut tx, guild, id, (opened, closed), (opens, closes)).await?;
     channel::queue(&mut tx, guild, id).await?;
     tx.commit().await?;
     Ok(Ok(true))
