@@ -162,6 +162,9 @@ pub(super) async fn tick(app: &App) -> Result<bool, Fail> {
     if let Err(e) = run(app, &d).await {
         let text = match &e {
             Fail::Refused(t) => t.clone(),
+            _ if d.once && next.is_none() => {
+                "the send failed: a one-time schedule needs saving again".into()
+            }
             _ => "the send failed: Brim will try again at the next run".into(),
         };
         tracing::warn!(%e, rule, "message schedule send failed");
@@ -437,6 +440,40 @@ mod tests {
             }
         }
         assert_eq!(sends(&t, rid).await, 1);
+        t.cleanup().await;
+    }
+
+    /// A one-time run that failed has no next run, so the card does not promise one.
+    #[tokio::test]
+    async fn a_failed_one_time_run_asks_for_a_new_save() {
+        let _one = TICKING.lock().await;
+        let Some(t) = T::new(38).await else { return };
+        let minute = Utc::now().timestamp() / 60 * 60;
+        let at = DateTime::from_timestamp(minute, 0).unwrap();
+        let (date, time) = (
+            at.format("%Y-%m-%d").to_string(),
+            at.format("%H:%M").to_string(),
+        );
+        let line = json!({"kind": "once", "date": date, "time": time});
+        let spec = json!({"tz": "UTC", "start": 0, "lines": [line]});
+        let next = format!("to_timestamp({minute})");
+        let (_, ch, rid) = rule(&t, spec, &next, t.owner() as i64).await;
+        t.set(|m| m.fail_at = Some(format!("POST /channels/{ch}/messages")));
+        for _ in 0..50 {
+            if !tick(&t.app).await.unwrap() {
+                break;
+            }
+        }
+        let issue: Option<String> =
+            sqlx::query_scalar("select issue from message_rules where id = $1")
+                .bind(rid)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            issue.as_deref(),
+            Some("the send failed: a one-time schedule needs saving again")
+        );
         t.cleanup().await;
     }
 }

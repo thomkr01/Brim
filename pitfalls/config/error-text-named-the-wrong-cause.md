@@ -12,6 +12,11 @@ Seen: dashboard server, login and MCP, message limits and logs.
 
 Pressing Verify in the "Confirm it's you" dialog before setting up an authenticator showed `totp not enrolled`; a wrong code showed `invalid code`; a second setup showed `totp already enrolled`. `ApiError::Forbidden` sends its text as is, and the dialog shows it word for word. *Avoid:* a refusal a person reads says what is wrong and what to do, in a sentence (`auth::WRONG_CODE`, `NOT_SET_UP`, `ALREADY_SET_UP`, `NOT_SET_UP_MCP`). Code that reacts to a refusal compares against the constant, never a copied string (`mcp.rs` counts a guess with `auth::WRONG_CODE`). Only the text changed: which codes pass and the lockout are the same. Checked: every `ApiError::Forbidden` in `auth.rs`, `mcp.rs`, `ops.rs` (the Rescue Key refusal "invalid rescue key or code" already says what is wrong and is kept, since `secure.rs` compares it).
 
+### A failed one-time schedule promised a next run.
+
+The claim had stored no next run, and the card still said "Brim will try again at the next run".
+*Avoid:* a text that promises a retry reads what the claim stored; test `a_failed_one_time_run_asks_for_a_new_save`.
+
 ### A Message Builder access refusal answered 400.
 
 The "pings members" and "sends as a webhook" refusals for staff below Trusted Admin were `BadRequest`, so the access matrix could not tell them from bad input. **Rule:** a refusal because of who the caller is answers 403 (`ApiError::Forbidden`). 400 is only for input that is wrong for everyone. The matrix in `tests/e2e/deep.js` runs in CI, and any answer other than 401/403 to a refused user fails it.
