@@ -65,3 +65,7 @@ Channel Setup sent a PUT per edit. Two in flight could arrive in either order, s
 ### Save of a graph during a Hide or Move undid it
 
 The other layout buttons were off while a save ran, the Save of the form was not. *Avoid:* every control that builds on the same stored value is off while it is saved. Test: none, it needs a browser.
+
+### The Discord AutoMod buttons stayed live while their requests ran
+
+Activate all, Delete and "Migrate words" could be pressed again before the answer came. *Avoid:* switch off the buttons that send while a run goes. Test: none, it needs a browser.

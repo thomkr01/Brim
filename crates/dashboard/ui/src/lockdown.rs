@@ -587,7 +587,10 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
     });
     // One request after another, then one reload whatever the answers: a refused switch can still
     // have changed the rule in Discord, and parallel reloads could land out of order.
+    // The buttons that send are off while a run goes: a second press sent everything again.
+    let sending = RwSignal::new(false);
     let calls = move |list: Vec<(&'static str, String, Option<Value>)>| {
+        sending.set(true);
         spawn_local(async move {
             let mut errs = vec![];
             for (method, path, body) in list {
@@ -608,6 +611,7 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
                 Ok(v) => rules.set(v.as_array().cloned().unwrap_or_default()),
                 Err(e) => errs.push(e),
             }
+            sending.try_set(false);
             if errs.is_empty() {
                 msg.clear()
             } else {
@@ -622,15 +626,19 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
         <div class="card"><h2>"Discord built-in AutoMod"</h2><span class="muted">"Brim AutoMod Integration"</span></div>
         <div class="card row">
             <button on:click=move |_| load()>"Refresh"</button>
-            <button class="ghost" title="Turn off every rule that is on" disabled=move || rules.get().iter().all(|r| r["enabled"] != true)
+            <button class="ghost" title="Turn off every rule that is on" disabled=move || sending.get() || rules.get().iter().all(|r| r["enabled"] != true)
                 on:click=move |_| calls(rules.get_untracked().iter().filter(|r| r["enabled"] == true).map(|r| ("POST", format!("/{}/enabled", s(&r["id"])), Some(json!({"enabled": false})))).collect())>"Deactivate"</button>
-            <button class="go" title="Turn on every rule that is off" disabled=move || rules.get().iter().all(|r| r["enabled"] == true)
+            <button class="go" title="Turn on every rule that is off" disabled=move || sending.get() || rules.get().iter().all(|r| r["enabled"] == true)
                 on:click=move |_| calls(rules.get_untracked().iter().filter(|r| r["enabled"] != true).map(|r| ("POST", format!("/{}/enabled", s(&r["id"])), Some(json!({"enabled": true})))).collect())>"Activate"</button>
             <span class="sp"></span>
             <button class="ghost" title="Copy the local word blacklist into a Discord rule that Brim keeps in sync. The local lists stay for thread and reaction names"
+                disabled=move || sending.get()
                 on:click=move |_| ask(Ask::new("Copy your word blacklist into a Discord AutoMod rule?").text("Brim keeps the rule in sync with your lists, which stay for thread and reaction names.").yes("Migrate words"), move |_| {
+                    sending.set(true);
                     spawn_local(async move {
-                        match api("POST", &format!("/api/guilds/{}/discord-rules-migrate-words", g.get_value()), None).await {
+                        let r = api("POST", &format!("/api/guilds/{}/discord-rules-migrate-words", g.get_value()), None).await;
+                        sending.try_set(false);
+                        match r {
                             Ok(_) => { load(); msg.ok("Words migrated."); }
                             Err(e) => msg.err(e),
                         }
@@ -667,7 +675,7 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
                 view! { <div class="card row">
                     <div><h3>{s(&r["name"])}" "
                         // A save approves the rule, so a paused one is renamed only through "Review and approve".
-                        {(r["approved"] != false).then(|| view! { <button class="ghost ib" title="Rename" on:click=move |_| {
+                        {(r["approved"] != false).then(|| view! { <button class="ghost ib" title="Rename" disabled=move || sending.get() on:click=move |_| {
                             let (r3, id4) = (r3.clone(), id4.clone());
                             ask(Ask::new("Rename the rule").input(s(&r3["name"])).yes("Rename"), move |name| {
                                 if !name.trim().is_empty() { let mut v = r3; v["name"] = json!(name); call("PUT", format!("/{id4}"), Some(v)); }
@@ -681,9 +689,9 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
                     {(r["approved"] == false).then(|| { let r4 = r.clone(); view! {
                         <span class="chip warn">"Paused"<crate::common::Tip text="Someone without a permit changed this rule in Discord. Brim ignores its hits until an Owner, Extra Owner, Trusted Admin or a permit with dashboard edit approves it.".to_string() /></span>
                         <button class="go" on:click=move |_| { let r4 = r4.clone(); crate::guard::leave_editors(move || editing.set(Some(r4))) }>"Review and approve"</button> } })}
-                    <button class=if on { "ghost" } else { "go" } on:click=move |_| call("POST", format!("/{id}/enabled"), Some(json!({"enabled": !on})))>{if on { "Deactivate" } else { "Activate" }}</button>
+                    <button class=if on { "ghost" } else { "go" } disabled=move || sending.get() on:click=move |_| call("POST", format!("/{id}/enabled"), Some(json!({"enabled": !on})))>{if on { "Deactivate" } else { "Activate" }}</button>
                     <button class="ghost" on:click=move |_| { let r2 = r2.clone(); if editing.with_untracked(|e| e.as_ref().is_none_or(|e| e["id"] != r2["id"])) { crate::guard::leave_editors(move || editing.set(Some(r2))) } }>"Edit"</button>
-                    <button class="danger" on:click=move |_| { let id3 = id3.clone(); ask(Ask::new("Delete this Discord AutoMod rule?").yes("Delete").danger(), move |_| call("DELETE", format!("/{id3}"), None)) }>"Delete"</button>
+                    <button class="danger" disabled=move || sending.get() on:click=move |_| { let id3 = id3.clone(); ask(Ask::new("Delete this Discord AutoMod rule?").yes("Delete").danger(), move |_| call("DELETE", format!("/{id3}"), None)) }>"Delete"</button>
                 </div> }
             }
         </For>
