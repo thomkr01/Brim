@@ -117,8 +117,9 @@ async fn run(
 }
 
 /// The roles Brim gives or gives back name the new ids: reaction role menus, the roles of forms,
-/// quarantine's saved roles and the roles held for verification. A saved id is a quoted string
-/// in the JSON rows, so a text swap cannot hit another number.
+/// quarantine's saved roles, the roles held for verification, sticky roles and main roles that
+/// wait for a timeout to end. A saved id is a quoted string in the JSON rows, so a text swap
+/// cannot hit another number. A job's payload holds numbers, so it is rebuilt.
 async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -> Result<()> {
     let g = gid.get() as i64;
     for (old, new) in map {
@@ -141,6 +142,11 @@ async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -
         for q in [
             "UPDATE quarantines SET saved_roles = array_replace(saved_roles, $2, $3) WHERE guild_id = $1",
             "UPDATE rr_held_roles SET roles = array_replace(roles, $2, $3) WHERE guild_id = $1",
+            "UPDATE member_roles SET roles = array_replace(roles, $2, $3) WHERE guild_id = $1",
+            "UPDATE scheduled_jobs SET payload = jsonb_set(payload, '{roles}',
+                 to_jsonb(array_replace(ARRAY(SELECT jsonb_array_elements_text(payload->'roles')::bigint), $2, $3)))
+             WHERE guild_id = $1 AND kind = 'restore_main_roles'
+                 AND payload->'roles' @> to_jsonb($2::bigint)",
             "WITH o AS (DELETE FROM rr_picks WHERE guild_id = $1 AND role_id = $2 RETURNING *)
              INSERT INTO rr_picks SELECT post_id, guild_id, user_id, $3 FROM o ON CONFLICT DO NOTHING",
             "WITH o AS (DELETE FROM rr_given WHERE guild_id = $1 AND role_id = $2 RETURNING *)
@@ -321,6 +327,38 @@ mod tests {
         let before = json!({"config_changes": old_ch.to_string()});
         assert_eq!(relink_logs(&mut doc, &before, &map), 1);
         assert_eq!(doc["logging"]["config_changes"], json!(new_ch.to_string()));
+    }
+
+    /// Sticky roles and a waiting main role restore name the role made again.
+    #[tokio::test]
+    async fn a_relink_moves_sticky_roles_and_waiting_restores() {
+        let Some(t) = crate::test_support::T::new(39).await else {
+            return;
+        };
+        let g = t.g(0);
+        let (old, new) = (t.base * 100 + 1, t.base * 100 + 2);
+        t.server_config(0, t.owner(), json!({})).await;
+        t.exec("DELETE FROM member_roles WHERE guild_id = $1").await;
+        t.exec("INSERT INTO member_roles (guild_id, user_id, roles, joined_at) VALUES ($1, 5, ARRAY[$1 * 100 + 1, 9], now())")
+            .await;
+        let job = json!({"user": 5, "roles": [old, 9], "joined_at": 1});
+        let at = crate::app::now_secs() + 3600;
+        brim_core::jobs::enqueue(&t.app.pool, g.get() as i64, "restore_main_roles", job, at)
+            .await
+            .unwrap();
+        relink(&t.app, g, &HashMap::from([(old, new)]), &img(&[old])).await;
+        let kept: Vec<i64> =
+            sqlx::query_scalar("SELECT roles FROM member_roles WHERE guild_id = $1")
+                .bind(g.get() as i64)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, [new as i64, 9]);
+        let waiting = t.take("restore_main_roles").await;
+        assert_eq!(waiting[0].1["roles"], json!([new, 9]));
+        assert_eq!(waiting[0].1["joined_at"], json!(1));
+        t.exec("DELETE FROM member_roles WHERE guild_id = $1").await;
+        t.cleanup().await;
     }
 
     #[tokio::test]
