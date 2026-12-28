@@ -3100,6 +3100,65 @@ async fn a_server_with_a_dangerous_member_role_gets_a_way_out() {
     all_ok(&w.run(one_click()).await);
 }
 
+/// Fix issues on the Lockdown page is Brim's own change: the saved layout takes it.
+#[tokio::test]
+async fn fix_issues_is_taken_into_the_saved_layout() {
+    let Some(w) = World::new(252, json!({"world": "new"})).await else {
+        return;
+    };
+    all_ok(&w.run(one_click()).await);
+    let main = main_role(&w.config().await);
+    let lets = json!({"id": main.to_string(), "type": 0, "allow": SEND.to_string(), "deny": "0"});
+    let body = json!({"name": "leak", "permission_overwrites": [lets]});
+    owner_makes(&w, "channels", body).await;
+    w.st.discord.memo.lock().unwrap().clear();
+    w.sql("delete from server_layouts where guild_id = $1")
+        .await;
+    let s = w.d.state().await;
+    let img = crate::recovery::live_image(w.g, &s["roles"], &s["channels"]);
+    sqlx::query("insert into server_layouts (guild_id, version, image, source, created_by) values ($1, 1, $2, 'capture', 7)")
+        .bind(w.g).bind(sqlx::types::Json(img)).execute(&w.st.db).await.unwrap();
+    let rows = w.overview().await;
+    let fix = rows
+        .iter()
+        .map(|r| &r["fix"])
+        .find(|f| f["setting"] == crate::lockdown::FIX)
+        .unwrap_or_else(|| panic!("no lockdown row: {rows:#?}"));
+    let pick = serde_json::from_value(json!({"shown": [fix["shown"]]})).unwrap();
+    crate::lockdown::fix(
+        State(w.st.clone()),
+        w.s.clone(),
+        Path(w.g),
+        Some(Json(pick)),
+    )
+    .await
+    .unwrap();
+    let saved: sqlx::types::Json<Value> = sqlx::query_scalar(
+        "select image from server_layouts where guild_id = $1 order by version desc limit 1",
+    )
+    .bind(w.g)
+    .fetch_one(&w.st.db)
+    .await
+    .unwrap();
+    let s = w.d.state().await;
+    let live = serde_json::to_value(crate::recovery::live_image(
+        w.g,
+        &s["roles"],
+        &s["channels"],
+    ));
+    let leak = |img: &Value| {
+        let list = img["channels"].as_array().unwrap();
+        list.iter().find(|c| c["name"] == "leak").unwrap()["overwrites"].clone()
+    };
+    assert_eq!(
+        leak(&saved.0),
+        leak(&live.unwrap()),
+        "the layout holds the fix"
+    );
+    w.sql("delete from server_layouts where guild_id = $1")
+        .await;
+}
+
 /// A Repair that only changes the role in Discord saves no settings, and still says what it did.
 #[tokio::test]
 async fn a_repair_of_the_role_alone_goes_to_history() {

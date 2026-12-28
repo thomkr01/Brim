@@ -24,6 +24,12 @@ The section save and the import wrapped `module_channels` in `discord::recording
 
 Auto Setup, the tickets and log setup, a module turned on, the golden channel and an Overview Fix wrote to Discord but not to the saved layout, so Layout Guard flagged Brim's own work. *Avoid:* wrap every setup that writes to Discord in `discord::recording` and call `layout::record_own` after it. It takes in only what the setup wrote (`Touched`), noted only when Discord took the write: a whole channel or role only when it was made or deleted; for an edit only the fields it sent that Discord still has (a field changed by hand since stays a difference); else one overwrite, a moved place, or the settings keys it set. Taking a whole object for a position list or one overwrite saved every change made by hand on it as Brim's (review 2026-12-09). It skips while a push or a protection runs, when the settings get weaker, and when a new serious problem appears, counted per check and what it names. A new setup path must do the same.
 
+### Fix issues on the Lockdown page read as "Changed in Discord"
+
+The Overview row's Fix took its writes into the saved layout, and the same Fix on the Lockdown page did not, so Layout Guard listed Brim's own change.
+*Avoid:* every way into a write records it (`discord::recording`, `layout::record_own`), not only one caller.
+*Check:* `fix_issues_is_taken_into_the_saved_layout` (crates/dashboard/src/auto_setup/runs.rs).
+
 ### Layout Guard took open ticket channels as part of the server layout.
 
 Each open ticket showed as "Made in Discord, not in the layout", and "Save again" wrote it into the layout, so the guard reported it deleted once the ticket closed. A layout image was the whole live channel list; Brim's temporary ticket channels were not told apart.

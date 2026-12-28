@@ -652,7 +652,7 @@ async fn check(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
 }
 
 #[derive(Deserialize, Default)]
-struct FixPick {
+pub(crate) struct FixPick {
     /// Ids of the automatic fixes the page showed: Apply Fix runs only what was reviewed.
     #[serde(default)]
     shown: Vec<String>,
@@ -675,7 +675,7 @@ fn chosen(problems: &[Problem], b: &FixPick) -> Option<Vec<Fix>> {
 
 /// Fix issues: applies every fix the check found. Refused when they are not the ones the page
 /// showed.
-async fn fix(
+pub(crate) async fn fix(
     State(st): State<AppState>,
     s: Sess,
     Path(guild): Path<i64>,
@@ -684,7 +684,13 @@ async fn fix(
     require(&st, &s, guild, Level::Admin, true).await?;
     crate::sections::not_protecting(&st, guild).await?;
     let b = b.map(|b| b.0).unwrap_or_default();
-    run_fixes(&st, &s, guild, &b).await
+    // Brim's own change, not "made in Discord": the saved layout takes it. The Overview row's Fix
+    // is recorded by its caller.
+    let (out, t) = crate::discord::recording(run_fixes(&st, &s, guild, &b)).await;
+    if out.is_ok() {
+        crate::layout::record_own(&st, guild, s.user_id, "Lockdown Fix issues", &t).await;
+    }
+    out
 }
 
 /// Runs what [`chosen`] picks, for Fix issues and the Overview row's Fix. It holds the Channel
