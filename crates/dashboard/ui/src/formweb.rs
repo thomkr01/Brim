@@ -65,6 +65,8 @@ pub fn FormPage(guild: String, form: String) -> impl IntoView {
         spawn_local(async move {
             match call.await {
                 Ok(_) => {
+                    // The fields are drawn again empty, so nothing typed before may stay.
+                    answers.try_set(Map::new());
                     sent.try_set(None);
                     msg.ok("Withdrawn. You can answer again.");
                     load()

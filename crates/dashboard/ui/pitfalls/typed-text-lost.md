@@ -21,6 +21,11 @@ Seen: web app.
 `list` fields show `csv` and save `from_csv`, but Import adds one entry per line, so `hello, world` became two words on the next edit (a phrase filter became two single-word filters).
 *Avoid:* a list that holds an entry with a comma shows one entry per line (the `lines` box). A comma typed into the one-line box still splits the entry.
 
+### A form drawn empty kept the old answers
+
+Withdraw on a website form drew the fields again empty but kept the typed values, and the next Send sent them.
+*Avoid:* clear the values in the same step that draws the fields again.
+
 ### A one-click setup dropped unsaved edits
 
 Logging, Catch and Tickets setups rebuild the form from the server after running, so edits typed before the click vanished, and the fresh version meant the conflict check could not protect them.
