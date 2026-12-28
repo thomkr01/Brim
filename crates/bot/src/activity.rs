@@ -150,7 +150,9 @@ async fn heat_up(
         return Ok(());
     }
     // As for messages: a failed timeout, case or log never skips the strike-cap lockdown.
-    let timed = timeout(app, gid, user, secs, "Automod").await;
+    let call = timeout(app, gid, user, secs, "Automod");
+    let kind = brim_automod::join::Action::Timeout(0);
+    let timed = crate::discord_health::counted(app, gid.get(), kind, call).await;
     match &timed {
         Err(e) => action_failed(app, gid, user.get(), "Timeout", e).await,
         Ok(()) => {

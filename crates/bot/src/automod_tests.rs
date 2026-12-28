@@ -529,6 +529,63 @@ async fn a_refused_native_kick_counts_towards_the_refusal_limit() {
     t.cleanup().await;
 }
 
+/// So does a refused timeout of a heat strike (message or thread) and of a Discord AutoMod rule.
+#[tokio::test]
+async fn a_refused_heat_timeout_counts_towards_the_refusal_limit() {
+    use crate::discord_health::{note, refusing, SERVER_LIMIT};
+    use brim_automod::join::Action;
+    let Some(t) = T::new(760).await else { return };
+    let (gid, user) = (t.g(0), t.base + 6);
+    let cfg = json!({"discord_automod": {"actions": {"77": ["timeout"]}},
+        "automod": {"enabled": true,
+            "filters": {"words": {"filter": {"enabled": true}, "strict": ["scam"]}}}});
+    t.server_config(0, t.owner(), cfg).await;
+    t.set(|m| {
+        m.rules
+            .insert(gid.get(), vec![native_rule(gid.get(), &["x"])]);
+        let live = crate::test_support::Live::new(gid.get(), t.owner(), 0);
+        m.live.insert(gid.get(), live);
+        for u in [5, 6, 7] {
+            m.members.insert((gid.get(), t.base + u), vec![]);
+        }
+    });
+    crate::native::on_guild_create(&t.app, gid).await.unwrap();
+    let timeout = Action::Timeout(0);
+    for _ in 0..SERVER_LIMIT - 3 {
+        note(gid.get(), timeout, &forbidden(&t).await);
+    }
+    let refuse = || t.set(|m| m.fail_writes = Some((0, 1, 403)));
+    let spent = || t.mock.lock().unwrap().fail_writes.is_none_or(|w| w.1 == 0);
+    for u in [t.base + 5, user] {
+        let mut heat = t.app.heat.lock().unwrap();
+        heat.insert((gid.get(), u), (hot(), Default::default()));
+    }
+    refuse();
+    let _ = on_message(&t.app, &post(&t, "100", t.base + 5, "hello"), false).await;
+    assert!(spent(), "the message strike was sent");
+    let thread = serde_json::from_value(json!({
+        "id": "41", "type": 11, "guild_id": gid.to_string(), "parent_id": "7",
+        "owner_id": user.to_string(), "name": "scam here", "newly_created": true,
+        "thread_metadata": {"archived": false, "auto_archive_duration": 60,
+            "archive_timestamp": "2026-01-01T00:00:00.000000+00:00", "locked": false},
+    }))
+    .unwrap();
+    refuse();
+    let _ = crate::activity::on_thread(&t.app, &thread).await;
+    assert!(spent(), "the thread strike was sent");
+    assert!(!refusing(gid.get(), timeout));
+    let hit = serde_json::from_value(json!({
+        "guild_id": gid.to_string(), "action": {"type": 1}, "rule_id": "77",
+        "rule_trigger_type": 1, "user_id": (t.base + 7).to_string(), "content": "x",
+        "matched_keyword": null, "matched_content": null,
+    }))
+    .unwrap();
+    refuse();
+    let _ = crate::native::on_native_hit(&t.app, &hit).await;
+    assert!(refusing(gid.get(), timeout));
+    done(t).await;
+}
+
 /// The error of a call Discord refuses.
 async fn forbidden(t: &T) -> anyhow::Error {
     t.set(|m| m.fail_writes = Some((0, 1, 403)));

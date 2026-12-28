@@ -644,7 +644,8 @@ async fn native_action(
                 if timed_out_just_now(app, gid, uid, secs).await {
                     return Ok(());
                 }
-                timeout(app, gid, uid, secs, "Automod").await?;
+                let call = timeout(app, gid, uid, secs, "Automod");
+                crate::discord_health::counted(app, gid.get(), Action::Timeout(0), call).await?;
             } else if !remove(app, cfg, gid, uid, action).await? {
                 return Ok(());
             }

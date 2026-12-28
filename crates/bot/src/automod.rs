@@ -1216,7 +1216,10 @@ async fn strike_member(
     // A failed timeout or case must not skip the strike-cap lockdown; a failed timeout is returned last.
     let mut failed = None;
     if am.strike.enabled {
-        if let Err(e) = timeout(app, gid, user, act.timeout_ms / 1000, "Automod").await {
+        use crate::discord_health::counted;
+        let call = timeout(app, gid, user, act.timeout_ms / 1000, "Automod");
+        if let Err(e) = counted(app, gid.get(), brim_automod::join::Action::Timeout(0), call).await
+        {
             action_failed(app, gid, user.get(), "Timeout", &e).await;
             failed = Some(e);
         } else {
