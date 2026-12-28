@@ -1228,9 +1228,16 @@ pub async fn give_back(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) ->
     if list.is_empty() {
         return Ok(());
     }
-    let (ok, ..) = crate::give_role::allowed(app, gid, &list, For::Menu).await?;
-    // A failed call must not lose the roles after it: they go back into the row for the next try.
+    // A failed check or call must not lose the roles: they go back into the row for the next try.
     let (mut left, mut failed) = (vec![], None);
+    let ok = match crate::give_role::allowed(app, gid, &list, For::Menu).await {
+        Ok((ok, ..)) => ok,
+        Err(e) => {
+            left = list.iter().map(|r| r.get() as i64).collect();
+            failed = Some(e);
+            vec![]
+        }
+    };
     for r in ok {
         if failed.is_some() {
             left.push(r.get() as i64);

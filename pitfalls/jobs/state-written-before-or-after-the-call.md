@@ -26,6 +26,10 @@ The verification deadline counted a time out before the kick or ban ran. When th
 
 A "once" schedule that waited out a pause was claimed with `last_clock = now()`. The retry a minute later read that as "less than 15 minutes after the last run" and dropped the run. *Avoid:* a limit between two runs does not apply to the retry of one run (`waiting_once`). *Check:* `a_waiting_once_run_is_sent_after_a_short_pause`.
 
+### A row was taken before a read that can fail
+
+The held join question roles were deleted from the table and then judged with reads at Discord. A failed read lost them. *Avoid:* read before the claim, or write the row back on each error after it. *Test:* `held_join_question_roles_stay_when_the_role_check_fails`.
+
 ### A saved draw was never announced after a crash.
 
 The end job saved the winners, then posted them and queued the DMs. A restart between the two left winners nobody was told about, and the retry saw the draw as done. *Avoid:* the save of a result queues its follow-up jobs (announcement, one DM per winner) in the same transaction (`giveaways::save_draw`). A DM job checks that the member is still a winner, and DM jobs run spawned (`scheduler::SPAWNED`), so 100 DMs do not hold back unbans. A cancel drops the end job only when it changed the row, so it never takes the retry from a running draw.

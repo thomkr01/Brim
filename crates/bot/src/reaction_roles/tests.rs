@@ -343,6 +343,28 @@ async fn join_question_roles_wait_until_the_member_verifies() {
     t.cleanup().await;
 }
 
+#[tokio::test]
+async fn held_join_question_roles_stay_when_the_role_check_fails() {
+    let Some(t) = T::new(663).await else { return };
+    t.server_config(0, t.owner(), json!({})).await;
+    let g = t.g(0).get();
+    sqlx::query("INSERT INTO rr_held_roles (guild_id, user_id, roles) VALUES ($1, $2, '{11}')")
+        .bind(g as i64)
+        .bind(USER as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    t.set(|m| m.fail_at = Some(format!("GET /guilds/{g}")));
+    assert!(give_back(&t.app, t.g(0), Id::new(USER)).await.is_err());
+    let held: i64 = sqlx::query_scalar("SELECT count(*) FROM rr_held_roles WHERE guild_id = $1")
+        .bind(g as i64)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(held, 1);
+    t.cleanup().await;
+}
+
 /// 10,000 picks in one server: the queue stays under its bound and answers the rest as busy.
 #[tokio::test]
 async fn a_flood_of_picks_stays_inside_the_queue_bound() {
