@@ -1334,12 +1334,17 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
                 "The quarantine role was deleted in Discord. Use the quarantine role fix first to set up a new one.".into(),
             ));
         }
+        // A push that read a channel before its deny would write the old access back: it waits.
+        let held = crate::channels::hold_shared(&st, guild).await?;
         // Only adds the deny; Backups is not needed to undo a stricter quarantine.
-        let failed = crate::sections::quarantine_channels(&st, guild, role, &c)
-            .await
-            .ok_or_else(|| {
-                ApiError::BadRequest("Brim could not read the server's channels from Discord. Try again in a minute.".into())
-            })?;
+        let failed = crate::sections::quarantine_channels(&st, guild, role, &c).await;
+        crate::channels::release_pushes(held).await;
+        let failed = failed.ok_or_else(|| {
+            ApiError::BadRequest(
+                "Brim could not read the server's channels from Discord. Try again in a minute."
+                    .into(),
+            )
+        })?;
         log_by(&st, &s, guild, &c, None, &format!("denied the quarantine role in every channel from the security score ({failed} failed)"))
         .await;
         return Ok(Json(json!({"ok": true, "failed": failed})));
@@ -1876,6 +1881,9 @@ async fn setup_fix(
     let done = |v: Value| Ok(Some(Json(v)));
     match setting {
         QUARANTINE_ROLE => {
+            // As above: a push waits, or it writes the old access back.
+            let held = crate::channels::hold_shared(st, guild).await?;
+            let saved = async {
             // A picked or taken-over role loses its permissions: back it up first.
             let l = live(st, guild, &config).await?;
             let backup = backup(st, guild, &l).await?;
@@ -1900,6 +1908,10 @@ async fn setup_fix(
                 return Err(ApiError::BadRequest("Brim made the quarantine role, but could not read the server's channels from Discord to deny it there. Press Fix again in a minute.".into()));
             };
             done(json!({"ok": true, "version": version, "failed": failed, "backup": backup}))
+            }
+            .await;
+            crate::channels::release_pushes(held).await;
+            saved
         }
         CATCH_CHANNEL => {
             // Makes a new channel only: nothing to back up.

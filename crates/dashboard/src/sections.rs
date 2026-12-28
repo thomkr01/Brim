@@ -1475,6 +1475,20 @@ pub(crate) async fn voice_channels(
 pub(crate) struct Held(Option<sqlx::Transaction<'static, sqlx::Postgres>>);
 
 impl Held {
+    /// Channel Setup's draft lock, shared: a running push waits, other setups do not.
+    async fn drafts(&mut self, guild: i64) -> Result<(), ApiError> {
+        let Some(tx) = self.0.as_mut() else {
+            return Ok(());
+        };
+        let shared = "select pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))";
+        match try_lock(tx, shared, &format!("channel_drafts:{guild}")).await? {
+            true => Ok(()),
+            false => Err(ApiError::Busy(
+                "another Channel Setup change is running; try again in a moment",
+            )),
+        }
+    }
+
     async fn log(&mut self, guild: i64) -> Result<(), ApiError> {
         let busy = "the log channels are being made already; reload in a moment";
         self.alone(format!("log_setup:{guild}"), busy).await
@@ -1727,14 +1741,9 @@ async fn hold(
     not_protecting(st, guild).await?;
     let mut held = Held(Some(st.db.begin().await?));
     let locked = async {
+        held.drafts(guild).await?;
         let tx = held.0.as_mut().expect("just made");
-        let shared = "select pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))";
         let alone = "select pg_try_advisory_xact_lock(hashtextextended($1, 0))";
-        if !try_lock(tx, shared, &format!("channel_drafts:{guild}")).await? {
-            return Err(ApiError::Busy(
-                "another Channel Setup change is running; try again in a moment",
-            ));
-        }
         if voice && !try_lock(tx, alone, &format!("voice_setup:{guild}")).await? {
             return Err(ApiError::Busy(
                 "Voice channels are being set up in another tab; reload in a moment",
@@ -1755,12 +1764,14 @@ async fn hold(
     held.or_done(locked).await
 }
 
-/// One log channel setup at a time per server: two at once made each channel twice. The version is
-/// read again under the lock, before any Discord call. Held until the caller's commit, then ended
-/// with [`Held::done`].
+/// One log channel setup at a time per server: two at once made each channel twice. A Channel Setup
+/// push waits, or it would put back the access of a log category made private. The version is read
+/// again under the locks, before any Discord call. Held until the caller's commit, then ended with
+/// [`Held::done`].
 pub(crate) async fn log_lock(st: &AppState, guild: i64, expected: i32) -> Result<Held, ApiError> {
     let mut held = Held(Some(st.db.begin().await?));
     let locked = async {
+        held.drafts(guild).await?;
         held.log(guild).await?;
         match store::current(&st.db, guild).await?.0 {
             cur if cur == expected => Ok(()),
@@ -3532,6 +3543,19 @@ mod tests {
             .unwrap();
         made.unwrap();
         assert_eq!(c["tickets"]["category"], "21 22");
+    }
+
+    /// A Channel Setup push waits while the log channels are set up.
+    #[tokio::test]
+    async fn a_push_waits_for_the_log_channel_setup() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_968_000_000).await else {
+            return;
+        };
+        let version = store::current(&st.db, g).await.unwrap().0;
+        let held = log_lock(&st, g, version).await.unwrap();
+        let push = crate::channels::hold_pushes(&st, g).await.map(drop);
+        held.done().await;
+        assert!(matches!(push, Err(ApiError::Busy(_))), "{push:?}");
     }
 
     /// Auto Setup and "Set up log channels" never make the log channels beside each other.
