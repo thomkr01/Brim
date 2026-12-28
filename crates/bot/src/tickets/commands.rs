@@ -1277,6 +1277,40 @@ mod tests {
         }
     }
 
+    /// A file on `ticketnote` is not lost with the command: the note carries it (here as a link,
+    /// as the copy fails). In a DM ticket the command stays, as it holds the file.
+    #[tokio::test]
+    async fn a_file_on_a_ticket_note_is_kept() {
+        let Some(t) = crate::test_support::T::new(793).await else {
+            return;
+        };
+        let mut msg = ticket_place(&t, json!({})).await;
+        msg.attachments = vec![
+            serde_json::from_value(json!({"id": "3", "filename": "shot.png",
+            "size": 10, "url": "http://127.0.0.1:1/shot.png", "proxy_url": "http://127.0.0.1:1/x"}))
+            .unwrap(),
+        ];
+        let (gid, ch) = (t.g(0), msg.channel_id);
+        let log = Id::new(gid.get() + 9);
+        let delete = format!("DELETE /channels/{ch}/messages/5");
+        let mut here = Here {
+            number: 1,
+            user: Some(Id::new(9)),
+            panel: None,
+        };
+        let r = workflow::note(&t.app, gid, &here, &msg, "see this", None).await;
+        assert!(r.unwrap().is_ok());
+        assert_eq!(t.calls("shot.png) (not copied"), 1, "the note has the link");
+        assert_eq!(t.calls(&delete), 0);
+        // In a panel ticket the member reads the channel: the command goes.
+        here.panel = Some("p".into());
+        let r = workflow::note(&t.app, gid, &here, &msg, "see this", Some(log)).await;
+        assert!(r.unwrap().is_ok());
+        assert_eq!(t.calls("shot.png) (not copied"), 2);
+        assert_eq!(t.calls(&delete), 1);
+        t.cleanup().await;
+    }
+
     /// A data delete leaves an open ticket with `user_id = 0`: nothing reaches a member, and every
     /// close still takes the channel.
     #[tokio::test]

@@ -201,17 +201,28 @@ pub(crate) async fn note(
     if text.is_empty() {
         return Ok(Err("reply.ticket.note_empty".into()));
     }
+    let to = note_target(here, m.channel_id, log);
+    // Copied before the delete: the command holds the only copy of a file.
+    let (files, linked) = match to {
+        Some(_) => download(app, &m.attachments).await,
+        None => Default::default(),
+    };
     // The member reads a panel ticket's channel: take the command (with its text) away first,
-    // also when the note is refused below.
-    let gone = app.http.delete_message(m.channel_id, m.id).await;
-    let Some(to) = note_target(here, m.channel_id, log) else {
+    // also when the note is refused below. A linked file lives on the command, so in a DM ticket,
+    // which the member does not read, that one stays.
+    let gone = match here.panel.is_none() && !linked.is_empty() {
+        true => Ok(()),
+        false => app.http.delete_message(m.channel_id, m.id).await.map(drop),
+    };
+    let Some(to) = to else {
         return Ok(Err(if gone.is_ok() {
             "reply.ticket.note_no_log_deleted".into()
         } else {
             "reply.ticket.note_no_log_kept".into()
         }));
     };
-    if let Err(e) = post_note(app, gid, here, m.channel_id, &m.author, text, to).await {
+    let body = (text, files.as_slice(), linked.as_slice());
+    if let Err(e) = post_note(app, gid, here, m.channel_id, &m.author, body, to).await {
         // In a DM ticket the log is this channel: no answer would arrive either.
         if here.panel.is_none() {
             return Err(e);
@@ -253,7 +264,7 @@ pub(crate) async fn note_form(
     let Some(to) = note_target(here, ch, log) else {
         return Ok(Err("reply.ticket.note_no_log".into()));
     };
-    post_note(app, gid, here, ch, staff, text, to).await?;
+    post_note(app, gid, here, ch, staff, (text, &[], &[]), to).await?;
     Ok(Ok(Some("reply.ticket.note_saved".into())))
 }
 
@@ -275,7 +286,7 @@ async fn post_note(
     here: &Here,
     ch: Id<ChannelMarker>,
     staff: &User,
-    text: &str,
+    (text, files, linked): (&str, &[Attachment], &[&Uploaded]),
     to: Id<ChannelMarker>,
 ) -> Result<()> {
     let title = format!("{TICKET} Staff Note");
@@ -286,7 +297,8 @@ async fn post_note(
             format!("#{} <#{ch}>", here.number),
         ));
     }
-    say(app, to, e.build()).await?;
+    let e = attachment_fields(e, linked.iter().copied());
+    send_files(app, to, "", &[e.build()], true, files).await?;
     event(app, gid, here.number, Some(staff.id), "note", json!({})).await;
     Ok(())
 }

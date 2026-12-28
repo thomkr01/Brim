@@ -8,6 +8,10 @@ Seen: Message Builder.
 
 ## Cases
 
+### A command with a file was deleted before the file was copied.
+
+`ticketnote` deleted the staff message and posted a note with its text only, so an attached file, which only that message held, was lost. *Avoid:* copy the files first, and keep the message when one could only be linked and the member does not read the channel. Test: `a_file_on_a_ticket_note_is_kept`.
+
 ### A copy found gone kept the list's "Sent" mark
 
 An edit of a copy that was deleted in Discord cleared only the row of the Sent log. The message still pointed at the copy, and no later step could clear the mark.

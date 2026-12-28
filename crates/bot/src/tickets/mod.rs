@@ -459,13 +459,26 @@ async fn send(
     one: &[Embed],
     frame: bool,
 ) -> Result<()> {
+    send_files(app, ch, text, one, frame, &[]).await
+}
+
+/// [`send`] with files on the message.
+async fn send_files(
+    app: &App,
+    ch: Id<ChannelMarker>,
+    text: &str,
+    one: &[Embed],
+    frame: bool,
+    files: &[Attachment],
+) -> Result<()> {
     let framed = if frame {
         crate::reply::command_reply(app, false, text, one).await
     } else {
         None
     };
     let (text, embeds) = framed.as_ref().map_or((text, one), |f| (&f.0, &f.1));
-    let mut post = app.http.create_message(ch).content(text).embeds(embeds);
+    let post = app.http.create_message(ch).content(text).embeds(embeds);
+    let mut post = post.attachments(files);
     if let Some(to) = crate::cmdcfg::reply_to(ch) {
         post = post.reply(to).fail_if_not_exists(false);
     }
