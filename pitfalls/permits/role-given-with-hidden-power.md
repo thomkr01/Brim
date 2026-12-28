@@ -39,3 +39,8 @@ Onboarding answers, linked roles and server subscription or purchase roles are g
 ### Picking an existing role took it from its members with no word.
 
 The next sync takes the Staff role from everyone who is not staff. *Avoid:* the switch asks first with the live count (`GET /staff-role?pick=`, members who hold it and are not staff).
+
+### The verification and quarantine channel pair was refused from one side
+
+Only a change of the quarantine channel was checked. The verification page could pick that same channel.
+*Avoid:* `sections::channels_apart` runs on the whole config of a save, a rollback and an import. Test: `the_verification_and_quarantine_channel_stay_apart`.

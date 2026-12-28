@@ -1670,6 +1670,25 @@ pub(crate) async fn run_locks(
     held.or_done(alone).await
 }
 
+const SAME_CHANNEL: &str =
+    "The verification channel cannot be the quarantine channel too. Pick another channel.";
+
+/// The verification channel and the quarantine channel are two channels. A change that makes them
+/// one is refused from both sides; a pair that is stored so already stays.
+pub(crate) fn channels_apart(new: &Value, old: &Value) -> Result<(), ApiError> {
+    let pair = |c: &Value| {
+        (
+            own(&c["verification"]["channel"]),
+            own(&c["antinuke"]["quarantine_channel"]),
+        )
+    };
+    let (verification, quarantine) = pair(new);
+    if verification.is_some() && verification == quarantine && pair(new) != pair(old) {
+        return Err(ApiError::BadRequest(SAME_CHANNEL.into()));
+    }
+    Ok(())
+}
+
 /// The quarantine channel changed: the new one must be a text channel of this server and not the
 /// verification channel. It gets its shape and at least [`QCHAN_SLOWMODE`] seconds of slowmode,
 /// and the channel before it gets the full deny (a deleted one is skipped).
@@ -1687,9 +1706,7 @@ async fn quarantine_moved(
     };
     if let Some(new) = qc(config) {
         if own(&config["verification"]["channel"]).as_deref() == Some(new.as_str()) {
-            return Err(ApiError::BadRequest(
-                "The verification channel cannot be the quarantine channel too. Pick another channel.".into(),
-            ));
+            return Err(ApiError::BadRequest(SAME_CHANNEL.into()));
         }
         let c = st
             .discord

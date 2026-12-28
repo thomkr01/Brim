@@ -1025,6 +1025,9 @@ pub(crate) async fn section_into(
     let (min, step_up) = access::change_bar(section, &config[section], &value, config);
     require(st, s, guild, min, step_up).await?;
     section_ok(st, guild, section, &value, &config[section]).await?;
+    let mut after = config.clone();
+    after[section] = value.clone();
+    crate::sections::channels_apart(&after, config)?;
     // Turning a part on (the wizard's recommended setup, a part switch, its page) turns its module
     // on too, so one switch shows what runs. That needs the module switch's bar as well.
     let module = brim_core::sections::module_to_turn_on(
@@ -1533,6 +1536,7 @@ pub async fn rollback(
             })?;
     }
     web_mode_ok(&old, &now)?;
+    crate::sections::channels_apart(&old, &now)?;
     let cur = {
         let mut c = st.db.acquire().await?;
         store::read_permits(&mut c, guild).await?
@@ -2114,6 +2118,7 @@ pub async fn import(
     let (min, step_up) = import_bar(&new, &now);
     let level = require(&st, &s, guild, min, step_up).await?;
     web_mode_ok(&new, &now)?;
+    crate::sections::channels_apart(&new, &now)?;
     for k in access::SECTIONS
         .iter()
         .filter(|k| new.get(**k) != now.get(**k))
@@ -4011,6 +4016,55 @@ pub(crate) mod g3_handler_tests {
             .execute(&st.db)
             .await
             .unwrap();
+        cleanup(&st, g).await;
+    }
+
+    /// The verification channel and the quarantine channel stay two channels, from both sides.
+    #[tokio::test]
+    async fn the_verification_and_quarantine_channel_stay_apart() {
+        let Some((mut st, s, g)) = setup(9_779_500_000).await else {
+            return;
+        };
+        const CH: &str = "323456789012345678";
+        let app = axum::Router::new()
+            .route(
+                &format!("/guilds/{g}/channels"),
+                axum::routing::get(|| async { Json(json!([{"id": CH, "type": 0}])) }),
+            )
+            .route(
+                &format!("/guilds/{g}/roles"),
+                axum::routing::get(|| async { Json(json!([])) }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        for (v, stored, section, value) in [
+            (
+                1,
+                json!({"antinuke": {"quarantine_channel": CH}}),
+                "verification",
+                json!({"channel": CH}),
+            ),
+            (
+                2,
+                json!({"verification": {"channel": CH}}),
+                "antinuke",
+                json!({"quarantine_channel": CH}),
+            ),
+        ] {
+            put_version(&st, g, v, stored).await;
+            let r = put_section(
+                State(st.clone()),
+                s.clone(),
+                Path((g, section.to_string())),
+                body(json!({"expected_version": v, "value": value})),
+            )
+            .await;
+            assert!(
+                matches!(&r, Err(ApiError::BadRequest(e)) if e.contains("cannot be the quarantine channel")),
+                "{section}: {r:?}"
+            );
+        }
         cleanup(&st, g).await;
     }
 
