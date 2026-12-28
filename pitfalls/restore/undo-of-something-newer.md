@@ -3,7 +3,7 @@
 When: You undo a ban, timeout, role, name or permission later than the action.
 Do: Read the live value and undo only if it is still the one that the action left. Every new ban, unban or timeout drops the older pending job. Undo newest first, with a stable order.
 Why: The undo trusted the moment at which it was planned.
-Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Check: `tools/role-take-check.mjs` fails when a role is taken for good and the saved copy keeps it. The rest has no check, because each test covers one case.
 Seen: restore and undo.
 
 ## Cases

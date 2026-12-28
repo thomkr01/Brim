@@ -3,7 +3,7 @@
 When: You change how Channel Setup keeps a draft, a push or the live read, or add a Fix.
 Do: Tag each stored read with its push mark. Read the draft again while a push waits and when it ends. Join payloads with `push_queue::merged`. Answer `Conflict` before any other check. Set `Item.clean` for a full access.
 Why: A push changes the server while three places keep an older copy.
-Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Check: `tools/push-lock-check.mjs` fails on a dashboard function that writes channel permissions outside the draft lock. The rest has no check, because each test covers one case.
 Seen: Channel Setup and Auto Setup, panic mode and lockdown.
 
 ## Cases

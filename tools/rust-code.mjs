@@ -54,8 +54,8 @@ function* files(dir) {
 }
 
 /** Each source file as { rel, code, bare, fns }: `code` has comments and test modules blanked, `bare` strings too. */
-export function sources(root) {
-  const read = CRATES.flatMap((c) => [...files(path.join(root, 'crates', c, 'src'))]).map((f) => [f, fs.readFileSync(f, 'utf8')]);
+export function sources(root, crates = CRATES) {
+  const read = crates.flatMap((c) => [...files(path.join(root, 'crates', c, 'src'))]).map((f) => [f, fs.readFileSync(f, 'utf8')]);
   // A file that is a test module by its declaration: `#[cfg(test)] mod x;`.
   const testFiles = new Set();
   for (const [f, s] of read) {
