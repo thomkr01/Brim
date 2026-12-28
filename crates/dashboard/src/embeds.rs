@@ -772,22 +772,8 @@ async fn new_channel(
             "a channel name is 1 to 100 characters".into(),
         ));
     }
-    let id = crate::channels::create_one(
-        st.clone(),
-        s.clone(),
-        guild,
-        name.to_string(),
-        b.parent,
-        b.staff_only,
-    )
-    .await?;
-    audit(
-        &st,
-        &s,
-        guild,
-        format!("made the channel <#{id}> from Custom messages"),
-    )
-    .await?;
+    let id =
+        crate::channels::create_one(st, s, guild, name.to_string(), b.parent, b.staff_only).await?;
     Ok(Json(json!({"id": id})))
 }
 
