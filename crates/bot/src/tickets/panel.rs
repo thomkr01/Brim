@@ -651,7 +651,7 @@ async fn staff_button(
     let cfg = app.cfg(gid.get()).await?;
     let ch = i.channel.as_ref().map(|c| c.id);
     let here = match ch {
-        Some(ch) => ticket_here(app, &cfg.tickets, gid, ch).await?,
+        Some(ch) => ticket_here(app, gid, ch).await?,
         None => None,
     };
     let (Some(ch), Some(here)) = (ch, here) else {

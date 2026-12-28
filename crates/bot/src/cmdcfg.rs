@@ -229,7 +229,7 @@ pub async fn prefix(
     }
     let pass = |rest| Ok(Some((Some(rest), Run::default())));
     let in_ticket = TICKET_WORDS.contains(&word.as_str())
-        && crate::tickets::in_ticket(app, cfg, gid, m.channel_id).await?;
+        && crate::tickets::in_ticket(app, gid, m.channel_id).await?;
     let Some(name) = canonical(&word, in_ticket) else {
         return pass(rest);
     };

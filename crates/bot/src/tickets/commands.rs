@@ -60,7 +60,7 @@ pub async fn on_message(
         if m.content.trim().is_empty() && m.attachments.is_empty() {
             return Ok(false);
         }
-        let Some(here) = ticket_here(app, &cfg.tickets, gid, m.channel_id).await? else {
+        let Some(here) = ticket_here(app, gid, m.channel_id).await? else {
             return Ok(false);
         };
         if here.panel.is_some() {
@@ -89,7 +89,7 @@ pub async fn on_message(
     let Some(admin) = ticket_word(w) else {
         return Ok(false);
     };
-    let ticket = ticket_here(app, &cfg.tickets, gid, m.channel_id).await?;
+    let ticket = ticket_here(app, gid, m.channel_id).await?;
     if TICKET_ONLY.contains(&w) && ticket.is_none() {
         return Ok(false);
     }
@@ -1333,15 +1333,32 @@ mod tests {
             "INSERT INTO tickets (guild_id, number, user_id, channel_id) VALUES ($1, 1, 5, $1 + 4)",
         )
         .await;
-        let cfg = t.app.cfg(gid.get()).await.unwrap();
         // Discord leaves the channel outside any category.
         let mut info = t.app.guilds.lock().unwrap().remove(&gid).unwrap();
         std::sync::Arc::get_mut(&mut info).unwrap().parents.clear();
         t.app.guilds.lock().unwrap().insert(gid, info);
-        let here = super::super::ticket_here(&t.app, &cfg.tickets, gid, ch)
-            .await
-            .unwrap();
+        let here = super::super::ticket_here(&t.app, gid, ch).await.unwrap();
         assert_eq!(here.map(|h| h.number), Some(1));
+        t.cleanup().await;
+    }
+
+    /// The Ticket category changed (or the channel was moved): the open DM ticket stays one, and
+    /// after the first read a message elsewhere costs no query.
+    #[tokio::test]
+    async fn a_dm_ticket_stays_one_when_the_ticket_category_changes() {
+        let Some(t) = crate::test_support::T::new(786).await else {
+            return;
+        };
+        let msg = ticket_place(&t, json!({"category": "999999"})).await;
+        let (gid, ch) = (t.g(0), msg.channel_id);
+        t.exec(
+            "INSERT INTO tickets (guild_id, number, user_id, channel_id) VALUES ($1, 1, 5, $1 + 4)",
+        )
+        .await;
+        assert!(super::super::in_ticket(&t.app, gid, ch).await.unwrap());
+        t.exec("DELETE FROM tickets WHERE guild_id = $1").await;
+        let other = super::super::may_be_ticket(&t.app, gid, Id::new(t.base + 77));
+        assert!(!other.await.unwrap());
         t.cleanup().await;
     }
 
@@ -1355,7 +1372,7 @@ mod tests {
         t.exec("INSERT INTO tickets (guild_id, number, user_id, channel_id, source, panel) VALUES ($1, 1, 5, $1 + 4, 'panel', 'p')").await;
         t.set(|m| m.fail_channels = vec![700]);
         let cfg = t.app.cfg(gid.get()).await.unwrap();
-        let here = super::super::ticket_here(&t.app, &cfg.tickets, gid, msg.channel_id)
+        let here = super::super::ticket_here(&t.app, gid, msg.channel_id)
             .await
             .unwrap()
             .unwrap();

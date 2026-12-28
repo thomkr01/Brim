@@ -25,6 +25,10 @@ Nothing noticed a catch channel deleted in Discord: no Overview row and no fix, 
 
 `panel::open` and `public::ensure` used the saved category id as is, so after staff deleted it every create failed with a vague error. *Avoid:* as in "A saved id can point at something deleted": `tickets::channel_live` (cache, then Discord, only 10003 is gone) before using a panel category, else the ticket category through `ensure_category`, which `public::ensure` also calls.
 
+### A new Ticket category setting left every open DM ticket without relay and commands.
+
+`ticket_here` took a DM row only when the channel sat in today's category, so a saved setting decided what an existing channel is. *Avoid:* the ticket's row decides; an in-memory set of open ticket channels keeps other messages free of a query (`may_be_ticket`). Test: `a_dm_ticket_stays_one_when_the_ticket_category_changes`.
+
 ### A role id saved in the config can point at a role deleted in Discord.
 
 Auto Setup and Create Member role made a Member role only when the main-role list was empty. A deleted main role kept its dead id, so no Member role was made, the Overview "Main roles" check passed, "Move to main roles" stopped with "none of the main roles exist any more", and the same dead id as verification role gave members who passed the captcha no role.

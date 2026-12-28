@@ -6,6 +6,10 @@ use brim_core::{permits, sections::TicketsCfg};
 use brim_logging::embed::{avatar, clip, Log, BLUE, GREEN, ORANGE, RED};
 use brim_logging::emoji::{TICKET, TICKET_BLOCK, TICKET_NEW, TICKET_REPLY};
 use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{LazyLock, Mutex, MutexGuard},
+};
 use twilight_model::{
     application::interaction::{Interaction, InteractionData},
     channel::{
@@ -483,11 +487,10 @@ pub(crate) fn words() -> impl Iterator<Item = &'static str> {
 /// Whether `ch` holds an open ticket, where `r`, `c` and `s` mean the ticket commands.
 pub(crate) async fn in_ticket(
     app: &App,
-    cfg: &crate::app::GuildCfg,
     gid: Id<GuildMarker>,
     ch: Id<ChannelMarker>,
 ) -> Result<bool> {
-    Ok(ticket_here(app, &cfg.tickets, gid, ch).await?.is_some())
+    Ok(ticket_here(app, gid, ch).await?.is_some())
 }
 
 /// A server the bot is in, for embed footers and the server menu.
@@ -713,24 +716,47 @@ pub(crate) struct Here {
     pub(crate) panel: Option<String>,
 }
 
-/// The open ticket in this channel. Without panels only channels in the ticket category, or in no
-/// category (Discord moves a channel there when its category is deleted), are looked up, so other
-/// messages cost no query.
+/// The channels of the open tickets by server, so a message in any other channel costs no query.
+/// The flag: the rows from before this start are read. A closed ticket's channel stays and costs
+/// one query that finds no row.
+static TICKET_CHANNELS: LazyLock<Mutex<Channels>> = LazyLock::new(Default::default);
+type Channels = HashMap<u64, (bool, HashSet<u64>)>;
+
+fn ticket_channels() -> MutexGuard<'static, Channels> {
+    TICKET_CHANNELS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Call before a ticket row gets the channel `ch`.
+fn note_ticket_channel(gid: Id<GuildMarker>, ch: u64) {
+    ticket_channels().entry(gid.get()).or_default().1.insert(ch);
+}
+
+async fn may_be_ticket(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) -> Result<bool> {
+    if let Some((true, set)) = ticket_channels().get(&gid.get()) {
+        return Ok(set.contains(&ch.get()));
+    }
+    let open: Vec<i64> = sqlx::query_scalar(
+        "SELECT channel_id FROM tickets
+         WHERE guild_id = $1 AND closed_at IS NULL AND channel_id IS NOT NULL",
+    )
+    .bind(gid.get() as i64)
+    .fetch_all(&app.pool)
+    .await?;
+    let mut all = ticket_channels();
+    let (read, set) = all.entry(gid.get()).or_default();
+    *read = true;
+    set.extend(open.into_iter().map(|c| c as u64));
+    Ok(set.contains(&ch.get()))
+}
+
+/// The open ticket in this channel. The ticket's row decides, not the channel's category: the
+/// category setting and the channel's place can change while the ticket is open.
 async fn ticket_here(
     app: &App,
-    t: &TicketsCfg,
     gid: Id<GuildMarker>,
     ch: Id<ChannelMarker>,
 ) -> Result<Option<Here>> {
-    let ours = match app.channel_scope(gid, ch).await?.1 {
-        Some(parent) => {
-            t.category == Some(parent) || t.panels.iter().any(|p| p.category == Some(parent))
-        }
-        None => t.category.is_some(),
-    };
-    // shortcut: a panel ticket left open after every panel was removed is no longer found here
-    // (deleting its channel still closes it); keep a set of open ticket channels if that matters.
-    if !ours && t.panels.is_empty() {
+    if !may_be_ticket(app, gid, ch).await? {
         return Ok(None);
     }
     let row: Option<(i32, i64, Option<String>)> = sqlx::query_as(
@@ -740,8 +766,6 @@ async fn ticket_here(
     .bind(gid.get() as i64)
     .fetch_optional(&app.pool)
     .await?;
-    // A panel ticket stays one when its panel's category changes later.
-    let row = row.filter(|r| ours || r.2.is_some());
     Ok(row.map(|(number, u, panel)| Here {
         number,
         user: Id::new_checked(u as u64),
@@ -782,6 +806,7 @@ async fn bind(
     user: Id<UserMarker>,
     kind: &str,
 ) -> Result<bool> {
+    note_ticket_channel(gid, ch.get());
     let bound = sqlx::query(
         "UPDATE tickets SET channel_id = $3, status = 'open', kind = NULLIF($5, '')
          WHERE guild_id = $1 AND number = $2 AND user_id = $4 AND status = 'creating'",
@@ -1044,9 +1069,10 @@ pub async fn on_channel_delete(
 /// A restore made ticket channels again (`map`: old id to new id). A ticket that ended only because
 /// its channel was deleted (no one closed it) opens again in the new channel, and its member and the
 /// server's owner are told. A ticket that staff closed stays closed (owner decision 2026-12-09).
-pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &std::collections::HashMap<u64, u64>) {
+pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) {
     let mut opened: Vec<(i64, u64)> = vec![];
     for (old, new) in map {
+        note_ticket_channel(gid, *new);
         let r: Result<Option<i64>, _> = sqlx::query_scalar(
             "UPDATE tickets SET channel_id = $3, status = 'open', closed_at = NULL, last_activity_at = now()
              WHERE guild_id = $1 AND channel_id = $2 AND status = 'closed' AND closed_by IS NULL
