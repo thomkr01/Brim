@@ -190,13 +190,18 @@ impl Logger {
     /// and open threads, so later changes can be told from the first sight.
     pub fn seed(&mut self, g: &Guild) {
         self.tiers.insert(g.id, u8::from(g.premium_tier));
-        self.events.retain(|_, (guild, _)| *guild != g.id);
+        self.forget_events(|_, guild| guild == g.id);
         for e in &g.guild_scheduled_events {
             self.remember_event(g.id, e.id, &e.name);
         }
         for t in g.threads.iter().filter(|t| !archived(t)) {
             self.note_thread(t.id, false);
         }
+    }
+
+    fn forget_events(&mut self, gone: impl Fn(Id<ScheduledEventMarker>, Id<GuildMarker>) -> bool) {
+        self.events.retain(|id, (guild, _)| !gone(*id, *guild));
+        self.event_order.retain(|id| self.events.contains_key(id));
     }
 
     fn remember_event(&mut self, guild: Id<GuildMarker>, id: Id<ScheduledEventMarker>, name: &str) {
@@ -650,6 +655,15 @@ impl Logger {
                 if old.as_ref().is_some_and(|c| c.content == msg.content) {
                     return None;
                 }
+                // With no copy, a pin or a late link preview shows only by the missing edit time. An
+                // app can change its message without one.
+                if old.is_none()
+                    && msg.edited_timestamp.is_none()
+                    && msg.webhook_id.is_none()
+                    && msg.application_id.is_none()
+                {
+                    return None;
+                }
                 let embeds = !msg.embeds.is_empty() || old.as_ref().is_some_and(|c| c.embeds > 0);
                 if embeds && cfg.ignore_embeds {
                     return None;
@@ -683,7 +697,7 @@ impl Logger {
                 None
             }
             Event::GuildScheduledEventDelete(e) => {
-                self.events.remove(&e.id);
+                self.forget_events(|id, _| id == e.id);
                 None
             }
             Event::GuildScheduledEventUserAdd(v) => {
@@ -1696,6 +1710,46 @@ mod tests {
         };
         logger.handle(G, &ignoring, &del, now);
         assert!(logger.flush(now + HOLD).is_empty());
+    }
+
+    /// Discord sends an update for a pin or a late link preview too. With no copy of the message
+    /// only its edit time tells an edit; an app's change has no edit time.
+    #[test]
+    fn an_update_of_a_message_with_no_copy_is_an_edit_only_with_an_edit_time() {
+        let cfg = LogConfig {
+            fallback: Some(Id::new(1)),
+            ..Default::default()
+        };
+        let text = serde_json::json!({"content": "old news", "pinned": true});
+        let edited =
+            serde_json::json!({"content": "new", "edited_timestamp": "2026-11-18T00:00:00+00:00"});
+        let app = serde_json::json!({"content": "new", "application_id": "8"});
+        for (m, logs) in [(text, 0), (edited, 1), (app, 1)] {
+            let (mut logger, now) = (Logger::new(Id::new(1)), Instant::now());
+            let out = logger.handle(G, &cfg, &updated(message(m.clone())), now);
+            assert_eq!(out.len(), logs, "{m}");
+        }
+    }
+
+    /// An event that is deleted leaves nothing in the order list.
+    #[test]
+    fn the_event_order_holds_only_the_kept_events() {
+        let event = serde_json::json!({"id": "2", "guild_id": "9", "name": "Party",
+            "scheduled_start_time": "2026-11-18T00:00:00+00:00", "privacy_level": 2, "status": 1,
+            "entity_type": 2, "channel_id": "3"});
+        let event: twilight_model::guild::scheduled_event::GuildScheduledEvent =
+            serde_json::from_value(event).unwrap();
+        let made = twilight_model::gateway::payload::incoming::GuildScheduledEventCreate(event);
+        let gone =
+            twilight_model::gateway::payload::incoming::GuildScheduledEventDelete(made.0.clone());
+        let made = Event::GuildScheduledEventCreate(Box::new(made));
+        let gone = Event::GuildScheduledEventDelete(Box::new(gone));
+        let (mut logger, now) = (Logger::new(Id::new(1)), Instant::now());
+        for _ in 0..3 {
+            logger.handle(G, &LogConfig::default(), &made, now);
+            logger.handle(G, &LogConfig::default(), &gone, now);
+        }
+        assert!(logger.event_order.is_empty());
     }
 
     #[test]

@@ -36,6 +36,10 @@ Protected locks, the banner draw, temp voice and the appeal log each kept their 
 
 No total cap, no count of map and queue memory, and text kept for servers with no message log (300 servers: about 5 GB). *Avoid:* an in-memory store per server also has a total cap (`cache::MAX_TOTAL_BYTES`, 512 MB; over it the biggest server loses its oldest first), counts per-entry overhead (`OVERHEAD`), and holds data only where a feature reads it (`Logger::handle` caches only while a message edit or delete log is set; an edit while it is off drops the cached copy, which would be stale later).
 
+### The order list of a map kept the ids that the map had dropped
+
+The logger keeps event names in a map and their order in a list. A deleted event and each reconnect took the names out of the map only, so the list grew until a restart, and its double ids pushed live events out early. *Avoid:* one function takes an entry out of both (`forget_events`). Test: `the_event_order_holds_only_the_kept_events`.
+
 ### Two in-memory maps grew until restart.
 
 Unanswered captchas (`app.captchas`) and emptied anti-nuke windows (`AntiNuke::windows`) were never removed. *Avoid:* a map keyed by member or actor drops stale entries once it passes a size cap, as `cool`, `remember_flag`, `remember_code` and `on_actions_at` do. `App::nuke_heat` (per actor) had the same gap and now drops decayed entries.

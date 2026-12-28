@@ -20,6 +20,10 @@ The logger kept kick and ban audit entries by user id only, so a kick of X in se
 
 `diff` broke a fence with `replace("```", ...)`, which leaves a real fence in a run of 4, 5 or 7 backticks, so a message could close its diff block and forge lines (a fake "Responsible") in the staff log. The report logs had the same bug with `replace("||", ...)`. *Avoid:* break every character of the delimiter (`` ` `` and `|`), not the delimiter string; the test tries runs of 3 to 8 backticks.
 
+### A pin of an old message was logged as an edit
+
+The logger told an edit from another update only by the cached copy. Without a copy (older than 24 hours, a restart) every pin and every late link preview became "Message Edited". *Avoid:* with no copy, an update is an edit only when it has `edited_timestamp`, or when an app or a webhook wrote the message, because those can change it without one. Test: `an_update_of_a_message_with_no_copy_is_an_edit_only_with_an_edit_time`.
+
 ### An embed-only message was logged as an empty "-" line.
 
 The message cache kept only text and file names. *Avoid:* the cache keeps the embed count, and every log that shows cached content goes through `CachedMessage::text` (or `cache::shown` for a live message): text, then "(1 embed)". Delete, edit and bulk delete all use it.
