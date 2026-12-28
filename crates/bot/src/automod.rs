@@ -633,7 +633,10 @@ async fn check_message(
         }
     }
     if let Some(posts) = &crowd {
-        punish_crowd(app, &cfg, gid, m, posts, now).await;
+        // The others sent the same text, no more: what else the sender's message tripped is the
+        // sender's alone, and each of them was judged for their own.
+        let own = own_action(&f.similar, am);
+        punish_crowd(app, &cfg, gid, m, (posts, own), now).await;
     }
     if !triggered && !mention_lock && unrolled.unread == 0 {
         return Ok(());
@@ -763,7 +766,10 @@ async fn check_message(
         crate::panic::note_heat(app, gid, m.author.id).await;
     }
     let r = match own {
-        Some((action, secs)) => filter_action(app, &cfg, gid, m, action, (factor, secs)).await,
+        Some((action, secs)) => {
+            let who = Offender::of(m);
+            filter_action(app, &cfg, gid, who, action, (factor, secs)).await
+        }
         None => {
             strike_member(
                 app,
@@ -1055,15 +1061,17 @@ async fn author_level(
     app.cached_level(gid, m.author.id, roles).await
 }
 
-/// Everyone else who sent the crowd's text gets the same punishment as the member who tripped it.
+/// Everyone else who sent the crowd's text gets what "Similar message" gives: `own`, its own
+/// action, or a strike.
 async fn punish_crowd(
     app: &App,
     cfg: &GuildCfg,
     gid: Id<GuildMarker>,
     m: &Message,
-    posts: &[Post],
+    (posts, own): (&[Post], Option<(FilterAction, Option<i64>)>),
     now: i64,
 ) {
+    let rank = own.map_or(STRIKE_RANK, |(a, _)| action_rank(a));
     let msgs: Vec<_> = posts
         .iter()
         .filter(|p| p.msg != m.id.get())
@@ -1091,7 +1099,8 @@ async fn punish_crowd(
             .entry((gid.get(), p.user))
             .or_default()
             .0
-            .claim(now);
+            .claim_rank(now, rank)
+            .is_some();
         let res = async {
             if !fresh || app.whitelisted(gid, user, "automod").await? {
                 return Ok(());
@@ -1099,16 +1108,27 @@ async fn punish_crowd(
             if !cfg.automod.test_mode {
                 crate::panic::note_heat(app, gid, user).await;
             }
-            strike_member(
-                app,
-                cfg,
-                gid,
-                (user, &p.name),
-                Id::new(p.channel),
-                None,
-                Some("Coordinated spam"),
-            )
-            .await
+            let Some((action, secs)) = own else {
+                return strike_member(
+                    app,
+                    cfg,
+                    gid,
+                    (user, &p.name),
+                    Id::new(p.channel),
+                    None,
+                    Some("Coordinated spam"),
+                )
+                .await;
+            };
+            let who = Offender {
+                user,
+                name: &p.name,
+                bot: false,
+                channel: Id::new(p.channel),
+                content: &m.content,
+                msg: None,
+            };
+            filter_action(app, cfg, gid, who, action, ("Coordinated spam", secs)).await
         };
         if let Err(e) = res.await {
             tracing::warn!(?e, user = p.user, "punishing a crowd member failed");
@@ -1650,17 +1670,44 @@ pub(crate) fn name_hits<'a>(am: &'a AutomodCfg, text: &str) -> Vec<(&'a FilterCf
     hits
 }
 
+/// The member a filter's own action is for.
+struct Offender<'a> {
+    user: Id<UserMarker>,
+    name: &'a str,
+    bot: bool,
+    channel: Id<ChannelMarker>,
+    content: &'a str,
+    /// Their message: deleted, and kept as the case's verified proof. None for the others in a
+    /// crowd, whose messages the crowd's purge deleted.
+    msg: Option<&'a Message>,
+}
+
+impl<'a> Offender<'a> {
+    fn of(m: &'a Message) -> Self {
+        Self {
+            user: m.author.id,
+            name: &m.author.name,
+            bot: m.author.bot,
+            channel: m.channel_id,
+            content: &m.content,
+            msg: Some(m),
+        }
+    }
+}
+
 /// A filter's own action replaces the strike system: no strike is recorded.
 async fn filter_action(
     app: &App,
     cfg: &GuildCfg,
     gid: Id<GuildMarker>,
-    m: &Message,
+    who: Offender<'_>,
     action: FilterAction,
     (factor, duration_secs): (&str, Option<i64>),
 ) -> Result<()> {
-    let uid = m.author.id;
-    remove(app, &cfg.automod, m).await;
+    let uid = who.user;
+    if let Some(m) = who.msg {
+        remove(app, &cfg.automod, m).await;
+    }
     let mut acted = Ok(());
     // A timeout that worked: its DM goes out beside the log.
     let mut landed = None;
@@ -1681,7 +1728,14 @@ async fn filter_action(
             FilterAction::Kick => "Kick the member and delete the message".into(),
             FilterAction::Ban => "Ban the member and delete the message".into(),
         };
-        would(app, gid, Would::of(m, &what, factor)).await;
+        let w = Would {
+            user: uid.get(),
+            what: &what,
+            reason: factor,
+            channel: who.channel.get(),
+            content: who.content,
+        };
+        would(app, gid, w).await;
         return Ok(());
     }
     match action {
@@ -1706,9 +1760,11 @@ async fn filter_action(
                 },
             )
             .await?;
-            crate::proof::verified(app, gid, case_no, &crate::proof::copy_of(m)).await;
+            if let Some(m) = who.msg {
+                crate::proof::verified(app, gid, case_no, &crate::proof::copy_of(m)).await;
+            }
             // Before the warn points: they can kick or ban the member.
-            if !m.author.bot {
+            if !who.bot {
                 tell(app, cfg, gid, uid, Told::Warn, factor).await;
             }
             // The warn landed. The threshold's timeout is the punishment; the strikes only keep
@@ -1740,7 +1796,7 @@ async fn filter_action(
                 _ => Told::Ban,
             };
             let first = !matches!(told, Told::Timeout(_));
-            if first && !m.author.bot {
+            if first && !who.bot {
                 tell(app, cfg, gid, uid, told, factor).await;
             }
             let done = match action {
@@ -1766,10 +1822,10 @@ async fn filter_action(
                     .await;
             }
             let case = auto_case(app, gid, uid, kind, factor, timed, "automod").await;
-            if let Ok(case_no) = &case {
+            if let (Ok(case_no), Some(m)) = (&case, who.msg) {
                 crate::proof::verified(app, gid, *case_no, &crate::proof::copy_of(m)).await;
             }
-            if !first && !m.author.bot {
+            if !first && !who.bot {
                 landed = Some(told);
             }
             // A failed case must not cost the member the DM or staff the log.
@@ -1781,10 +1837,10 @@ async fn filter_action(
         gid.get(),
         LogKind::AutoMod,
         filter_log(
-            &m.author.name,
+            who.name,
             action,
             factor,
-            (m.channel_id.get(), &m.content),
+            (who.channel.get(), who.content),
             uid.get(),
         ),
     );

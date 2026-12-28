@@ -60,6 +60,10 @@ Appeal deny, dismiss and deny + blacklist, case edits, note add, edit, delete an
 
 A direct load needs Owner or Extra Owner (`t!backups load`, the dashboard `load`), but the dashboard's panic start needs only Admin, and panic's `LoadLatestBackup` step loaded whatever the trip settings said. *Avoid:* the `panic_start` job carries `by`; `panic::start` takes it, and `may_restore` reads that member's level when the job runs: Owner or Extra Owner loads; anyone else (or an unread level, or an old job without `by`) skips the load with a report line that says why. A trip (no person) loads as set up. A second way to reach an action asks the bar of the first, also through a queued job.
 
+### The others in a crowd skipped the filter's own action.
+
+The member who tripped a crowd got the "Trigger action" of "Similar message"; the others always got a strike, so Delete timed them out and Ban let them stay. *Avoid:* `punish_crowd` takes that filter's action, and never the action of another filter that the last sender tripped (their images, their pings, a word the others may use). Tests: `a_crowd_gets_the_filter_s_own_action`, `a_crowd_does_not_pay_for_the_sender_s_images`.
+
 ### The Revert Center undid rows from the dashboard, outside the rewrite lock.
 
 A restore or a nuke revert could run at the same time and fight it, and nothing waited while Brim protected. *Avoid:* the dashboard queues the bot job `revert_rows`, which runs under `backup::as_rewrite` and waits while Brim protects. Never run Discord undo steps in the dashboard.

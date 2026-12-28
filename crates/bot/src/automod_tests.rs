@@ -2280,3 +2280,68 @@ async fn a_punishment_that_cannot_work_is_not_told() {
     assert!(!may_remove(&t.app, g, u, Ban).await);
     t.cleanup().await;
 }
+
+/// The others in a crowd sent the text only: images that the last sender added count for the last
+/// sender alone.
+#[tokio::test]
+async fn a_crowd_does_not_pay_for_the_sender_s_images() {
+    let Some(t) = T::new(876).await else { return };
+    let gid = t.g(0);
+    let cfg = json!({"automod": {"enabled": true,
+        "filters": {"attachments": {"enabled": true, "action": "ban"}}}});
+    t.server_config(0, t.owner(), cfg).await;
+    t.set(|m| {
+        for u in 5..=7 {
+            m.members.insert((gid.get(), t.base + u), vec![]);
+        }
+    });
+    for (id, u) in [("100", 5), ("101", 6), ("102", 7)] {
+        let mut m = post(&t, id, t.base + u, "https://news.example/today");
+        if u == 7 {
+            m.attachments = (1..=5)
+                .map(|i| {
+                    serde_json::from_value(json!({"id": i.to_string(), "filename": "a.png",
+                        "content_type": "image/png", "size": 1, "url": "https://x.example/a.png",
+                        "proxy_url": "https://x.example/a.png"}))
+                    .unwrap()
+                })
+                .collect();
+        }
+        on_message(&t.app, &m, false).await.unwrap();
+    }
+    for (u, bans) in [(5, 0), (6, 0), (7, 1)] {
+        let ban = format!("PUT /guilds/{gid}/bans/{}", t.base + u);
+        assert_eq!(t.calls(&ban), bans, "crowd member {u}");
+    }
+    done(t).await;
+}
+
+/// The others in a crowd get the filter's own action, as the member who tripped it does.
+#[tokio::test]
+async fn a_crowd_gets_the_filter_s_own_action() {
+    let Some(t) = T::new(870).await else { return };
+    let gid = t.g(0);
+    let cfg = json!({"automod": {"enabled": true,
+        "filters": {"similar": {"enabled": true, "action": "ban"}}}});
+    t.server_config(0, t.owner(), cfg).await;
+    t.set(|m| {
+        for u in 5..=7 {
+            m.members.insert((gid.get(), t.base + u), vec![]);
+        }
+    });
+    for (id, u) in [("100", 5), ("101", 6), ("102", 7)] {
+        let m = post(&t, id, t.base + u, "https://news.example/today");
+        on_message(&t.app, &m, false).await.unwrap();
+    }
+    for u in 5..=7 {
+        let ban = format!("PUT /guilds/{gid}/bans/{}", t.base + u);
+        assert_eq!(t.calls(&ban), 1, "crowd member {u}");
+    }
+    assert_eq!(
+        t.count("SELECT count(*) FROM automod_strikes WHERE guild_id = $1")
+            .await,
+        0,
+        "the filter's action replaces the strikes"
+    );
+    done(t).await;
+}
