@@ -713,18 +713,21 @@ pub(crate) struct Here {
     pub(crate) panel: Option<String>,
 }
 
-/// The open ticket in this channel. Without panels only channels in the ticket category are
-/// looked up, so other messages cost no query.
+/// The open ticket in this channel. Without panels only channels in the ticket category, or in no
+/// category (Discord moves a channel there when its category is deleted), are looked up, so other
+/// messages cost no query.
 async fn ticket_here(
     app: &App,
     t: &TicketsCfg,
     gid: Id<GuildMarker>,
     ch: Id<ChannelMarker>,
 ) -> Result<Option<Here>> {
-    let Some(parent) = app.channel_scope(gid, ch).await?.1 else {
-        return Ok(None);
+    let ours = match app.channel_scope(gid, ch).await?.1 {
+        Some(parent) => {
+            t.category == Some(parent) || t.panels.iter().any(|p| p.category == Some(parent))
+        }
+        None => t.category.is_some(),
     };
-    let ours = t.category == Some(parent) || t.panels.iter().any(|p| p.category == Some(parent));
     // shortcut: a panel ticket left open after every panel was removed is no longer found here
     // (deleting its channel still closes it); keep a set of open ticket channels if that matters.
     if !ours && t.panels.is_empty() {

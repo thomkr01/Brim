@@ -1323,6 +1323,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_ticket_whose_category_was_deleted_still_takes_commands() {
+        let Some(t) = crate::test_support::T::new(877).await else {
+            return;
+        };
+        let msg = ticket_place(&t, json!({})).await;
+        let (gid, ch) = (t.g(0), msg.channel_id);
+        t.exec(
+            "INSERT INTO tickets (guild_id, number, user_id, channel_id) VALUES ($1, 1, 5, $1 + 4)",
+        )
+        .await;
+        let cfg = t.app.cfg(gid.get()).await.unwrap();
+        // Discord leaves the channel outside any category.
+        let mut info = t.app.guilds.lock().unwrap().remove(&gid).unwrap();
+        std::sync::Arc::get_mut(&mut info).unwrap().parents.clear();
+        t.app.guilds.lock().unwrap().insert(gid, info);
+        let here = super::super::ticket_here(&t.app, &cfg.tickets, gid, ch)
+            .await
+            .unwrap();
+        assert_eq!(here.map(|h| h.number), Some(1));
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
     async fn a_note_that_the_log_refuses_is_answered() {
         let Some(t) = crate::test_support::T::new(666).await else {
             return;
