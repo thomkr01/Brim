@@ -120,12 +120,15 @@ pub fn Panels(
             let r = match (r, post) {
                 (Ok(v), true) => {
                     let pid = id.or(v["id"].as_i64()).unwrap_or(0);
-                    // A failed post leaves the saved panel: the next press changes it, not a copy.
+                    // A failed post leaves the saved panel: the next press changes it, not a copy, and
+                    // the list and the unsaved state show it.
                     editing.try_update(|e| {
                         if let Some(e) = e {
                             e.0 = Some(pid)
                         }
                     });
+                    opened.try_set(Some((Some(pid), b)));
+                    load();
                     api(
                         "POST",
                         &format!("{}/{pid}/post", base()),

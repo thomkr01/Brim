@@ -52,6 +52,10 @@ The page reads the access of the person again after each save of access and afte
 The settings form and Permits set `orig` to the edited values before the request. On refusal (conflict, bad value, 2FA needed) the "Changes detected!" bar vanished, the fields kept the edit, and a later save of another section never sent it. After the 2FA code there was no button to press again.
 *Avoid:* set the saved state (`orig`) only from a good server answer, per section when several are saved one after another (embeds.rs does this). A `saving` signal disables Save while a request runs, so a double click does not send the same version twice.
 
+### A failed second request hid that the first one worked
+
+"Save and post" saved the panel, then the post failed. The list and the unsaved state still showed the old panel, and a new panel was made twice. *Avoid:* store and read again what the first request saved before you send the second. Test: none, it needs a browser.
+
 ### A page built on a config it did not have
 
 After an action, the settings form set the new version before reading the new config, so a failed read left old values with the new version and the next save passed the conflict check and overwrote the action. A failed first load showed defaults as if stored. Overview turned a failed `/config` into `{"config": {}}` and showed every system off.
