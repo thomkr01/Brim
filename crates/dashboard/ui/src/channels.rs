@@ -132,6 +132,28 @@ fn latest<'a>(d: &'a Value, t: &'a [Value], id: &str, key: &str) -> &'a Value {
     find(t, id).map_or(&Value::Null, |n| &n[key])
 }
 
+/// The tree with the places of the draft in it: a second drag, or a second new channel, before the
+/// answer counts from where the first one put things.
+fn edited(t: &[Value], d: &Value) -> Vec<Value> {
+    let mut t = t.to_vec();
+    for (id, it) in d["items"].as_object().into_iter().flatten() {
+        let at = t.iter().position(|n| n["id"] == id.as_str()).or_else(|| {
+            it["kind"].is_u64().then(|| {
+                t.push(json!({"id": id, "name": it["name"], "kind": it["kind"], "parent": null}));
+                t.len() - 1
+            })
+        });
+        let Some(row) = at.map(|i| &mut t[i]) else { continue };
+        for key in ["parent", "position"] {
+            if let Some(v) = it.get(key) {
+                row[key] = v.clone();
+            }
+        }
+    }
+    t.sort_by_key(|n| n["position"].as_i64().unwrap_or(0));
+    t
+}
+
 /// A new access for a channel.
 fn put_access(d: &mut Value, id: &str, a: Value) {
     let it = item(d, id);
@@ -201,6 +223,7 @@ fn on_grip(e: &web_sys::PointerEvent) -> bool {
 
 /// Puts `id` at index `at` among the siblings in `parent` and renumbers the ones that moved.
 fn place(d: &mut Value, t: &[Value], id: &str, parent_id: Option<String>, at: usize) {
+    let t = &edited(t, d);
     // A temporary channel never moves (the server drops such a move too).
     let Some(n) = find(t, id).filter(|n| n["temp"].is_null()) else {
         return;
@@ -923,7 +946,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         if data.with_untracked(Value::is_null) {
             return;
         }
-        let t = tree.get_untracked();
+        let t = data.with_untracked(|v| edited(&tree.get_untracked(), &v["draft"]));
         let id = data.with_untracked(|v| new_id(&v["draft"]));
         let parent_id = (kind != 4)
             .then(|| {
@@ -1680,6 +1703,23 @@ mod tests {
         change_roles(&mut d, &t, "a", |r, _| r.retain(|x| x != "2"));
         change_roles(&mut d, &t, "a", |_, staff| *staff = false);
         assert_eq!(d["items"]["a"]["access"], access(&[], false, true));
+    }
+
+    #[test]
+    fn a_second_drag_before_the_answer_counts_from_the_first() {
+        let row = |id: &str, at: u64| json!({"id": id, "name": id, "kind": 0, "parent": null, "position": at});
+        let t: Vec<Value> = (0..).zip(["a", "b", "c", "d"]).map(|(i, id)| row(id, i)).collect();
+        let mut d = json!({"items": {}});
+        // Both to the end, one after the other.
+        place(&mut d, &t, "a", None, 3);
+        place(&mut d, &t, "b", None, 3);
+        assert_eq!(siblings(&edited(&t, &d), None, false), ["c", "d", "a", "b"]);
+        for (id, at) in [("c", 0), ("d", 1), ("a", 2), ("b", 3)] {
+            assert_eq!(d["items"][id]["position"], at, "{id}");
+        }
+        // A channel made just now is in the list for the next one.
+        d["items"]["new-1"] = json!({"kind": 0, "name": "n", "parent": null, "position": 4});
+        assert_eq!(siblings(&edited(&t, &d), None, false).len(), 5);
     }
 
     #[test]
