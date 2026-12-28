@@ -1355,6 +1355,11 @@ async fn tell(
     );
     // No DM tells of a punishment that Brim then does not send, or lacks the permission for.
     let cannot = || async {
+        // A renamed member or a bot's adder can rank above Brim: that takes a member read. A
+        // joiner cannot, so a raid reads none.
+        if why == NAME_WHY || why == ADDER_WHY {
+            return !crate::automod::may_remove(app, gid, uid, action).await;
+        }
         crate::discord_health::refusing(gid.get(), action)
             || app
                 .guild_info(gid)

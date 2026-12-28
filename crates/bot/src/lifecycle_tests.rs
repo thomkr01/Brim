@@ -496,6 +496,44 @@ async fn a_bad_new_name_is_punished_again_after_an_outage() {
     t.cleanup().await;
 }
 
+/// No DM tells of a kick or ban of a member above Brim's role: Discord refuses it.
+#[tokio::test]
+async fn a_bad_name_above_brims_role_gets_no_punishment_dm() {
+    let Some(t) = T::new(629).await else { return };
+    let gid = t.g(0);
+    let (user, below) = (t.base + 5, t.base + 6);
+    let gate = json!({"enabled": true, "dm_punished": true, "username_post_join": true,
+        "username_terms": ["raid"], "username_filter": {"enabled": true, "action": "Ban"}});
+    t.server_config(0, t.owner(), json!({"joingate": gate}))
+        .await;
+    t.set(|m| {
+        let mut live = crate::test_support::Live::new(gid.get(), t.owner(), 0);
+        live.role(5, json!({"permissions": "8"})).role(6, json!({}));
+        m.live.insert(gid.get(), live);
+        m.members
+            .insert((gid.get(), crate::test_support::ME), vec![5]);
+        m.members.insert((gid.get(), user), vec![6]);
+        m.members.insert((gid.get(), below), vec![]);
+    });
+    t.app.invalidate_guild(gid);
+    for (who, roles) in [(user, json!(["6"])), (below, json!([]))] {
+        let update: twilight_model::gateway::payload::incoming::MemberUpdate =
+            serde_json::from_value(json!({
+                "guild_id": gid.to_string(), "roles": roles, "pending": false, "deaf": false,
+                "mute": false, "joined_at": "2026-01-01T00:00:00.000000+00:00", "nick": "raid2",
+                "user": {"id": who.to_string(), "username": "bob", "discriminator": "0",
+                    "avatar": null},
+            }))
+            .unwrap();
+        crate::joingate::on_member_update(&t.app, &update)
+            .await
+            .unwrap();
+        let told = t.calls("Automod action");
+        assert_eq!(told, usize::from(who == below), "{who}");
+    }
+    t.cleanup().await;
+}
+
 /// A renamed member that test mode only logged still gets the join check Brim missed while offline.
 #[tokio::test]
 async fn a_name_logged_in_test_mode_is_no_handled_join() {

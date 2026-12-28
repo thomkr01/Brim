@@ -16,6 +16,10 @@ The username filter remembers a name it acts on, so that it acts once. It rememb
 
 A punishment queued because the staff level was unread was never tried, but its job ran as a retry, with no DM. *Avoid:* queue it with `queue_held`; the job takes the `tell` mark off before the DM, so it goes once. Test: `a_held_back_punishment_is_told_once`.
 
+### A Join Gate DM told of a ban that Discord then refused.
+
+The DM checked the server permission only, so a renamed member or a bot's adder above Brim's role was told of each punishment that failed. *Avoid:* on those paths ask `automod::may_remove` (it reads the member). A joiner ranks below Brim, so a raid reads none. *Test:* `a_bad_name_above_brims_role_gets_no_punishment_dm`.
+
 ### A Join Gate retry sent the punishment DM again.
 
 `punish` sends the DM before the action, and each `raid_punish` retry called `punish` (six DMs). *Avoid:* `punish` is `tell` then `act`; `punish_job` calls `act` only. The first try still DMs before a kick or ban Discord may refuse (not changed).
