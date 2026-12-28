@@ -498,6 +498,19 @@ mod tests {
         }
     }
 
+    /// "Delete command messages" holds for `backups` too.
+    #[tokio::test]
+    async fn a_backups_command_message_is_deleted_as_the_server_says() {
+        let Some(t) = T::new(63).await else { return };
+        t.server_config(0, t.owner(), json!({"misc": {"delete_invocation": true}}))
+            .await;
+        let m = message(&t, 1, t.owner(), "t!backups");
+        let parsed = crate::prefix::parse("backups").unwrap();
+        crate::commands::run(&t.app, &m, parsed).await.unwrap();
+        assert_eq!(t.calls("DELETE /channels/"), 1);
+        t.cleanup().await;
+    }
+
     /// The server's "delete replies" holds for the answers of settings and ticket commands
     /// too; a page with buttons stays, so they keep working.
     #[tokio::test]

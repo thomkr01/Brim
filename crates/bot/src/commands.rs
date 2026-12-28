@@ -532,7 +532,9 @@ pub async fn ignored(
 /// Names one mod command looks up; each is a member search.
 const MAX_NAMES: usize = 10;
 
-/// Every command name [`run`] answers; the invoking message is deleted for these when `delete_invocation` is on.
+/// The command names [`run`] answers, whose invoking message is deleted when `delete_invocation`
+/// is on. `proof` is not here: its file is read from that message, and Discord removes the files of
+/// a deleted message.
 pub(crate) const KNOWN: &[&str] = &[
     "ban",
     "softban",
@@ -550,6 +552,7 @@ pub(crate) const KNOWN: &[&str] = &[
     "unquarantine",
     "purge",
     "slowmode",
+    "backups",
     "cases",
     "case",
     "verify",
