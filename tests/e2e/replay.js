@@ -46,6 +46,8 @@ const READS = {
   'the locks after a press': { at: 'lockdown', path: '/lockdown', times: 2, act: (p) => press(p.locator('.lockrow button.danger').last()), answer: (j) => j },
   'the backups after a press': { at: 'backups', path: '/backups', times: 1, before: slowNames, act: (p) => press(p.locator('main .row:has(h2:text-is("Backups")) button')),
     answer: (_, n) => (n > 1 ? [3, 2, 1] : [2, 1]).map((id) => ({ id, code: `c${id}`, by: `90000000000000000${id}`, at: 1790000000 + id, roles: 3, channels: 4 })) },
+  'the members in quarantine': { at: 'quarantine', path: '/quarantined', times: 1,
+    answer: (_, n) => [2, 1].slice(n > 1 ? 1 : 0).map((id) => ({ user_id: `90000000000000000${id}`, since: '2026-11-20', on_join: false, case_no: id, reason: 'Spam', releasing: id === 2 })) },
   // A table: a name that comes into it later changes the width of its columns.
   'a table with a new member': { at: 'tickets/cases', path: '/tickets/cases', times: 1, before: slowNames, act: (p) => press(p.locator('main .chips button', { hasText: 'Open' })),
     answer: (_, n) => ({ more: false, rows: (n > 1 ? [3, 2, 1] : [2, 1]).map((id) => ({ id, number: id, user: `90000000000000000${id}`, claimed_by: '200000000000000001', panel: 'Help', priority: 'normal', last_activity_at: 1790000000 })) }) },

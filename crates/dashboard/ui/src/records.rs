@@ -520,7 +520,7 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
                     <div class="row"><h2>{format!("#{case_no} {kind}")}</h2><span class="chip" class:ok=active>{if active { "Active" } else { "Closed" }}</span><span class="sp"></span>
                         <span class="caseacts">
                         <button on:click=move |_| { let start = start.clone(); if !editing.get_untracked() { case_editor.close(move || { case_start.set_value((start.clone(), active)); reason.set(start); open.set(active); editing.set(true) }) } }>"Edit"</button>
-                        {lift_button(g.get_value(), &kind, active, s(&c["user_id"]), busy, msg, need)}
+                        {lift_button(g.get_value(), &kind, active, s(&c["user_id"]), (busy, msg, need), || ())}
                         {(rank >= 3 && !matches!(kind.as_str(), "purge" | "slowmode")).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| { ask(Ask::new("Reset this member's strikes?").text("The strike count of this member goes back to none. Their cases stay.").yes("Reset"), move |_| post("/strikes/clear".into(), json!({}), |_, _| ())) }>"Reset strikes"</button> })}
                         {(rank >= 3).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| { ask(Ask::new("Delete this case for good?").text("Its proofs and its history go with it.").yes("Delete").danger(), move |_| { let (url, to) = (format!("{}/delete", base.get_value()), back.get_value()); run_act(guard(busy, async move { api("POST", &url, Some(json!({}))).await }), msg, need, move |_| { let _ = window().location().set_hash(&to); }) }) }>"Delete"</button> })}
                         </span>
@@ -597,15 +597,14 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
 }
 
 /// Unban on an open ban case, Release on an open quarantine case. The bot does it with the same
-/// `unban` or `unquarantine` as the command; a refusal goes to the mod log.
-pub(crate) fn lift_button(
+/// `unban` or `unquarantine` as the command; a refusal goes to the mod log. `done` runs once the bot has the job.
+fn lift_button(
     guild: String,
     kind: &str,
     active: bool,
     user: String,
-    busy: RwSignal<bool>,
-    msg: Msg,
-    need: RwSignal<bool>,
+    (busy, msg, need): (RwSignal<bool>, Msg, RwSignal<bool>),
+    done: impl Fn() + Copy + 'static,
 ) -> Option<impl IntoView> {
     let (what, label, question) = match kind {
         "ban" => ("unban", "Unban", "Unban this member?"),
@@ -625,7 +624,10 @@ pub(crate) fn lift_button(
                         guard(busy, async move { api("POST", &url, Some(json!({"what": what}))).await }),
                         msg,
                         need,
-                        move |_| msg.ok("Brim is doing it now. The case list and the mod log show the result."),
+                        move |_| {
+                            msg.ok("Brim is doing it now. The case list and the mod log show the result.");
+                            done()
+                        },
                     )
                 },
             )
@@ -1456,6 +1458,9 @@ pub fn QuarantineList(guild: String) -> impl IntoView {
     let (msg, need, busy) = (Msg::default(), step_up(), RwSignal::new(false));
     let g = StoredValue::new(guild);
     let load = move || {
+        if g.is_disposed() {
+            return;
+        }
         fetch(
             format!("/api/guilds/{}/quarantined", g.get_value()),
             set_rows,
@@ -1464,6 +1469,22 @@ pub fn QuarantineList(guild: String) -> impl IntoView {
         )
     };
     load();
+    // "Releasing…" stays on a row until the bot has done it, so the list is read again until no row says it.
+    let waits = rows;
+    // replay: the members in quarantine
+    let tick = set_interval_with_handle(
+        move || {
+            if waits.with_untracked(|l| l.iter().any(|r| r["releasing"] == true)) {
+                load()
+            }
+        },
+        std::time::Duration::from_secs(5),
+    );
+    on_cleanup(move || {
+        if let Ok(h) = tick {
+            h.clear()
+        }
+    });
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let rows = named(g, rows, names, |rows: &Vec<Value>| rows.iter().map(|r| s(&r["user_id"])).collect());
     view! {
@@ -1488,7 +1509,7 @@ pub fn QuarantineList(guild: String) -> impl IntoView {
                     {if releasing {
                         view! { <span class="muted">"Releasing…"</span> }.into_any()
                     } else {
-                        lift_button(g.get_value(), "quarantine", true, user, busy, msg, need).into_any()
+                        lift_button(g.get_value(), "quarantine", true, user, (busy, msg, need), load).into_any()
                     }}
                 </div> }
             }
