@@ -349,14 +349,15 @@ pub fn mentions(m: &Value, pings: &str) -> Value {
     json!({"parse": parse, "users": users, "roles": roles})
 }
 
-/// A DM has no server, so a ready-made button could do nothing there: a DM copy goes without them.
+/// A DM has no server, so a ready-made button or a menu could do nothing there: a DM copy keeps only
+/// its links.
 pub fn server_buttons_out(body: &mut Value) {
     let Some(rows) = body["components"].as_array_mut() else {
         return;
     };
     for r in rows.iter_mut() {
         if let Some(items) = r["components"].as_array_mut() {
-            items.retain(|c| c["type"] != 2 || c["custom_id"].is_null());
+            items.retain(|c| c["type"] == 2 && c["custom_id"].is_null());
         }
     }
     rows.retain(|r| !buttons(r).is_empty());
@@ -1287,4 +1288,22 @@ pub async fn remove_sticky_copy<R: Rest>(
         tracing::warn!(?e, "marking an old sticky copy gone failed");
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without a server only a link does something: a press of anything else has no answer.
+    #[test]
+    fn a_dm_copy_keeps_only_its_links() {
+        let link = json!({"type": 2, "style": 5, "label": "x", "url": "https://e.com"});
+        let mut body = json!({"components": [
+            {"type": 1, "components": [link, {"type": 2, "style": 1, "label": "y", "custom_id": "a"}]},
+            {"type": 1, "components": [{"type": 3, "custom_id": "mb:1:2:0", "options": []}]},
+        ]});
+        server_buttons_out(&mut body);
+        let kept = json!([{"type": 1, "components": [link]}]);
+        assert_eq!(body["components"], kept);
+    }
 }
