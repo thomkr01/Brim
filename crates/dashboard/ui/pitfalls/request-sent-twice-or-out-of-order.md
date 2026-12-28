@@ -8,6 +8,10 @@ Seen: web app.
 
 ## Cases
 
+### "Load" of a layout file could be pressed again
+
+The button was off by `busy`, but the load request did not set it. *Avoid:* wrap every request of a button in `common::guard`. Test: none, it needs a browser.
+
 ### A button that sends a request twice on a double click
 
 A button whose handler starts a request (a queued job, a post, a key, a token) but never goes busy. A confirm dialog does not help: it runs its action once, but the first button is pressable again at once and opens it again. Found in recovery.rs, pages.rs, tickets.rs, lockdown.rs, secure.rs, main.rs (history), layout.rs, embeds.rs (Make channel), records.rs, mcp.rs, raiders.rs, appeals.rs, datareq.rs. Server side (not fixed): the handlers are not idempotent; a repeat queues a second backup or load, mints a second Rescue Key (the first is dead), posts a second ticket panel or makes a second MCP token. Purge, Secure my account and the decisions stop themselves on the second try. Only a script or a second tab can send the repeat now.

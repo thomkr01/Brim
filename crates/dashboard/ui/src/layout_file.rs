@@ -170,14 +170,14 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
         run_change_resumable(
             move || {
                 let (g, b) = (g.clone(), body());
-                async move {
+                guard(busy, async move {
                     api(
                         "POST",
                         &format!("/api/guilds/{g}/layout-file/import"),
                         Some(b),
                     )
                     .await
-                }
+                })
             },
             msg,
             need,
