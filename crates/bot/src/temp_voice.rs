@@ -468,6 +468,39 @@ async fn joined(
             // The owner is back: Claim goes from the panel.
             crate::temp_voice_panel::refresh(app, ch).await;
         }
+    } else if row.empty_since.is_some() {
+        // It stood empty and someone else came in: the owner is away.
+        owner_away(app, gid, ch, row).await?;
+    }
+    Ok(())
+}
+
+/// Others are inside and the owner is not: the channel can be claimed, and passes on when the
+/// owner stays away.
+async fn owner_away(
+    app: &App,
+    gid: Id<GuildMarker>,
+    ch: Id<ChannelMarker>,
+    row: &store::Row,
+) -> Result<()> {
+    let marked = store::mark_claimable(&app.pool, row.channel_id).await?;
+    // A channel that stood empty needs a new job: the last one may have found nobody.
+    if marked || row.empty_since.is_some() {
+        jobs::enqueue(
+            &app.pool,
+            gid.get() as i64,
+            CLAIM_JOB,
+            json!({"channel": row.channel_id}),
+            now_ms() / 1000 + EMPTY_SECS,
+        )
+        .await?;
+    }
+    if marked {
+        // Claim shows on the panel.
+        crate::temp_voice_panel::refresh(app, ch).await;
+        if let Some(owner) = Id::new_checked(row.owner_id as u64) {
+            crate::temp_voice_panel::claim_open(app, gid, ch, owner).await;
+        }
     }
     Ok(())
 }
@@ -485,33 +518,19 @@ async fn left(
     let Some(row) = store::get(&app.pool, ch.get() as i64).await? else {
         return Ok(());
     };
-    let g = gid.get() as i64;
-    let at = now_ms() / 1000 + EMPTY_SECS;
     if inside(app, gid, ch).is_empty() {
         if store::mark_empty(&app.pool, row.channel_id).await? {
             jobs::enqueue(
                 &app.pool,
-                g,
+                gid.get() as i64,
                 END_JOB,
                 json!({"channel": row.channel_id}),
-                at,
+                now_ms() / 1000 + EMPTY_SECS,
             )
             .await?;
         }
-    } else if row.owner_id == user.get() as i64
-        && store::mark_claimable(&app.pool, row.channel_id).await?
-    {
-        jobs::enqueue(
-            &app.pool,
-            g,
-            CLAIM_JOB,
-            json!({"channel": row.channel_id}),
-            at,
-        )
-        .await?;
-        // The owner is away: Claim shows on the panel.
-        crate::temp_voice_panel::refresh(app, ch).await;
-        crate::temp_voice_panel::claim_open(app, gid, ch, user).await;
+    } else if row.owner_id == user.get() as i64 {
+        owner_away(app, gid, ch, &row).await?;
     }
     Ok(())
 }
@@ -919,6 +938,25 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn who_joins_an_emptied_channel_of_another_member_can_claim_it() {
+        let Some(t) = T::new(662).await else { return };
+        server(&t, json!({})).await;
+        let (owner, a) = (member(&t, 1), member(&t, 2));
+        voice(&t, owner, Some(CREATE)).await;
+        wait_for(&t, 1).await;
+        voice(&t, owner, Some(first(&t))).await;
+        voice(&t, owner, None).await;
+        voice(&t, a, Some(first(&t))).await;
+        assert_eq!(t.take(CLAIM_JOB).await.len(), 1);
+        let row = store::get(&t.app.pool, first(&t) as i64)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(row.claimable_since.is_some() && row.empty_since.is_none());
         t.cleanup().await;
     }
 
