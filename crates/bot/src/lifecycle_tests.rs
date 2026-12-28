@@ -496,14 +496,22 @@ async fn a_bad_new_name_is_punished_again_after_an_outage() {
     t.cleanup().await;
 }
 
-/// No DM tells of a kick or ban of a member above Brim's role: Discord refuses it.
+/// No DM tells of a kick, ban or timeout of a member above Brim's role: Discord refuses it. A warn
+/// needs no rank, so its DM goes.
 #[tokio::test]
 async fn a_bad_name_above_brims_role_gets_no_punishment_dm() {
-    let Some(t) = T::new(629).await else { return };
+    for (n, action) in [(629, "Ban"), (762, "Timeout"), (763, "Warn")] {
+        let Some(t) = T::new(n).await else { return };
+        above_and_below(&t, action).await;
+        t.cleanup().await;
+    }
+}
+
+async fn above_and_below(t: &T, action: &str) {
     let gid = t.g(0);
     let (user, below) = (t.base + 5, t.base + 6);
     let gate = json!({"enabled": true, "dm_punished": true, "username_post_join": true,
-        "username_terms": ["raid"], "username_filter": {"enabled": true, "action": "Ban"}});
+        "username_terms": ["raid"], "username_filter": {"enabled": true, "action": action}});
     t.server_config(0, t.owner(), json!({"joingate": gate}))
         .await;
     t.set(|m| {
@@ -529,9 +537,13 @@ async fn a_bad_name_above_brims_role_gets_no_punishment_dm() {
             .await
             .unwrap();
         let told = t.calls("Automod action");
-        assert_eq!(told, usize::from(who == below), "{who}");
+        let want = match action {
+            "Warn" if who == user => 1,
+            "Warn" => 2,
+            _ => usize::from(who == below),
+        };
+        assert_eq!(told, want, "{action} {who}");
     }
-    t.cleanup().await;
 }
 
 /// A renamed member that test mode only logged still gets the join check Brim missed while offline.

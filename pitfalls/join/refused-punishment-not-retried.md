@@ -18,7 +18,7 @@ A punishment queued because the staff level was unread was never tried, but its 
 
 ### A Join Gate DM told of a ban that Discord then refused.
 
-The DM checked the server permission only, so a renamed member or a bot's adder above Brim's role was told of each punishment that failed. *Avoid:* on those paths ask `automod::may_remove` (it reads the member). A joiner ranks below Brim, so a raid reads none. *Test:* `a_bad_name_above_brims_role_gets_no_punishment_dm`.
+The DM checked the server permission only, so a renamed member or a bot's adder above Brim's role was told of each punishment that failed. *Avoid:* on those paths ask `automod::may_remove` (it reads the member). A joiner ranks below Brim, so a raid reads none. Ask it only for a timeout, kick or ban: it also answers no for a warn of a member above Brim, which Discord does not refuse, and the DM was lost. *Test:* `a_bad_name_above_brims_role_gets_no_punishment_dm`.
 
 ### A Join Gate retry sent the punishment DM again.
 
