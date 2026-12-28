@@ -967,10 +967,12 @@ pub(crate) async fn events_round(
     )
     .execute(&app.pool)
     .await?;
+    // `asked` is read as null: an event post answers no Send latest, so `done` keeps one that
+    // waits for the dashboard.
     let todo: Vec<Queued> = sqlx::query_as(
         "select e.id as event_id, e.event, e.vars, e.channel_id as routed, f.id, f.guild_id, f.channel_id, f.kind, f.target,
                 f.ping_role, f.name, f.picture, f.source_name, f.source_picture, f.send_as_bot,
-                f.message, f.primed, f.asked, f.fails
+                f.message, f.primed, null::text as asked, f.fails
          from feed_events e join feeds f on f.id = e.feed_id
          where not e.done and f.state = 'on' and f.id <> all($1)
            and f.guild_id not in (select guild_id from guild_left) order by e.id limit 30",
@@ -1273,6 +1275,9 @@ mod tests {
         .execute(&t.app.pool)
         .await
         .unwrap();
+        // A Send latest that the dashboard has not read yet: a posted event is not its answer.
+        t.exec("UPDATE feeds SET asked = 'test' WHERE guild_id = $1")
+            .await;
         sqlx::query(
             "insert into feed_events (feed_id, delivery, event, vars)
              values ($1, 'a-guid', 'push', '{}'), ($1, 'gh:1:latest:5', 'push', '{}')",
@@ -1285,6 +1290,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(t.calls("POST /channels/700/messages"), 1);
+        let asked: Option<String> = sqlx::query_scalar("select asked from feeds where id = $1")
+            .bind(id)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+        assert_eq!(asked.as_deref(), Some("test"));
         t.exec("DELETE FROM feeds WHERE guild_id = $1").await;
         t.cleanup().await;
     }
