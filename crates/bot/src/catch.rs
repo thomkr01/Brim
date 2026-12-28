@@ -282,7 +282,56 @@ fn shows(m: &twilight_model::channel::Message, said: &crate::reply::Said) -> boo
             a.title == b.title
                 && a.description == b.description
                 && a.color == b.color
+                && footer(a) == footer(b)
                 && a.fields.len() == b.fields.len()
+                && a.fields
+                    .iter()
+                    .zip(&b.fields)
+                    .all(|(a, b)| a.name == b.name && a.value == b.value)
+        })
+}
+
+fn footer(e: &twilight_model::channel::message::Embed) -> Option<&str> {
+    e.footer.as_ref().map(|f| f.text.as_str())
+}
+
+/// Stands for a filled value in a warning rendered to compare: no saved text holds it.
+const ANY: char = '\u{1}';
+
+/// `text` is `form` with anything where `form` holds [`ANY`].
+fn fits(form: &str, text: &str) -> bool {
+    let mut parts = form.split(ANY);
+    let Some(mut rest) = text.strip_prefix(parts.next().unwrap_or_default()) else {
+        return false;
+    };
+    let mut parts: Vec<&str> = parts.collect();
+    let Some(end) = parts.pop() else {
+        return rest.is_empty();
+    };
+    for part in parts {
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    rest.ends_with(end)
+}
+
+/// The posted message is `form`, the warning rendered with [`ANY`] for its values, with other
+/// values in it: an edited warning that holds the count outside its text is still found.
+fn same_form(m: &twilight_model::channel::Message, form: &crate::reply::Said) -> bool {
+    let fit = |a: Option<&str>, b: Option<&str>| fits(a.unwrap_or_default(), b.unwrap_or_default());
+    fits(&form.text, &m.content)
+        && m.embeds.len() == form.embeds.len()
+        && form.embeds.iter().zip(&m.embeds).all(|(a, b)| {
+            fit(a.title.as_deref(), b.title.as_deref())
+                && fit(a.description.as_deref(), b.description.as_deref())
+                && fit(footer(a), footer(b))
+                && a.fields.len() == b.fields.len()
+                && a.fields
+                    .iter()
+                    .zip(&b.fields)
+                    .all(|(a, b)| fits(&a.name, &b.name) && fits(&a.value, &b.value))
         })
 }
 
@@ -317,8 +366,11 @@ pub async fn post_notice(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         .to_string();
     let vars = [("punishment", punishment(c.action)), ("caught", &caught)];
     let said = crate::reply::say(app, gid, "reply.catch.warning", &vars).await;
-    // The default's title, or the edited version's title or text: a warning posted before an
-    // edit still counts, so a save does not post a second one.
+    // The default's title, or the edited version's title, text or form: a warning posted before
+    // an edit or with an older count still counts, so a save does not post a second one.
+    let any = ANY.to_string();
+    let any = [("punishment", any.as_str()), ("caught", any.as_str())];
+    let form = crate::reply::say(app, gid, "reply.catch.warning", &any).await;
     let title = said.embeds.first().and_then(|e| e.title.as_deref());
     let mine = |m: &twilight_model::channel::Message| {
         let titled = |e: &twilight_model::channel::message::Embed| {
@@ -326,7 +378,7 @@ pub async fn post_notice(app: &App, gid: Id<GuildMarker>) -> Result<()> {
                 || (title.is_some() && e.title.as_deref() == title)
         };
         let same_text = !said.text.is_empty() && m.content == said.text;
-        m.author.id == app.me && (m.embeds.iter().any(titled) || same_text)
+        m.author.id == app.me && (m.embeds.iter().any(titled) || same_text || same_form(m, &form))
     };
     // Pinned, so it stays on top; a pin that failed before is tried again at the next save. The
     // notice is edited in place to today's text and count, an older one (title "Catch channel")

@@ -3545,3 +3545,59 @@ fn every_written_inverse_is_known() {
         assert!(!err.contains("unknown variant"), "{op}: {err}");
     }
 }
+
+/// A warning edited to hold the count outside its text is still found and brought up to date: no
+/// second one is posted.
+#[tokio::test]
+async fn an_edited_golden_warning_is_updated_not_posted_again() {
+    let Some(t) = T::new(875).await else { return };
+    let gid = t.g(0);
+    let cfg = json!({"catch": {"enabled": true, "channel": "7"}});
+    t.server_config(0, t.owner(), cfg).await;
+    sqlx::query(
+        "INSERT INTO catch_hits (guild_id, action) SELECT $1, 'ban' FROM generate_series(1, 12)",
+    )
+    .bind(gid.get() as i64)
+    .execute(&t.app.pool)
+    .await
+    .unwrap();
+    let edits = [
+        // The count in the title.
+        (
+            json!({"embeds": [{"title": "Caught {caught}", "description": "Keep out"}]}),
+            json!({"type": "rich", "title": "Caught 3", "description": "Keep out"}),
+        ),
+        // No title, the count in the footer.
+        (
+            json!({"embeds": [{"description": "Keep out", "footer": {"text": "{caught} caught"}}]}),
+            json!({"type": "rich", "description": "Keep out", "footer": {"text": "3 caught"}}),
+        ),
+        // The count in a field.
+        (
+            json!({"embeds": [{"title": "Golden channel", "fields": [{"name": "Caught", "value": "{caught}"}]}]}),
+            json!({"type": "rich", "title": "Golden channel", "fields": [{"name": "Caught", "value": "3"}]}),
+        ),
+    ];
+    for (i, (saved, posted)) in edits.into_iter().enumerate() {
+        sqlx::query("INSERT INTO bot_messages (guild_id, key, message, updated_by) VALUES ($1, 'reply.catch.warning', $2, 1) ON CONFLICT (guild_id, key) DO UPDATE SET message = excluded.message")
+            .bind(gid.get() as i64)
+            .bind(saved)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        t.set(|m| {
+            m.text_channels.insert(7, (gid.get(), true));
+            m.recent = vec![json!({"id": "55", "channel_id": "7", "author": {"id": "1", "username": "b", "discriminator": "0", "avatar": null},
+                "content": "", "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
+                "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [], "components": [],
+                "pinned": true, "type": 0, "embeds": [posted]})];
+        });
+        crate::catch::post_notice(&t.app, gid).await.unwrap();
+        assert_eq!(t.calls("PATCH /channels/7/messages/55"), i + 1, "edit {i}");
+        assert_eq!(t.calls("POST /channels/7/messages"), 0, "edit {i}");
+    }
+    t.exec("DELETE FROM catch_hits WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+    t.exec("DELETE FROM bot_messages WHERE guild_id = $1").await;
+    t.cleanup().await;
+}

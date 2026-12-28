@@ -16,6 +16,10 @@ Seen: Channel Setup and Auto Setup, jobs, Message Builder, tickets.
 
 The id of a made channel or role was stored only when the push was still running: a Stop, a crash or the lane's time limit between Discord's answer and the save lost it, and the next run made a second one. A 404 always read the server again, so a 404 that was not a deleted target looped for ever. A slice of 40 minutes let four pushes hold all heavy places from other servers' backup loads. *Avoid:* the live draft takes a made id also after a Stop (`run::swap`); before each create the job writes what it makes (`creating`), and a resume takes the one Discord made after that time (`run::adopt`); a 404 reads again at most twice in a row; a push gives its place back every 3 minutes; a rate-limit wait checks the protection pause again before it sends the step.
 
+### An edited golden channel warning was posted again.
+
+The warning was found by its title or full text, which an edit can fill with the count. Each update then posted one more, or `shows` read the old count as current. *Avoid:* render the saved entry with a mark for each value and match the posted message against that form; compare fields and footer too. Test: `an_edited_golden_warning_is_updated_not_posted_again`.
+
 ### Known limit: a crash right after Discord made a channel can still make a second one when the match is not clear.
 
 A create whose answer was lost (a crash, a Stop or a timeout after Discord made it) is found again on the next read: the channel with the same name, kind and category, made after the step began (with a 30 s margin for the two clocks). `run::adopt` takes it only when exactly one channel fits. With none, or with two (for example someone made a channel of the same name by hand in the same 30 seconds), it makes the create again, so a second channel can appear. A Stop also clears the record of the create in flight. *Avoid:* nothing more is built for this: the window is a crash plus a same-name channel within 30 s. Roll back or Backups can remove the extra channel. Do not widen `adopt` to guess between two channels.
