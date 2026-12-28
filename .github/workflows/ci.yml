@@ -96,6 +96,8 @@ jobs:
         run: node tools/push-lock-check.mjs
       - name: A role taken for good is forgotten
         run: node tools/role-take-check.mjs
+      - name: No script stops reading a command that still writes
+        run: node tools/pipe-check.mjs
       # The updater's image check on this branch's compose file and the newest release's.
       - name: Updater image check on the real compose files
         run: tests/updater-images.sh

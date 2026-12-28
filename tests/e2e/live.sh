@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 export DATABASE_URL=${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/postgres}
 
-pg_lsclusters | grep -q online || { pg_ctlcluster 16 main start; sleep 3; }
+pg_lsclusters | grep online > /dev/null || { pg_ctlcluster 16 main start; sleep 3; }
 su postgres -c "psql -qc \"alter user postgres password 'postgres'\""
 
 # BRIM_BIN: an already built binary (say a debug build in another target dir) instead of the release build.

@@ -163,7 +163,7 @@ dc exec -T postgres psql -U postgres -q < "$dir/schema.sql"
 for _ in $(seq 30); do [ -n "$(sql 'select at from updater_seen')" ] && break; sleep 1; done
 [ -n "$(sql 'select at from updater_seen')" ] || fail "no heartbeat"
 [ ! -e "$dir/b/pre-update-0.sql.gz.tmp" ] || fail "a half dump from before the start was kept"
-dc logs updater 2>&1 | grep -q ERROR && fail "the updater wrote before the migrations ran"
+dc logs updater 2>&1 | grep ERROR > /dev/null && fail "the updater wrote before the migrations ran"
 
 # The daily backup: the timer starts backup.sh once that day, the files stay the folder owner's, and
 # a start in another way (an old cron line) does nothing while the timer's mark is fresh.
@@ -276,12 +276,12 @@ r=$(update "$(sha b)")
 [ "$(label)" = "$(sha b)" ] || fail "dashboard not on the new image"
 [ "$(label mcp)" = "$(sha b)" ] || fail "mcp not on the new image"
 # The dump is encrypted to the backup key, and no plain copy is left.
-d=$(ls "$dir"/b/pre-update-*.sql.gz.age 2> /dev/null | head -n 1)
+d=$(ls "$dir"/b/pre-update-*.sql.gz.age 2> /dev/null | sed -n 1p)
 [ -n "$d" ] || fail "no encrypted database dump before the good update"
 # Read inside the updater: the dump is root's with mode 600, as on a server, and CI runs this test as
 # another user. The mode is part of the check.
 [ "$(dc exec -T updater stat -c '%u %a' "/backups/${d##*/}")" = "0 600" ] || fail "the dump is not private to root"
-dc exec -T updater head -c 21 "/backups/${d##*/}" | grep -q 'age-encryption.org/v1' || fail "the dump is not an age file"
+dc exec -T updater head -c 21 "/backups/${d##*/}" | grep 'age-encryption.org/v1' > /dev/null || fail "the dump is not an age file"
 ls "$dir"/b/pre-update-*.sql.gz > /dev/null 2>&1 && fail "a plain dump was left"
 [ -s "$dir/m/migrated" ] || fail "the migration step did not run before the bot restarted"
 head_is b || fail "the folder is not on the release's commit"
@@ -390,7 +390,7 @@ sleep 25
 # The updater container is made new in this time: no container for a moment.
 for _ in $(seq 60); do [ "$(label updater 2> /dev/null)" = "$(sha g)" ] && [ "$(seen)" = "$(sha g)" ] && break; sleep 1; done
 [ "$(label updater)" = "$(sha g)" ] || fail "the broken updater was not replaced by the old one: $(docker logs brim-updater-swap 2>&1 | tail -3)"
-docker logs brim-updater-swap 2>&1 | grep -q "old updater runs again" || fail "the swap did not say it put the old updater back"
+docker logs brim-updater-swap 2>&1 | grep "old updater runs again" > /dev/null || fail "the swap did not say it put the old updater back"
 echo "ok: new updater checked, swapped in, and a broken one replaced by the old one"
 
 sql "insert into update_runs (requested_by) values (1), (1)" 2> /dev/null && fail "two runs queued at once"

@@ -91,7 +91,7 @@ if [ -n "${RCLONE_REMOTE:-}" ]; then
   # The copy's exit code is not enough: the time of the last off-site copy is noted only when the
   # remote lists today's file (rclone copy has already compared size and checksum).
   docker compose run --rm --no-deps -T -v "${RCLONE_CONFIG_DIR:-$HOME/.config/rclone}:/config/rclone" \
-    rclone lsf "$RCLONE_REMOTE" --include '/*.sql.gz.age' | grep -qxF -- "$(basename "$file")" \
+    rclone lsf "$RCLONE_REMOTE" --include '/*.sql.gz.age' | grep -xF -- "$(basename "$file")" > /dev/null \
     || { echo "The remote does not list $(basename "$file") after the upload" >&2; exit 1; }
   off_ok=true problem=$kept
 fi

@@ -17,7 +17,7 @@ up=$(sed -n 's/^FROM alpine:\([0-9.]*\)@.* AS updater$/\1/p' Dockerfile)
 
 # The newest release tag; a shallow CI checkout has no tags yet.
 [ -n "$(git tag -l 'v*')" ] || git fetch -q --depth=1 origin '+refs/tags/v*:refs/tags/v*'
-last=$(git tag -l 'v*' --sort=-v:refname | head -1)
+last=$(git tag -l 'v*' --sort=-v:refname | sed -n 1p)
 [ -n "$last" ] || fail "no release tag found"
 git show "$last:docker-compose.yml" > "$work/last.yml"
 cp docker-compose.yml "$work/this.yml"
@@ -42,7 +42,7 @@ for name in this last; do
   bad=$(printf '%s\n' "$map" | sed 's|^postgres \([^@]*\)@.*|postgres \1|')
   printf '%s\n' "$bad" | images_ok "bot dashboard mcp migrate" "$checked" > /dev/null && fail "$name: an image with no digest passed"
   # Proof that the file still shows the fault the check once had: the bot's images include Postgres.
-  "${dc[@]}" config --images bot | grep -q '^postgres:' || fail "$name: the bot no longer depends on Postgres; this test no longer covers the old fault"
+  "${dc[@]}" config --images bot | grep '^postgres:' > /dev/null || fail "$name: the bot no longer depends on Postgres; this test no longer covers the old fault"
   # Empty input or a missing Brim service is refused, not passed.
   printf '' | images_ok "bot dashboard" "$checked" > /dev/null && fail "$name: no images passed"
   printf '%s\n' "$map" | grep -v '^bot ' | images_ok "bot dashboard" "$checked" > /dev/null && fail "$name: a missing bot passed"

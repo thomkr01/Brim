@@ -20,7 +20,7 @@ export DASHBOARD_DIST=crates/dashboard/ui/dist
 
 # Skipped when Postgres is already reachable (CI service container).
 if ! pg_isready -q -h localhost; then
-  pg_lsclusters | grep -q online || { pg_ctlcluster 16 main start; sleep 3; }
+  pg_lsclusters | grep online > /dev/null || { pg_ctlcluster 16 main start; sleep 3; }
   su postgres -c "psql -qc \"alter user postgres password 'postgres'\""
 fi
 
@@ -56,7 +56,7 @@ cargo build -q --release -p brim-dashboard
 target/release/brim-dashboard & dash=$!
 dash2= dash3=
 trap 'kill $mock $mock2 $mock3 $dash $dash2 $dash3 2>/dev/null' EXIT
-up() { for _ in $(seq 600); do curl -s "$1/api/me" -o /dev/null -w "%{http_code}" | grep -q 401 && return; sleep 1; done; echo "$1 did not answer in 10 minutes" >&2; return 1; }
+up() { for _ in $(seq 600); do curl -s "$1/api/me" -o /dev/null -w "%{http_code}" | grep 401 > /dev/null && return; sleep 1; done; echo "$1 did not answer in 10 minutes" >&2; return 1; }
 up $DASHBOARD_URL
 # The second dashboard starts only after the first has run its migrations. Roles belong to the whole
 # Postgres server, not to one database, so two migration runs at once on two databases can both
