@@ -1011,6 +1011,9 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
         }
         ("PUT", ["applications", _, "commands"]) => (200, "[]".into()),
         ("POST", ["channels", c, "messages"]) if m.fail_channels.contains(&n(c)) => err(403, 50001),
+        ("PATCH", ["channels", c, "messages", _]) if m.fail_channels.contains(&n(c)) => {
+            err(403, 50001)
+        }
         ("POST", ["channels", _, "messages"]) if m.fail_message => err(403, 50013),
         ("POST", ["channels", "77", "messages"]) if m.dms_closed => err(403, 50007),
         ("POST", ["channels", _, "messages"]) if m.fail_message_5xx => err(502, 0),

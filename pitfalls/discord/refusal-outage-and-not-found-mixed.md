@@ -30,6 +30,10 @@ Join and voice raid punishments only logged the error in a loop, so a 5xx left t
 
 Discord answers 404 for both "Unknown Webhook" (10015) and "Unknown Message" (10008). Treating every 404 as "copy deleted" hid live copies from the Sent log, and Delete left them up. *Avoid:* read Discord's error `code`, not only the status; delete a copy as the bot when its webhook is gone, and keep a webhook while copies it posted are still up.
 
+### A refused edit of a post stopped the DM after it
+
+The `form_decided` job draws the review post and then sends the DM. The edit passed only a 404, so a lost View Channel there failed every try and the member got no DM. *Avoid:* a cosmetic edit before a needed step passes a refusal that will not change (10003, 50001, 50013) and logs it. *Test:* `a_decision_reaches_the_member_when_brim_cannot_edit_the_review_post`.
+
 ### A request that Brim could not build counted as an outage
 
 `http_err::outage` took every error without an answer of Discord as an outage, also a message that the client refuses to build (too many characters). Work that waits for the end of an outage tries such a request again and again.

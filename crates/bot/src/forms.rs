@@ -1038,7 +1038,15 @@ pub(crate) async fn response_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> 
     if !edited && body.ticket_each && r.ticket_number.is_none() && r.user_id.is_some() {
         // One ticket after the other (a server's heavy jobs run one at a time): a burst does not hit Discord's
         // channel limits. A refusal is kept on the response.
-        let _ = ticket_of(app, gid, &r).await?;
+        if ticket_of(app, gid, &r).await?.is_ok() {
+            // The post went out before the ticket: it shows the ticket now. A run again would
+            // not draw it, so a failure is only logged.
+            if let Some(r) = store::review(&app.pool, g, id).await? {
+                if let Err(e) = edit_post(app, gid, &r).await {
+                    tracing::warn!(?e, "drawing the review post failed");
+                }
+            }
+        }
     }
     posted
 }
@@ -1124,7 +1132,15 @@ async fn edit_post(app: &App, gid: Id<GuildMarker>, r: &Review) -> Result<()> {
         Ok(_) => Ok(()),
         // The post was deleted: nothing to draw.
         Err(e) if http_err::gone(&e) => Ok(()),
-        Err(e) => Err(e.into()),
+        Err(e) => {
+            let e = anyhow::Error::from(e);
+            if !permanent(&e) {
+                return Err(e);
+            }
+            // The decision DM must still go out.
+            tracing::warn!(?e, %gid, "Brim cannot edit the review post");
+            Ok(())
+        }
     }
 }
 
@@ -1873,6 +1889,50 @@ mod tests {
             1,
             "one summary line"
         );
+    }
+
+    #[tokio::test]
+    async fn a_decision_reaches_the_member_when_brim_cannot_edit_the_review_post() {
+        let Some(t) = T::new(660).await else { return };
+        t.server_config(0, t.owner(), json!({})).await;
+        let gid = t.g(0);
+        let (form, s) = make(&t, 2, |s| s.body.review_channel = Some(Id::new(300))).await;
+        let id = answer_n(&t, form, &s, 1).await[0];
+        response_job(&t.app, gid, &json!({"id": id})).await.unwrap();
+        store::decide(&t.app.pool, gid.get() as i64, form, id, 9, true, "ok")
+            .await
+            .unwrap()
+            .unwrap();
+        t.set(|m| m.fail_channels = vec![300]);
+        decided_job(&t.app, gid, &json!({"id": id})).await.unwrap();
+        assert_eq!(t.calls("POST /channels/77/messages"), 1, "the DM");
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn the_review_post_shows_the_ticket_that_each_response_opens() {
+        let Some(t) = T::new(661).await else { return };
+        let cfg = json!({"tickets": {"enabled": true, "log_channel": "602"}});
+        t.server_config(0, t.owner(), cfg).await;
+        let gid = t.g(0);
+        t.set(|m| {
+            m.members.insert((gid.get(), t.base + 100), vec![]);
+            m.text_channels.insert(602, (gid.get(), false));
+        });
+        let (form, s) = make(&t, 2, |s| {
+            s.body.review_channel = Some(Id::new(300));
+            s.body.ticket_each = true;
+        })
+        .await;
+        let id = answer_n(&t, form, &s, 1).await[0];
+        response_job(&t.app, gid, &json!({"id": id})).await.unwrap();
+        let r = store::review(&t.app.pool, gid.get() as i64, id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(r.ticket_number.is_some(), "{:?}", r.ticket_number);
+        assert_eq!(t.calls("PATCH /channels/300/messages/"), 1);
+        t.cleanup().await;
     }
 
     #[tokio::test]
