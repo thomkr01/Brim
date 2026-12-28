@@ -226,6 +226,11 @@ impl Copy {
         }
     }
 
+    /// Takes over what deleted roles had: nothing new says it.
+    fn keep_gone(&mut self, old: &mut Copy) {
+        self.gone = std::mem::take(&mut old.gone);
+    }
+
     /// The overwrites of `role` now.
     fn of_role(&self, role: Id<RoleMarker>) -> Vec<Had> {
         let of = |(id, room): (&Id<ChannelMarker>, &Room)| {
@@ -267,9 +272,8 @@ impl Servers {
         let mut all = self.0.lock().unwrap();
         let slot = all.entry(gid).or_default();
         slot.changes += 1;
-        // Nothing new says what a deleted role had.
         if let (Some(new), Some(old)) = (&mut copy, &mut slot.copy) {
-            new.gone = std::mem::take(&mut old.gone);
+            new.keep_gone(old);
         }
         slot.copy = copy;
     }
@@ -464,6 +468,10 @@ async fn put_new(app: &App, gid: Id<GuildMarker>) -> Result<()> {
             return Ok(());
         };
         if slot.changes == before {
+            let mut copy = copy;
+            if let Some(old) = &mut slot.copy {
+                copy.keep_gone(old);
+            }
             slot.copy = Some(copy);
             return Ok(());
         }

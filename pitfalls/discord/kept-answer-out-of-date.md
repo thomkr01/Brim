@@ -30,6 +30,11 @@ Read Discord itself where an old answer does harm that nothing repairs: a backup
 
 *Check:* `crates/bot/src/live/tests.rs`. 200 random changes give the same copy as a read of Discord, and two blind locks with twenty quarantines read no channel list. `tools/make-check.mjs` refuses a channel permission that is written outside `live.rs`. `a_silent_break_is_known_at_once` in `gap.rs` cuts a connection with no close message.
 
+### A second writer of the copy dropped what deleted roles had.
+
+`live::Servers::put` moved the overwrites of deleted roles to the new copy; `put_new` (`tshoot`) did not, so a restore then used the backup overwrites, also ones removed since.
+*Avoid:* one `Copy::keep_gone`, which both writers call; test `a_new_read_keeps_what_a_deleted_role_had`.
+
 ### Every page request asked Discord again
 
 After Brim is invited, the "not found" answers of Discord from before must go. They were dropped at every access request, so each page view of a person who is not in the server cost a call to Discord.

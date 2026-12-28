@@ -659,3 +659,22 @@ async fn a_role_made_again_gets_its_channels_back() {
         .await;
     end(&t).await;
 }
+
+/// `tshoot` reads the server again: what a deleted role had stays.
+#[tokio::test]
+async fn a_new_read_keeps_what_a_deleted_role_had() {
+    let Some(t) = T::new(36).await else { return };
+    let gid = server(&t).await;
+    t.set(|m| {
+        let l = m.live.get_mut(&gid.get()).unwrap();
+        let ows = json!([ow(MEMBER, false, VIEW, 0)]);
+        l.channel(710, json!({"permission_overwrites": ows}));
+    });
+    see(&t, "GUILD_CREATE", &whole(&t, gid));
+    delete_role(&t, gid, MEMBER);
+    let had = t.app.live.had(gid, MEMBER).unwrap();
+    assert!(had.contains(&(710, VIEW, 0)), "{had:?}");
+    assert!(crate::live::renew_now(&t.app, gid).await);
+    assert_eq!(t.app.live.had(gid, MEMBER), Some(had));
+    end(&t).await;
+}
