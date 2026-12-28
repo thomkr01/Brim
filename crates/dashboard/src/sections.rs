@@ -2441,12 +2441,23 @@ async fn log_channels_again(
             names.push(name);
         }
     }
-    let mut quiet: Vec<String> = vec![];
+    // The page saves an event without a channel as a missing key: hold those, and the null ones,
+    // so that only the deleted ones get the new channel.
+    let mut quiet: Vec<(String, Option<Value>)> = vec![];
     if let Some(ev) = config["logging"]["events"].as_object_mut() {
-        for (k, v) in ev.iter_mut() {
-            if v.is_null() && !wanted("discord-logs") {
-                quiet.push(k.clone());
-            } else if gone(v, alive) {
+        if !wanted("discord-logs") {
+            for e in LogEvent::ALL {
+                let Ok(Value::String(k)) = serde_json::to_value(e) else {
+                    continue;
+                };
+                if ev.get(&k).is_none_or(Value::is_null) {
+                    let was = ev.insert(k.clone(), Value::Bool(false));
+                    quiet.push((k, was));
+                }
+            }
+        }
+        for v in ev.values_mut() {
+            if v.as_bool() != Some(false) && gone(v, alive) {
                 *v = Value::Null;
                 names.push("discord-logs");
             }
@@ -2454,8 +2465,11 @@ async fn log_channels_again(
     }
     let made = log_channels(st, guild, config, |n| wanted(n) || names.contains(&n)).await;
     if let Some(ev) = config["logging"]["events"].as_object_mut() {
-        for k in quiet {
-            ev.insert(k, Value::Null);
+        for (k, was) in quiet {
+            match was {
+                Some(v) => ev.insert(k, v),
+                None => ev.remove(&k),
+            };
         }
     }
     made
@@ -3180,6 +3194,7 @@ mod tests {
             "routes": {"mod_command": "6", "auto_mod": "6", "panic": null},
             "events": {"message_delete": "6", "message_edit": null, "voice": "5"}
         }});
+        // The page drops the key of an event without a channel.
         setup_logs(&st, 1, &mut c, Some(vec![])).await.unwrap();
         let l = &c["logging"];
         assert_eq!(l["fallback"], "5", "a living channel stays");
@@ -3193,6 +3208,8 @@ mod tests {
         assert_eq!(l["events"]["message_delete"], "discord-logs");
         assert!(l["events"]["message_edit"].is_null(), "left without one");
         assert_eq!(l["events"]["voice"], "5");
+        let events = l["events"].as_object().unwrap();
+        assert_eq!(events.len(), 3, "no other event gets a channel: {events:?}");
     }
 
     /// Who changed which setting shows on the dashboard: a server gets no channel for it.
