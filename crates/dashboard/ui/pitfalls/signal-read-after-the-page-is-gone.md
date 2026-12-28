@@ -1,12 +1,17 @@
 # A signal was read after its page was gone
 
-When: You read or set a signal after an `.await`, in a timer or in a loop.
+When: You read or set a signal, or run a callback, after an `.await`, in a timer or in a loop.
 Do: Right after the await: `if x.is_disposed() { return; }`, or `try_set(..).is_some()` means gone. Make a dialog's signal in the component, not in the click.
 Why: The person can leave while the request runs, and a gone signal panics.
 Check: `tools/ui-answers.mjs` fails on a read of a signal after an await with no question if the page is gone. The browser sweep `tests/e2e/dashboard.js` fails on a panic.
 Seen: web app.
 
 ## Cases
+
+### A callback ran after its page was gone
+
+The History rollback ran the page's `done` callback after the request. `Callback::run` panics when the view that made the callback is gone, so leaving the page during a rollback stopped the app.
+*Avoid:* after an await, call a callback with `try_run`. `tools/ui-answers.mjs` fails on a `.run(` there with no question if the page is gone.
 
 ### A ListPick used after its row was removed, and a stale build served by the dashboard
 

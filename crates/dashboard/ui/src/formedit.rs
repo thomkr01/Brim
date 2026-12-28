@@ -207,7 +207,7 @@ pub fn FormEditor(
                     }
                     orig.set(sent);
                     msg.done("Saved.");
-                    reload.run(());
+                    reload.try_run(());
                 }
                 Err(e) => msg.err(e),
             }
@@ -239,7 +239,7 @@ pub fn FormEditor(
                     match api("POST", &url, Some(v)).await {
                         Ok(_) => {
                             msg.done("Template saved.");
-                            reload.run(());
+                            reload.try_run(());
                         }
                         Err(e) => msg.err(e),
                     }

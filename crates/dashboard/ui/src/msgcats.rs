@@ -272,7 +272,7 @@ pub fn Grouped(
         spawn_local(async move {
             if let Err(e) = api("POST", &format!("{}/order", base()), Some(sent)).await {
                 msg.err(e);
-                changed.run(());
+                changed.try_run(());
             }
         });
     };
@@ -291,7 +291,7 @@ pub fn Grouped(
                     )
                     .await
                     {
-                        Ok(_) => changed.run(()),
+                        Ok(_) => _ = changed.try_run(()),
                         Err(e) => msg.err(e),
                     }
                 });
@@ -307,7 +307,7 @@ pub fn Grouped(
             move |_| {
                 spawn_local(async move {
                     match api("POST", &format!("{}/{id}/delete", base()), Some(json!({}))).await {
-                        Ok(_) => changed.run(()),
+                        Ok(_) => _ = changed.try_run(()),
                         Err(e) => msg.err(e),
                     }
                 });
@@ -444,7 +444,7 @@ pub fn tools(
             move |name| {
                 spawn_local(async move {
                     match api("POST", &base(), Some(json!({"name": name}))).await {
-                        Ok(_) => changed.run(()),
+                        Ok(_) => _ = changed.try_run(()),
                         Err(e) => msg.err(e),
                     }
                 });
@@ -460,7 +460,7 @@ pub fn tools(
             )
             .await
             {
-                Ok(_) => changed.run(()),
+                Ok(_) => _ = changed.try_run(()),
                 Err(e) => msg.err(e),
             }
         });

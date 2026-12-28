@@ -3,7 +3,10 @@
 // - A failed GET says so: `if let Ok(..) = api("GET", ..)` with no else, `.await.ok()`, `unwrap_or..` and
 //   `let Ok(..) = .. else { return }` need a line in SILENT with the reason
 //   (crates/dashboard/ui/pitfalls/shown-before-the-first-answer.md).
-// - After an await the page can be gone, and `get`, `get_value` or a closure that reads then stops the app.
+//   The same when the answer goes through a variable: `let r = api(..)` then `if let Ok(..) = r` with no
+//   else, `let Ok(..) = r else { return }`, or an arm `Err(_) => {}`, with no other look at the error.
+// - After an await the page can be gone, and `get`, `get_value`, a closure that reads or `Callback::run` then stops
+//   the app. A callback there is called with `try_run`.
 //   Between the last `.await` and such a read stands a question that a gone page answers with no: `is_disposed()`,
 //   `text_disposed()`, a `try_get..` or `Newest` (crates/dashboard/ui/pitfalls/signal-read-after-the-page-is-gone.md).
 // - A read that went well calls `msg.clear_error()`, never `msg.clear()`: that wipes what an action just said.
@@ -148,6 +151,12 @@ for (const { rel, code, bare, fns } of sources(root, ['dashboard/ui'])) {
   const seen = new Set();
   for (const [from, to] of blocks) {
     const s = bare.slice(from, to);
+    for (const r of s.matchAll(/(?<![\w.])(\w+)\.run\(/g)) {
+      const last = s.lastIndexOf('.await', r.index);
+      if (last < 0 || GONE.test(s.slice(last, r.index)) || seen.has(from + r.index)) continue;
+      seen.add(from + r.index);
+      bad.push(`${rel}:${line(from + r.index)}: \`${r[1]}.run\` after an await with no question if the page is still there. Use try_run`);
+    }
     for (const r of [...signals(s), ...calls(s, from)]) {
       const last = s.lastIndexOf('.await', r.index);
       if (last < 0 || GONE.test(s.slice(last, r.index)) || GONE.test(s.slice(s.lastIndexOf('\n', last), last)) || seen.has(from + r.index)) continue;

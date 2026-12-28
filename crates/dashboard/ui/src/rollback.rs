@@ -67,7 +67,7 @@ pub fn RollbackBox(
             let (g, secs) = (g.clone(), secs.clone());
             guard(busy, async move {
                 let r = api("POST", &format!("/api/guilds/{g}/history/{v}/rollback"), Some(json!({"expected_version": cur, "sections": secs}))).await;
-                done.run(());
+                done.try_run(());
                 r
             })
         };
