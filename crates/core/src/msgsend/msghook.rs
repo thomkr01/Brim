@@ -20,7 +20,8 @@ pub fn seal_token(key: &[u8], webhook: i64, token: &str) -> String {
 
 /// The token of a stored row. A row from before sealing holds it as it is. A row sealed under an
 /// older bot token is read from Discord again (the bot that made a webhook may read its token)
-/// and sealed under the new one; None when Discord does not give it.
+/// and sealed under the new one; None when the webhook is gone or Discord gives no token. A failed
+/// read is an error: it says nothing about the webhook.
 async fn open_token<R: Rest>(
     st: &R,
     guild: i64,
@@ -30,10 +31,11 @@ async fn open_token<R: Rest>(
     if let Some(t) = crate::seal::open(st.seal_key(), &format!("hook:{webhook}"), stored) {
         return Ok(Some(t));
     }
-    let (status, v) = st
+    let read = st
         .call(Verb::Get, &format!("/webhooks/{webhook}"), None)
         .await?;
-    let Some(t) = v["token"].as_str().filter(|_| (200..300).contains(&status)) else {
+    let v = answer(read)?.unwrap_or_default();
+    let Some(t) = v["token"].as_str() else {
         return Ok(None);
     };
     // Stored plain like a new token; the next sealing pass seals it under the new key.

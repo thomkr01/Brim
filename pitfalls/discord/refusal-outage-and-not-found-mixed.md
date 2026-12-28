@@ -26,6 +26,10 @@ An accepted timeout appeal read it as "already lifted", although Discord keeps t
 *Avoid:* only a 4xx is a refusal (`http_err::refused`); anything else returns `Err`, so jobs retry and commands show "Something went wrong". Other `http_err::why` uses are fine: `confirm`, `reports`, `appeals`, `slash`, `tickets::dm` answer a person who can press again; `verify::deleted` sends the failure to the owner; `joingate::punish` returns the error after its log, so the job retries.
 Join and voice raid punishments only logged the error in a loop, so a 5xx left the raider in. They go through `joingate::punish_or_retry`, which queues a `raid_punish` job for anything not a refusal. A retry is safe only when the error means the action did not happen: `joingate::finish` returned its Join Gate log's error, so a ban that worked plus a failed log was punished again. `finish` only warns now; Warn (case written first) is never retried; the job skips whoever is immune or allowed by then; `raiders::allow` (every unban, ban appeal, Allow) drops a pending retry.
 
+### A failed webhook read marked the webhook as deleted
+
+After a new bot token, each answer but 2xx to the read of the webhook counted as deleted, so one 502 made all its copies not editable. *Avoid:* only 404 says that a thing is gone. *Test:* `an_outage_does_not_mark_a_webhook_as_deleted`.
+
 ### A gone webhook looked like a gone message.
 
 Discord answers 404 for both "Unknown Webhook" (10015) and "Unknown Message" (10008). Treating every 404 as "copy deleted" hid live copies from the Sent log, and Delete left them up. *Avoid:* read Discord's error `code`, not only the status; delete a copy as the bot when its webhook is gone, and keep a webhook while copies it posted are still up.

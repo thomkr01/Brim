@@ -221,3 +221,29 @@ pub async fn sweep(app: &App) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::test_support::T;
+    use brim_core::msgsend::msghook;
+    use serde_json::json;
+
+    /// After a new bot token the stored webhook token is read from Discord again: an outage
+    /// then does not mean the webhook was deleted.
+    #[tokio::test]
+    async fn an_outage_does_not_mark_a_webhook_as_deleted() {
+        let Some(t) = T::new(669).await else { return };
+        let g = t.g(0).get() as i64;
+        sqlx::query("insert into message_webhooks (channel_id, guild_id, webhook_id, token) values ($1, $1, 5555, 's1:00:00:00')")
+            .bind(g)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        t.set(|m| m.fail_at = Some("GET /webhooks/5555".into()));
+        let edited = msghook::edit(&*t.app, g, 5555, 1, json!({"content": "x"})).await;
+        assert!(edited.is_err());
+        let kept = "SELECT count(*) FROM message_webhooks WHERE guild_id = $1";
+        assert_eq!(t.count(kept).await, 1);
+        t.cleanup().await;
+    }
+}
