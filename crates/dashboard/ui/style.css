@@ -162,7 +162,7 @@ details.adv { margin:var(--space-24) 0; } details.adv > summary + * { margin-top
 .ring { --n:var(--p); position:relative; width:136px; height:136px; flex:none; display:grid; place-items:center; transition:--n 900ms var(--quint); }
 .ring svg { position:absolute; inset:0; width:100%; height:100%; transform:rotate(-90deg); overflow:visible; }
 .ring .track { fill:none; stroke:var(--b3); stroke-width:12; filter:drop-shadow(0 1px 0 #ffffff14); }
-.ring .arc { fill:none; stroke:var(--c,var(--ok)); stroke-width:12; stroke-linecap:round; stroke-dasharray:100px; stroke-dashoffset:calc((100 - var(--n)) * 1px); transition:stroke var(--dur-slow) var(--ease); filter:drop-shadow(0 0 6px color-mix(in srgb, var(--c,var(--ok)) 55%, transparent)); }
+.ring .arc { fill:none; stroke:var(--c,var(--ok)); stroke-width:12; stroke-linecap:round; stroke-dasharray:100px; stroke-dashoffset:calc((100 - var(--n)) * 1px); filter:drop-shadow(0 0 6px color-mix(in srgb, var(--c,var(--ok)) 55%, transparent)); }
 .ring .arc { transition:stroke var(--dur-slow) var(--ease), opacity var(--dur) var(--ease); } .ring.zero .arc { opacity:0; }
 .ring .num { position:relative; font-size:var(--fs-figure); font-weight:700; letter-spacing:-.02em; font-variant-numeric:tabular-nums; counter-reset:n var(--n); }
 .ring .num.landed { animation:ring-pop 260ms var(--ease) 900ms both; }
@@ -194,7 +194,7 @@ details.adv { margin:var(--space-24) 0; } details.adv > summary + * { margin-top
 .toast .life { position:absolute; left:0; right:0; bottom:0; height:4px; background:var(--ok); transform-origin:left; animation:life 3s linear forwards; } .toast.bad .life { background:var(--bad); } .toast.notice .life { background:var(--warn); } .toast .life.stay { animation:none; } @keyframes life { to { transform:scaleX(0); } }
 .chip.green { background:var(--ok); color:#000; } .chip.blue { background:var(--info); color:#000; } .chip.orange { background:var(--warn); color:#000; }
 .stat .copy { padding:0 var(--space-8); font-size:var(--fs-caption); }
-/* Wizard (owner decision 2026-11-16): calm header with the score ring, a progress line with depth, step pills, slides that come in from the side they were picked. */
+/* Wizard (owner decision 2026-11-16): calm header with the score ring, a progress line with depth, step pills. */
 /* The colours of the progress fill lie over the whole line (the line is the size container, the fill's gradient is 100cqw wide): the fill only uncovers them, so they stay in place while it grows and green shows only at the full end. */
 .wizprog { display:flex; align-items:center; gap:12px; margin:20px 4px 16px; } .wizprog span { font-size:var(--fs-caption); color:var(--muted); white-space:nowrap; font-variant-numeric:tabular-nums; }
 .wizprog .line { container-type:inline-size; position:relative; flex:1; height:12px; border-radius:var(--radius-button); background:var(--b3); box-shadow:inset 0 2px 4px #0008, 0 1px 0 #ffffff10; }
@@ -202,12 +202,6 @@ details.adv { margin:var(--space-24) 0; } details.adv > summary + * { margin-top
 .wizprog .line i::after { content:""; position:absolute; right:-4px; top:50%; width:16px; height:16px; border-radius:50%; transform:translateY(-50%); background:#fff; }
 /* The update bar uses the wizard's bar; the page moves it on each frame, so no transition. */
 .wizprog.live .line i { transition:none; }
-.slide > * > * { animation:slide-in 420ms var(--quint) backwards; }
-.slide > * > :nth-child(2) { animation-delay:50ms; } .slide > * > :nth-child(3) { animation-delay:100ms; } .slide > * > :nth-child(4) { animation-delay:150ms; } .slide > * > :nth-child(n+5) { animation-delay:200ms; }
-.slide > * > h2, .slide.back > * > h2 { animation:pop 480ms var(--quint) backwards; }
-.slide.back > * > * { animation-name:slide-back; }
-@keyframes slide-in { from { opacity:0; transform:translateX(24px); } }
-@keyframes slide-back { from { opacity:0; transform:translateX(-24px); } }
 @keyframes pop { from { opacity:0; transform:scale(.96); letter-spacing:.02em; } }
 /* Read aloud, not shown. */
 .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
@@ -220,7 +214,6 @@ details.more { margin:0 0 12px; } details.more summary { cursor:pointer; color:v
 .link { display:flex; align-items:center; gap:16px; text-decoration:none; } .link .ico { width:56px; height:56px; flex:none; } .link .ico .i { width:100%; height:100%; } .link > .i { width:24px; height:24px; flex:none; } @media (max-width:600px) { .card.link { gap:var(--space-12); } .card.link .ico { width:40px; height:40px; } }
 .chip > .link { display:inline; gap:0; } .pick > .chip { flex:none; white-space:nowrap; align-self:center; } /* a chip in a picked list keeps name and × on one line: the row shrank it until the × wrapped */
 .chips { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; } .chips .chip { padding:var(--space-4) var(--space-12); } .chip.bad { background:var(--bad); color:var(--on-status); } .chip.info { background:var(--info); color:var(--on-status); }
-.hide { display:none; } header .menu-btn.hide { display:none; }
 /* Server cards on the Servers page, after Discord's own: banner (16:9) on top, round icon overlapping it, name below. */
 .gcards { width:100%; display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:var(--space-20); max-width:var(--w-wide); margin:0 auto var(--space-24); }
 .gsub { max-width:var(--w-wide); margin:var(--space-24) auto var(--space-12); }
@@ -243,7 +236,7 @@ button.add { display:inline-flex; align-items:center; gap:var(--space-8); backgr
 button.add .plus { display:grid; place-items:center; width:20px; height:20px; border-radius:50%; background:#000; color:var(--ok); font-weight:700; line-height:1; flex:none; }
 button.ghost.on { background:var(--primary); color:var(--on-primary); border-color:var(--primary); }
 header details.ico summary { background:none; font-size:var(--fs-section-title); }
-.modal { animation:fade var(--dur) var(--ease); position:fixed; inset:0; z-index:50; background:#000a; display:grid; place-items:center; overflow:auto; } .modal .card { width:min(calc(92 * var(--vw)),640px); max-height:calc(90 * var(--vh)); overflow:auto; margin:0; }
+.modal { animation:fade var(--dur) var(--ease); position:fixed; inset:0; z-index:50; display:grid; place-items:center; overflow:auto; } .modal .card { width:min(calc(92 * var(--vw)),640px); max-height:calc(90 * var(--vh)); overflow:auto; margin:0; }
 button.menu { display:block; width:100%; margin:8px 0; text-align:left; text-transform:none; }
 /* Outlines (design rule): a quiet grey outline when the mouse is over a clickable or movable row or card, an orange one
    when it is selected or being moved. Every such row uses these two values; a selected rule lists its :hover twin (pitfalls/hover-look.md). */
@@ -695,7 +688,7 @@ header > * { flex:none; } header > a.ghost { white-space:nowrap; }
 .land header { position:static; height:auto; background:none; z-index:auto; }
 .land main { max-width:none; margin:0; }
 /* Hero (owner decision 2026-11-20): steel and copper drawn here, not from a picture, so it fits any screen. The colours are the banner pack's. */
-.land { --orange-grad:linear-gradient(135deg,#ffc27a,var(--accent) 55%,#d4581a); --shield:polygon(0 8%,50% 0,100% 8%,100% 54%,50% 100%,0 54%); --turf:path('M0,20 L0,17.5 Q0,16.5 2,16.5 Q4.7,15.5 9.5,5 Q8.5,15.5 11.0,16.5 Q13.7,15.5 13.5,3 Q17.5,15.5 20.0,16.5 Q22.4,15.5 24.0,3 Q25.8,15.5 28.0,16.5 Q30.7,15.5 30.5,8 Q34.5,15.5 37.0,16.5 Q40.3,15.5 45.5,8 Q44.9,15.5 48.0,16.5 Q51.3,15.5 53.5,8 Q55.9,15.5 59.0,16.5 Q62.3,15.5 67.5,1 Q66.9,15.5 70.0,16.5 Q72.7,15.5 76.5,1 Q76.5,15.5 79.0,16.5 Q82.3,15.5 87.5,8 Q86.9,15.5 90.0,16.5 Q92.4,15.5 96.0,6 Q95.8,15.5 98.0,16.5 L102,16.5 Q104,16.5 104,17.5 L104,20 Z'); --star:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%); --steel-1:#172021; --steel-2:#222626; --steel-3:#101718; --copper:#d77c46; --copper-soft:#956343; --hero-name:clamp(72px,calc(10 * var(--vw)),150px); --hero-slogan:clamp(24px,calc(2.4 * var(--vw)),36px); --hero-name-phone:72px; --hero-room:200px; --hero-fade:480px; --hero-room-phone:152px; }
+.land { --orange-grad:linear-gradient(135deg,#ffc27a,var(--accent) 55%,#d4581a); --turf:path('M0,20 L0,17.5 Q0,16.5 2,16.5 Q4.7,15.5 9.5,5 Q8.5,15.5 11.0,16.5 Q13.7,15.5 13.5,3 Q17.5,15.5 20.0,16.5 Q22.4,15.5 24.0,3 Q25.8,15.5 28.0,16.5 Q30.7,15.5 30.5,8 Q34.5,15.5 37.0,16.5 Q40.3,15.5 45.5,8 Q44.9,15.5 48.0,16.5 Q51.3,15.5 53.5,8 Q55.9,15.5 59.0,16.5 Q62.3,15.5 67.5,1 Q66.9,15.5 70.0,16.5 Q72.7,15.5 76.5,1 Q76.5,15.5 79.0,16.5 Q82.3,15.5 87.5,8 Q86.9,15.5 90.0,16.5 Q92.4,15.5 96.0,6 Q95.8,15.5 98.0,16.5 L102,16.5 Q104,16.5 104,17.5 L104,20 Z'); --star:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%); --steel-1:#172021; --steel-2:#222626; --steel-3:#101718; --copper:#d77c46; --copper-soft:#956343; --hero-name:clamp(72px,calc(10 * var(--vw)),150px); --hero-slogan:clamp(24px,calc(2.4 * var(--vw)),36px); --hero-name-phone:72px; --hero-room:200px; --hero-fade:480px; --hero-room-phone:152px; }
 .land .hero { position:relative; z-index:2; isolation:isolate; overflow:hidden; min-height:min(calc(100 * var(--vh)),940px); display:flex; flex-direction:column; background:linear-gradient(135deg,var(--steel-1) 0%,var(--steel-2) 56%,var(--steel-3) 100%); }
 .land .hero-split { position:absolute; inset:0; z-index:-1; background:#53403338; mask-image:linear-gradient(#000 30%,#0000 80%); clip-path:polygon(50% 0,100% 0,100% 100%,31.5% 100%); }
 .land .hero-lines { mask-image:linear-gradient(#000 40%,#0000 85%); position:absolute; inset:0; z-index:-1; width:100%; height:100%; fill:none; stroke:var(--copper-soft); stroke-opacity:.3; stroke-width:1.5; }
@@ -736,7 +729,7 @@ header > * { flex:none; } header > a.ghost { white-space:nowrap; }
   .land .land-rest { margin-top:-100px; }
 }
 @media (min-width:2200px) { .land .hero { min-height:calc(100 * var(--vh)); } .land .hero-body { width:min(1500px,100% - 96px); } }
-.land .feat-head { margin:0; font-size:var(--fs-h1,2.4em); }
+.land .feat-head { margin:0; font-size:2.4em; }
 .land .feat-line { width:min(160px,40%); height:var(--stroke-2); margin:var(--space-8) auto var(--space-12); background:var(--copper); }
 .land .feat-sub { margin:0; color:var(--text-secondary); }
 .land .land-rest { overflow-x:clip; } .land .feats { display:flex; flex-direction:column; row-gap:var(--space-56); width:min(var(--w-wide),100%); margin:var(--space-56) auto 0; }
@@ -748,10 +741,9 @@ header > * { flex:none; } header > a.ghost { white-space:nowrap; }
 .land .feat-copy h3.deep::after { top:calc(100% + var(--space-4)); }
 .land .feat-copy h3 { position:relative; display:inline-block; margin:0 0 var(--space-20); font-size:2.4em; font-weight:800; background:var(--orange-grad); background-clip:text; -webkit-background-clip:text; -webkit-text-fill-color:transparent; }
 .land .feat-tabs { display:flex; flex-direction:column; align-items:flex-start; gap:var(--space-16); margin-top:var(--space-20); }
-.land .feat-tab { display:flex; align-items:center; gap:var(--space-8); padding:0; border:0; background:none; color:inherit; font:inherit; font-size:1.1em; font-weight:500; text-align:left; color:var(--text-secondary); cursor:pointer; transition:color .2s ease; }
+.land .feat-tab { display:flex; align-items:center; gap:var(--space-8); padding:0; border:0; background:none; font:inherit; font-size:1.1em; font-weight:500; text-align:left; color:var(--text-secondary); cursor:pointer; transition:color .2s ease; }
 .land .feat-tab:hover, .land .feat-tab[aria-pressed="true"] { color:#fff; }
 .land .feat-tab:is(:hover, :active), .land .scene :is(.card, .win, .tb-btn):is(:hover, :active) { transform:none !important; }
-/* The shield outline is a stroke of one width: the stroke is cut by the shield shape, so the line is as wide on the slanted sides as on the straight ones. */
 /* Feature line marker: the editor star. Orange outline when idle, white outline on hover, filled orange with the static glow only on the selected line. The shapes are on the pseudo elements and the glow filter on the element, so the clip does not cut the glow. */
 .land .feat-dot { position:relative; width:var(--space-24); height:var(--space-24); flex:none; }
 .land .feat-dot::before, .land .feat-dot::after { content:""; position:absolute; inset:0; clip-path:var(--star); -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M50 0L62 38L100 50L62 62L50 100L38 62L0 50L38 38Z' fill='none' stroke='%23000' stroke-width='16' stroke-linejoin='miter'/%3E%3C/svg%3E") center/100% 100% no-repeat; mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M50 0L62 38L100 50L62 62L50 100L38 62L0 50L38 38Z' fill='none' stroke='%23000' stroke-width='16' stroke-linejoin='miter'/%3E%3C/svg%3E") center/100% 100% no-repeat; }
@@ -773,7 +765,7 @@ header > * { flex:none; } header > a.ghost { white-space:nowrap; }
 .land .feat-shot > .fx.away { opacity:0; transform:translateY(calc(var(--space-24) * var(--k, 1))); transition:opacity .1s linear, transform .1s ease-in; }
 /* A scene is drawn at one natural width and scaled to fit (landing.rs sets --k, --dx and --sh). */
 .land .scene { z-index:1; text-align:left; width:calc(var(--space-56) * 14); translate:var(--dx, 0px) var(--dy, 0px); scale:var(--k, 1); transform-origin:0 0; position:relative; isolation:isolate; display:grid; grid-template-columns:repeat(14,minmax(0,1fr)); align-items:start; padding:var(--space-48) 0; }
-.land .win { position:relative; overflow:hidden; min-width:calc(var(--space-56) * 7); border-radius:var(--radius-card); background:#313338; box-shadow:0 var(--space-24) var(--space-48) #0008; min-width:0; }
+.land .win { position:relative; overflow:hidden; border-radius:var(--radius-card); background:#313338; box-shadow:0 var(--space-24) var(--space-48) #0008; min-width:0; }
 .land .win .dmsg { margin:0; }
 /* One layered group per scene: dashboard pieces only as wide as their content, the next piece laid over a rim of the one before (padding only, never a value). */
 .land .scene { row-gap:0; }
@@ -792,7 +784,6 @@ header > * { flex:none; } header > a.ghost { white-space:nowrap; }
   .land .scene > .win:not(.pane):not(.lcard):not(.tbl) { width:calc(var(--space-56) * 7); z-index:5; }
   .land .scene > .mm { z-index:1; }
   .land .scene:has(> .win:not(.pane):not(.lcard):not(.tbl)) > :is(.pane, .lcard, .tbl):nth-of-type(3) { width:max-content; max-width:calc(var(--space-56) * 5.5); padding-right:calc(var(--space-56) + var(--space-24)); }
-  .land .scene > .win.xs { width:calc(var(--space-56) * 6.4); }
 }
 .land .win.dash { text-align:left; } @media (min-width:761px) { .land .scene > .win.dash:not(.pane):not(.lcard):not(.tbl) { width:calc(var(--space-56) * 13.5); } } .land .scene > .win.dash { padding:0; background:none; box-shadow:none; overflow:visible; }
 .land .scene > .win.builder { padding:0; background:none; box-shadow:none; overflow:visible; }
@@ -829,14 +820,11 @@ header > * { flex:none; } header > a.ghost { white-space:nowrap; }
 .land .fx { position:absolute; inset:0 auto 0 var(--fxl, 0px); width:var(--fxw, 100%); z-index:3; pointer-events:none; }
 .land .scene > i, .land .fx > i { position:absolute; z-index:0; pointer-events:none; }
 /* The star shape is on ::before: a clip-path on the same element would cut off its own glow (filter runs before clip-path). */
-.land .spark { width:var(--space-32); height:var(--space-32); filter:drop-shadow(0 0 var(--space-8) var(--accent)); }
+.land .spark { filter:drop-shadow(0 0 var(--space-8) var(--accent)); }
 .land .spark::before { content:""; position:absolute; inset:0; background:var(--orange-grad); clip-path:var(--star); }
 .land .spark { width:calc(var(--space-24) * var(--k, 1)); height:calc(var(--space-24) * var(--k, 1)); } .land .spark.lg { width:calc(var(--space-32) * var(--k, 1)); height:calc(var(--space-32) * var(--k, 1)); }
 /* Outline shapes: the same gradient shows only as a thin edge, because the inner copy is the page colour. */
 .land .ol::after { content:""; position:absolute; inset:var(--space-4); background:var(--page); clip-path:var(--star); }
-@keyframes feat-wander { to { translate:var(--wx,0) var(--wy,0); } }
-@keyframes feat-rise { 0% { transform:translate(0,0); opacity:0; } 20% { opacity:1; } 100% { transform:translate(var(--sx,0%),var(--sy,-100%)); opacity:0; } }
-@keyframes feat-shimmer { 0%,60% { transform:translateX(-100%); } 100% { transform:translateX(100%); } }
 .land .land-edit { margin:calc(var(--space-56) * 3) auto 0; max-width:min(36em,100%); font-size:1.5em; font-weight:600; }
 .land .u { background:linear-gradient(var(--accent),var(--accent)) 0 100% / 100% var(--space-4) no-repeat; padding-bottom:var(--space-4); }
 .land .land-brand { margin:calc(var(--space-56) * 2) 0 0; }
@@ -858,7 +846,6 @@ header > * { flex:none; } header > a.ghost { white-space:nowrap; }
   .land .feat-tab { display:block; text-align:center; } .land .feat-arrow { margin-left:var(--space-4); }
   .land .feat-dot { display:inline-block; vertical-align:middle; margin-right:var(--space-8); }
   .land .feat-shot { width:100%; }
-  .land .feat-shot > .scene { width:calc(var(--space-56) * 7); }
   .land .win .chip { font-size:var(--fs-ui); }
   .land .feat-shot > .scene { width:calc(var(--space-56) * 7); grid-template-columns:minmax(0,1fr) !important; grid-template-rows:none !important; }
   .land .scene > div:nth-of-type(n) { grid-area:auto !important; width:auto !important; max-width:none !important; justify-self:stretch !important; align-self:stretch !important; margin:calc(-1 * var(--space-8)) var(--space-24) 0 0 !important; }
@@ -875,7 +862,6 @@ header > * { flex:none; } header > a.ghost { white-space:nowrap; }
 /* A list's search bar: the member field fills the line, and the sort chips go below it when the line is too narrow. */
 .searchbar .one .pick { flex:1 1 240px; min-width:0; }
 .one { display:contents; } .one .pick { flex-wrap:nowrap; align-items:center; } .one .pick .chip { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.pick.col { max-height:calc(50 * var(--vh)); flex-direction:column; flex-wrap:nowrap; }
 .vstack { display:grid; gap:var(--space-8); width:100%; } .vstack.tight { gap:var(--space-4); }
 textarea.ta-s { min-height:60px; } textarea.ta-m { min-height:80px; } textarea.ta-l { min-height:120px; }
 /* Tap motion (owner decision 2026-11-18, "universal where plausible"): links that act as buttons lift on hover and pop on tap
@@ -945,7 +931,7 @@ main[data-old] *, main[data-old] *::before, main[data-old] *::after { animation:
 .feeds .fhead { flex-wrap:wrap; gap:var(--space-12); margin-bottom:var(--space-12); }
 .feeds-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:var(--space-12); }
 .frow { display:flex; align-items:center; gap:var(--space-12); padding:var(--space-12) var(--space-20); background:var(--b2); border:1px solid var(--line); border-radius:var(--radius-card); } .frow:hover { border-color:var(--muted); } .frow.off .fmain { opacity:.7; }
-.frow .ico, .frow .rowmenu summary { width:24px; height:24px; display:grid; place-items:center; flex:none; } .frow .ico .i { width:20px; height:20px; display:block; } .frow .fmain { min-width:0; } .frow .fmain .chip { margin-left:var(--space-8); }
+.frow .ico, .frow .rowmenu summary { display:grid; place-items:center; flex:none; } .frow .ico { width:24px; height:24px; } .frow .ico .i { width:20px; height:20px; display:block; } .frow .fmain { min-width:0; } .frow .fmain .chip { margin-left:var(--space-8); }
 .frow .rowmenu { margin:0; } .frow .rowmenu summary { width:40px; height:40px; border-radius:50%; padding:0; font-size:var(--fs-ui); } .frow > button { flex:none; white-space:nowrap; }
 /* A phone (owner's layout): icon, title and switch on the top line (the title wraps); the details
    and error lines under it use the whole width of the row; the ⋯ menu and Edit on the last line at
@@ -1035,11 +1021,8 @@ button.card.hub.sub:not(.ib) { padding:var(--space-12) var(--space-16); margin:0
 .land .feat-skel { height:calc(var(--space-56) * 3); border-radius:var(--radius-card); }
 .land .feat-shot:not([style*="--k"]) > .scene, .land .feat-shot:not([style*="--k"]) .fx { visibility:hidden; }
 
-/* Dense groups: smaller text in the pieces, labels on one line, the message capped with a soft fade. */
 
 
-.land .win.xs { display:flex; flex-direction:column; background:none; box-shadow:none; gap:var(--space-8); overflow:visible; }
-.land .win.xs > * { transform:scale(.98); }
 @media (max-width:760px) { .land .scene { padding:0; } .land .lcard { min-width:0; } .land [class*="l-base"] > .pane:nth-of-type(2) .tog { flex-wrap:wrap; white-space:normal; } .land .lrow { flex-wrap:wrap; } }
 
 /* A member's message in a scene: avatar, name, text. */
@@ -1057,7 +1040,6 @@ button.card.hub.sub:not(.ib) { padding:var(--space-12) var(--space-16); margin:0
 .land .caselist .card.link { display:flex; align-items:center; box-shadow:none; }
 @media (min-width:761px) {
   .land .scene > .tbl:nth-of-type(3) { max-width:none; padding-right:var(--space-56); }
-  .land .scene > .win.xs { z-index:2; }
 }
 @media (min-width:761px) { .land .scene > .win.mm.mm.mm.mm:nth-of-type(3) { z-index:1; } }
 @media (min-width:761px) { .land .scene > .win.mm.mm.mm.mm:nth-of-type(3) { width:calc(var(--space-56) * 4.4); } }
@@ -1228,7 +1210,7 @@ body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([styl
 
 .advsw { margin-bottom:var(--space-16); }
 /* The one close control (CloseButton in common.rs): the orange close icon at the size of the other icons in its line. It centres its icon by itself (flex, both axes) and sits in whatever row or chip holds it, because those centre their items (flex, align-items:center). No padding, no ring: nothing can make it an oval. */
-button.close { display:inline-flex; align-items:center; justify-content:center; flex:none; padding:0; min-width:0; background:none; border:0; border-radius:50%; line-height:1; color:inherit; }
+button.close { display:inline-flex; align-items:center; justify-content:center; flex:none; background:none; border:0; border-radius:50%; line-height:1; color:inherit; }
 button.close .i { display:inline-flex; width:1.15em; height:1.15em; } button.close:not(:disabled):hover { box-shadow:var(--ol-hover); }
 /* A chip, role chip or tab chip with a close control: one centred row; the chip's own padding is the same on every side. */
 .chip:has(> button.close), .mini:has(> button.close), .tchip:has(> button.close) { display:inline-flex; align-items:center; gap:var(--space-4); }

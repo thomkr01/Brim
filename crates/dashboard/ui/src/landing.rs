@@ -104,7 +104,7 @@ fn cap_message(scene: &web_sys::HtmlElement) {
     };
     let Some(win) = html(
         scene
-            .query_selector(":scope > .win:not(.pane):not(.lcard):not(.tbl):not(.xs):not(.mm)")
+            .query_selector(":scope > .win:not(.pane):not(.lcard):not(.tbl):not(.mm)")
             .ok()
             .flatten(),
     ) else {
