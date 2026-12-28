@@ -838,9 +838,14 @@ pub async fn say_line(app: &App, gid: Id<GuildMarker>, key: &str, vars: &[(&str,
     text_only(key);
     let said = say(app, gid, key, vars).await;
     if said.text.is_empty() {
-        return parts(&botmsg::render(key, None, vars)).0;
+        return default_line(key, vars);
     }
     said.text
+}
+
+/// The built-in sentence of a short reply entry.
+pub fn default_line(key: &str, vars: &[(&str, &str)]) -> String {
+    parts(&botmsg::render(key, None, vars)).0
 }
 
 /// The server's own copy of a built-in message, if it saved one.

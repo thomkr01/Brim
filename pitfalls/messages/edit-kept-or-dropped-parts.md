@@ -8,6 +8,10 @@ Seen: message limits and logs, permits.
 
 ## Cases
 
+### A compact lock refusal was empty after an embed-only edit.
+
+The editor saves an embed without text, and compact replies send only the text, so Discord refused the message. *Avoid:* when a saved copy has no text, take `reply::default_line`. Test: `an_embed_only_refusal_keeps_its_sentence`.
+
 ### A copy with only {text} dropped the fields of a log.
 
 A copy of a facts entry replaced the log's fields, so `{text}` (only the description) lost "Status:", "Reason:" and others.

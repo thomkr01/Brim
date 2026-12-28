@@ -2278,7 +2278,11 @@ async fn fail_key(
     key: &str,
     vars: &[(&str, &str)],
 ) -> Reply {
-    let said = crate::reply::say(app, gid, key, vars).await;
+    let mut said = crate::reply::say(app, gid, key, vars).await;
+    // Compact replies send only the text: a saved embed with none keeps the default sentence.
+    if said.text.is_empty() {
+        said.text = crate::reply::default_line(key, vars);
+    }
     let r = fail(lift, said.text);
     match said.edited {
         true => Reply {
@@ -2547,6 +2551,30 @@ mod exact_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A saved refusal that is only an embed still has a sentence for compact replies.
+    #[tokio::test]
+    async fn an_embed_only_refusal_keeps_its_sentence() {
+        let Some(t) = crate::test_support::T::new(874).await else {
+            return;
+        };
+        let gid = t.g(0);
+        t.server_config(0, t.owner(), serde_json::json!({})).await;
+        sqlx::query("INSERT INTO bot_messages (guild_id, key, message, updated_by) VALUES ($1, 'reply.lock.no_permit_lock', $2, 1)")
+            .bind(gid.get() as i64)
+            .bind(serde_json::json!({"embeds": [{"description": "Ask staff."}]}))
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        let actor = (Id::new(t.base + 5), &brim_core::permits::Level::None);
+        let r = command(&t.app, gid, actor, false, None, None)
+            .await
+            .unwrap();
+        assert!(!r.text.is_empty());
+        assert_eq!(r.embed.description.as_deref(), Some("Ask staff."));
+        t.exec("DELETE FROM bot_messages WHERE guild_id = $1").await;
+        t.cleanup().await;
+    }
 
     /// A deleted locked channel ends its lock, and with the last lock its update texts.
     #[tokio::test]
