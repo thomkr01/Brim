@@ -17,6 +17,10 @@ The post-join username filter dedupes on username + global name + nick. Its Rena
 The 10 s grace claim after a heat punishment turned a scam or NSFW hit whose filter says Ban into a plain delete, and the crowd's similarity part tied with the scam part and won the "biggest part" pick (`max_by` keeps the last of equal values). Root cause: a guard against punishing one burst twice was applied to every punishment, and a tie went to whatever was pushed last. Letting instant hits skip the window multiplied a scam burst into one warn or ban per message; a per-message "done" marker checked before acting and set after let two passes over one message both punish, and blocked a Ban after a strike on the same message.
 *Avoid:* rank punishments (delete < warn < timeout/strike < kick < ban) and, within the window per member (`HeatState::claim_rank`) and per (message, author) (`automod::ACTED`), act only on a stronger one; claim before acting, under the lock, and give the claim back on an error that is not `Punished`, only while the stored claim is still this pass's own (compare and restore), so a stronger claim another pass made meanwhile stays. A tie in `top_part` goes to the first part, and `heat` adds every instant part (blacklisted words too) before the spam parts.
 
+### A limit of one message per 10 minutes moved on with each event.
+
+`protected::dm_due` wrote the time of each unlock, also when no DM went out. Who unlocked a log channel every 9 minutes gave the owner one DM and then none. *Avoid:* keep the time of the message that was sent, not of the last event. *Check:* `the_lock_dm_comes_again_after_ten_minutes`.
+
 ### A second heat panic replaced the first wave of raiders.
 
 `panic::note` inserted a fresh raider set and end time, releasing wave 1 early. *Avoid:* while heat panic is on, a new trip adds to the live set and keeps the later end.

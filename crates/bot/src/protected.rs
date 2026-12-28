@@ -184,7 +184,12 @@ static LOCK_DMS: Mutex<BTreeMap<u64, i64>> = Mutex::new(BTreeMap::new());
 fn dm_due(channel: u64, now: i64) -> bool {
     let mut m = LOCK_DMS.lock().unwrap();
     m.retain(|_, at| now - *at < 600);
-    m.insert(channel, now).is_none()
+    // The time of the DM that went out stays: a later unlock must not move it on.
+    let due = !m.contains_key(&channel);
+    if due {
+        m.insert(channel, now);
+    }
+    due
 }
 
 /// A log channel changed: lock it again and log who unlocked it (the audit entry comes a moment
@@ -500,6 +505,13 @@ pub async fn on_audit(app: &App, e: &AuditLogEntry) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use twilight_model::id::Id;
+
+    /// A log channel that is unlocked every 9 minutes gives a DM each time 10 minutes are over.
+    #[test]
+    fn the_lock_dm_comes_again_after_ten_minutes() {
+        let due: Vec<bool> = (0..5).map(|i| super::dm_due(8_170, i * 540)).collect();
+        assert_eq!(due, [true, false, true, false, true]);
+    }
 
     #[test]
     fn log_channels_include_appeals_and_the_ticket_log() {
