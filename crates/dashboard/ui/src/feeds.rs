@@ -425,8 +425,9 @@ pub fn Feeds(guild: String) -> impl IntoView {
         )
     };
     // Opens the feed's own message: its edited version, else the server's, else the default.
-    // A GitHub or GitLab feed opens the message of `open_event`.
-    let edit_message = move |f: Value| {
+    // A GitHub or GitLab feed opens the message of `event`. `open_event` is set only with the loaded
+    // message, so a save never goes to another event than the one in the editor.
+    let edit_message = move |f: Value, event: String| {
         busy.set(true);
         doing.set(format!("{}:message", f["id"]));
         spawn_local(async move {
@@ -440,13 +441,14 @@ pub fn Feeds(guild: String) -> impl IntoView {
                 return;
             }
             let Ok(list) = r else {
+                // The dropdown goes back to the event of the message still open.
+                open_event.update(|_| {});
                 return msg.err(r.err().unwrap_or_default());
             };
             let (key, own) = if repo(&f) {
-                let e = open_event.get_untracked();
                 (
-                    json!(format!("feed.github.{e}")),
-                    f["message"][e.as_str()].clone(),
+                    json!(format!("feed.github.{event}")),
+                    f["message"][event.as_str()].clone(),
                 )
             } else {
                 (f["entry"].clone(), f["message"].clone())
@@ -455,6 +457,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                 .as_array()
                 .and_then(|l| l.iter().find(|r| r["key"] == key).cloned())
             else {
+                open_event.update(|_| {});
                 return msg.err("This feed's entry was not found on the Default messages page.");
             };
             let vars: Vec<(String, String, String)> = row["vars"]
@@ -476,6 +479,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
             cur.set(json!({"body": body, "webhook": sender}));
             ed.reset();
             ed.edit.set(admin().then_some(true));
+            open_event.set(event);
             open.set(Some((f, row)));
         })
     };
@@ -576,7 +580,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                         {(hook && state == "broken").then(|| { let i = id.clone(); menu_btn("Turn on again", Box::new(move || act(format!("{i}/ask"), json!({"what": "check"}), format!("{i}:ask"), "Feed on again. New events post from now."))) })}
                         {hook.then(|| menu_btn("Show setup", Box::new(move || setup.set(Some(f5.clone())))))}
                         {hook.then(|| menu_btn("Make new secret", Box::new(move || new_secret(f6.clone()))))}
-                        {menu_btn("Edit this message", Box::new(move || edit_message(f1.clone())))}
+                        {menu_btn("Edit this message", Box::new(move || edit_message(f1.clone(), open_event.get_untracked())))}
                         {menu_btn("Delete", Box::new(move || remove(f3.clone())))}
                     </div></details>
                     <button class="ghost" disabled=move || busy.get() aria-label=format!("edit {}", name_of(&f2)) on:click={ let f = f2.clone(); move |_| open_dialog(f.clone()) }>{icon("edit")}" Edit"</button>
@@ -768,7 +772,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
             </div>
             {repo(&f).then(|| { let f7 = f.clone(); view! {
                 <div class="row"><label for="feed-event">"Event"</label>
-                    <select id="feed-event" disabled=move || dirty.get() || busy.get() on:change=move |e| { open_event.set(event_target_value(&e)); edit_message(f7.clone()) }>
+                    <select id="feed-event" disabled=move || dirty.get() || busy.get() on:change=move |e| edit_message(f7.clone(), event_target_value(&e))>
                         {EVENTS.iter().map(|&(k, l)| view! { <option value=k prop:selected=move || open_event.get() == k>{l}</option> }).collect_view()}
                     </select>
                     <Tip text="Each event has its own message. Save or cancel your changes before you pick another event." icon="info" /></div>
