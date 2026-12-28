@@ -8,6 +8,10 @@ Seen: Message Builder.
 
 ## Cases
 
+### A copy had no message id while its pictures loaded
+
+The send wrote `posted_id` after the reads that wait for pictures. A press in that time was refused, and a request that ended there left the copy with no id for good. *Avoid:* save the message id at once after the post, and the later facts in a second write. *Test:* `a_copy_has_its_message_id_while_its_pictures_load`.
+
 ### A deleted ticket panel message counted as posted
 
 The body last sent was kept in memory, so the next save did not touch the message. *Avoid:* a delete event of a Brim post drops what memory says about it. *Test:* `the_public_channel_gets_its_button_back_and_keeps_a_locks_denies`.

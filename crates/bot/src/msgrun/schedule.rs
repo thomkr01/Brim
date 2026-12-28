@@ -305,6 +305,59 @@ mod tests {
         (g, ch, rid)
     }
 
+    /// The buttons of a copy work only once its row holds the message id: not after the pauses
+    /// for its pictures.
+    #[tokio::test]
+    async fn a_copy_has_its_message_id_while_its_pictures_load() {
+        let Some(t) = T::new(668).await else { return };
+        let (g, ch, rid) = rule(&t, json!({}), "now() + interval '1 day'", 7).await;
+        let e: i64 = sqlx::query_scalar("select embed_id from message_rules where id = $1")
+            .bind(rid)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+        t.set(|m| {
+            m.posted_embeds = Some(json!([{"type": "rich", "image": {"url": "https://x/a.png"}}]));
+            m.hang = Some("/messages/1".into());
+        });
+        let ready = msgsend::Ready {
+            name: "Daily".into(),
+            msg: json!({"content": "hi"}),
+            channel: ch,
+            ch: json!({"id": ch.to_string(), "type": 0, "guild_id": g.to_string()}),
+            pings: json!({"parse": []}),
+            webhook: None,
+        };
+        let by = msgsend::Sender {
+            user: 7,
+            who: "Sent by a".into(),
+            rule: None,
+            answer: None,
+            sticky: false,
+        };
+        let read_back = async {
+            for _ in 0..1000 {
+                if !t.mock.lock().unwrap().hung.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            sqlx::query_scalar::<_, Option<i64>>(
+                "select posted_id from message_sends where guild_id = $1",
+            )
+            .bind(g)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap()
+        };
+        let sent = tokio::select! {
+            _ = msgsend::send_copy(&*t.app, g, e, ready, by) => panic!("the read back waits"),
+            id = read_back => id,
+        };
+        assert_eq!(sent, Some(1));
+        t.cleanup().await;
+    }
+
     /// Runs `tick` until rule `rid` has moved to a later run (other tests' rules may be due too).
     async fn run_until_moved(t: &T, rid: i64) {
         for _ in 0..50 {

@@ -73,6 +73,8 @@ pub(crate) struct Mock {
     pub(crate) fail_channels: Vec<u64>,
     /// Channels Discord no longer has: a read answers Unknown Channel (10003).
     pub(crate) gone_channels: Vec<u64>,
+    /// The embeds of Discord's answer to a new message.
+    pub(crate) posted_embeds: Option<Value>,
     /// Messages that were deleted: a read answers Unknown Message (10008).
     pub(crate) gone_messages: Vec<u64>,
     /// Role permission edits fail (the role is above the bot).
@@ -1034,6 +1036,10 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
                 "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
                 "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
                 "embeds": [], "components": [], "pinned": false, "type": 0});
+            let mut msg = msg;
+            if let Some(e) = &m.posted_embeds {
+                msg["embeds"] = e.clone();
+            }
             (200, msg.to_string())
         }
         // A new thread is 880; adding and removing its members, a close and a reaction go through.

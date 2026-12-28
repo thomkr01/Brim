@@ -1127,6 +1127,12 @@ pub async fn send_copy<R: Rest>(
             return Err(e);
         }
     };
+    // The id before the pauses below: the copy's buttons need it, and the request can end in them.
+    sqlx::query("update message_sends set posted_id = $1 where id = $2")
+        .bind(m)
+        .bind(send)
+        .execute(st.db())
+        .await?;
     let mut warning = unloaded(&answer);
     // Discord answers before it has fetched a picture it has not seen yet (width 0), then loads
     // it a moment later: read the copy again before calling it not loaded.
@@ -1149,8 +1155,7 @@ pub async fn send_copy<R: Rest>(
         }
     }
     // The warning stays on the copy's row in the Sent log (a toast closes too soon to act on it).
-    sqlx::query("update message_sends set posted_id = $1, warning = $3 where id = $2")
-        .bind(m)
+    sqlx::query("update message_sends set warning = $2 where id = $1")
         .bind(send)
         .bind(&warning)
         .execute(st.db())
