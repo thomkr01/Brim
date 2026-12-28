@@ -422,17 +422,8 @@ async fn add(
         .bind((guild % i64::from(i32::MAX)) as i32)
         .execute(&mut *tx)
         .await?;
-    let twice: bool = sqlx::query_scalar(
-        "select exists(select 1 from feeds where guild_id = $1 and channel_id = $2 and kind = $3 and target = $4)",
-    )
-    .bind(guild)
-    .bind(channel)
-    .bind(&b.kind)
-    .bind(&target)
-    .fetch_one(&mut *tx)
-    .await?;
-    if twice && secret.is_none() {
-        return Err(bad("that channel already follows this feed"));
+    if secret.is_none() {
+        not_twice(&mut tx, guild, channel, &b.kind, &target, 0).await?;
     }
     let (all, here): (i64, i64) = sqlx::query_as(
         "select count(*), count(*) filter (where channel_id = $2) from feeds where guild_id = $1",
@@ -511,6 +502,32 @@ async fn label(st: &AppState, guild: i64, id: i64) -> Result<String, ApiError> {
         .unwrap_or(target))
 }
 
+/// Refuses a source that another feed than `but` posts to `channel` already. Webhook feeds are
+/// not asked: each has an address of its own.
+async fn not_twice(
+    db: &mut sqlx::PgConnection,
+    guild: i64,
+    channel: i64,
+    kind: &str,
+    target: &str,
+    but: i64,
+) -> Result<(), ApiError> {
+    let twice: bool = sqlx::query_scalar(
+        "select exists(select 1 from feeds where guild_id = $1 and channel_id = $2 and kind = $3 and target = $4 and id <> $5)",
+    )
+    .bind(guild)
+    .bind(channel)
+    .bind(kind)
+    .bind(target)
+    .bind(but)
+    .fetch_one(db)
+    .await?;
+    match twice {
+        true => Err(bad("that channel already follows this feed")),
+        false => Ok(()),
+    }
+}
+
 #[derive(Deserialize)]
 struct Save {
     channel: String,
@@ -547,8 +564,8 @@ async fn save(
     if let Some(n) = &name {
         crate::msghooks::not_staff_name(&st, guild, n).await?;
     }
-    let (old, kind, had, had_routes, webhook): (i64, String, Vec<String>, Value, bool) = sqlx::query_as(
-        "select channel_id, kind, events, routes, secret is not null from feeds where id = $1 and guild_id = $2",
+    let (old, kind, target, had, had_routes, webhook): (i64, String, String, Vec<String>, Value, bool) = sqlx::query_as(
+        "select channel_id, kind, target, events, routes, secret is not null from feeds where id = $1 and guild_id = $2",
     )
     .bind(id)
     .bind(guild)
@@ -573,6 +590,9 @@ async fn save(
             .bind((guild % i64::from(i32::MAX)) as i32)
             .execute(&mut *tx)
             .await?;
+        if !webhook {
+            not_twice(&mut tx, guild, channel, &kind, &target, id).await?;
+        }
         check_room(&st, guild, channel, Some(id)).await?;
     }
     // A broken feed whose channel was changed is tried again.
@@ -1162,6 +1182,41 @@ mod tests {
             .execute(&st.db)
             .await
             .unwrap();
+    }
+
+    /// An edit cannot move a feed into a channel that follows the same source already.
+    #[tokio::test]
+    async fn an_edit_cannot_make_a_channel_follow_a_source_twice() {
+        use axum::{
+            extract::{Path, State},
+            Json,
+        };
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_495_200_000).await else {
+            return;
+        };
+        let channel = serde_json::json!({"id": "2", "guild_id": g.to_string(), "type": 0});
+        let mock = axum::Router::new().route(
+            "/channels/2",
+            axum::routing::get(move || async move { Json(channel) }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, mock).await });
+        let mut ids = vec![];
+        for ch in [1i64, 2] {
+            let id: i64 = sqlx::query_scalar("insert into feeds (guild_id, channel_id, kind, target, created_by) values ($1, $2, 'rss', 'https://a.example/f', 7) returning id")
+                .bind(g)
+                .bind(ch)
+                .fetch_one(&st.db)
+                .await
+                .unwrap();
+            ids.push(id);
+        }
+        let to = serde_json::from_value(serde_json::json!({"channel": "2"})).unwrap();
+        let r = super::save(State(st.clone()), s, Path((g, ids[0])), Json(to)).await;
+        let said = format!("{r:?}");
+        assert!(said.contains("already follows this feed"), "{said}");
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 
     /// Limits and the broken-feed warning, on a real database.
