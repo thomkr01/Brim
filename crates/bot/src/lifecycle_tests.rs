@@ -3317,3 +3317,48 @@ async fn a_voice_raid_disconnects_before_its_log_is_posted() {
     );
     t.cleanup().await;
 }
+
+/// A timeout appeal of a member who left is not accepted while the timeout may still be on.
+#[tokio::test]
+async fn a_timeout_appeal_of_a_member_who_left_waits_for_them() {
+    let Some(t) = T::new(278).await else { return };
+    let g = t.g(0);
+    let gi = g.get() as i64;
+    t.server_config(0, t.owner(), json!({})).await;
+    for sql in [
+        "DELETE FROM appeals WHERE guild_id = $1",
+        "DELETE FROM cases WHERE guild_id = $1",
+        "DELETE FROM action_log WHERE guild_id = $1",
+        "DELETE FROM scheduled_jobs WHERE guild_id = $1",
+    ] {
+        t.exec(sql).await;
+    }
+    let appeal: i64 = sqlx::query_scalar(
+        "INSERT INTO appeals (guild_id, user_id, username, kind, answers) VALUES ($1, 921, 'x', 'timeout', '[]') RETURNING id",
+    )
+    .bind(gi)
+    .fetch_one(&t.app.pool)
+    .await
+    .unwrap();
+    let job = json!({"id": appeal, "by": t.owner()});
+    let status = || async {
+        sqlx::query_scalar::<_, String>("SELECT status FROM appeals WHERE id = $1")
+            .bind(appeal)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap()
+    };
+    crate::appeals::accept_job(&t.app, g, &job).await.unwrap();
+    assert_eq!(status().await, "open");
+    assert_eq!(
+        t.count("SELECT count(*) FROM action_log WHERE guild_id = $1")
+            .await,
+        0
+    );
+    // No timeout lasts longer than this with no renewal.
+    t.exec("UPDATE appeals SET created_at = now() - interval '29 days' WHERE guild_id = $1")
+        .await;
+    crate::appeals::accept_job(&t.app, g, &job).await.unwrap();
+    assert_eq!(status().await, "accepted");
+    t.cleanup().await;
+}

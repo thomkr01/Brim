@@ -37,6 +37,32 @@ pub fn note(cfg: &AppealsCfg, message: &str, guild: Id<GuildMarker>) -> Option<S
 
 const MODAL: &str = "appealm:";
 
+/// Whether the timeout of an appeal can still be on. Its end is the pending renewal's, else that
+/// of the newest timeout case made for the appealed timeout, else 28 days after the appeal
+/// (Discord's longest timeout without a renewal).
+async fn timeout_may_run(app: &App, gid: Id<GuildMarker>, id: i64, user: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT coalesce(
+            (SELECT to_timestamp((payload->>'until_secs')::bigint) FROM scheduled_jobs
+             WHERE guild_id = a.guild_id AND kind = 'timeout_renew' AND payload->>'user' = $3
+             ORDER BY run_at DESC LIMIT 1),
+            (SELECT CASE WHEN c.kind = 'timeout'
+                    AND c.created_at + make_interval(secs => c.duration_s) >= a.created_at
+                    THEN c.created_at + make_interval(secs => c.duration_s) END
+             FROM cases c
+             WHERE c.guild_id = a.guild_id AND c.user_id = a.user_id
+               AND c.kind IN ('timeout', 'untimeout')
+             ORDER BY c.case_no DESC LIMIT 1),
+            a.created_at + interval '28 days') > now()
+         FROM appeals a WHERE a.id = $1 AND a.guild_id = $2",
+    )
+    .bind(id)
+    .bind(gid.get() as i64)
+    .bind(user.to_string())
+    .fetch_one(&app.pool)
+    .await?)
+}
+
 /// Applies a decision from the buttons on an appeal log or the dashboard (job `appeal_accept`).
 /// `Err` is the refusal text.
 async fn decide(
@@ -141,8 +167,20 @@ async fn decide(
         if kind != "ban" && lifted.is_ok() {
             brim_automod::store::clear_strikes(&app.pool, gid.get(), user as u64).await?;
         }
-        // A 404 means it was already lifted by hand; an outage is retried (job) or reported.
+        // A 404 means it was already lifted by hand; an outage is retried (job) or reported. A
+        // member who left is a 404 too, and Discord keeps their timeout for when they are back.
         if let Err(e) = lifted.map_err(anyhow::Error::new) {
+            if kind != "ban"
+                && crate::http_err::gone_any(&e)
+                && timeout_may_run(app, gid, id, user).await?
+            {
+                return Ok(Err(
+                    "Could not lift the punishment: the member is not in the server \
+                    and their timeout may still be on when they are back. Accept the appeal when \
+                    they are back"
+                        .into(),
+                ));
+            }
             if crate::http_err::refused(&e) && !crate::http_err::gone_any(&e) {
                 tracing::warn!(?e, "lifting the punishment was refused");
                 let why = crate::http_err::why(&e);
