@@ -190,7 +190,7 @@ async fn a_raider_list_quarantine_of_a_roleless_joiner_cannot_be_verified_out() 
         .unwrap();
     assert_eq!(roles(&t, 0, u), Some(vec![Q]), "the list quarantined them");
     let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[], &[]).await;
-    assert!(r.is_err(), "verifying must be refused");
+    assert!(r.is_ok(), "nothing to try again: {r:?}");
     assert_eq!(roles(&t, 0, u), Some(vec![Q]), "still quarantined");
     assert!(saved(&t, 0, u).await.is_some());
     sqlx::query("DELETE FROM raiders WHERE user_id = $1")
@@ -4593,6 +4593,40 @@ async fn an_alt_match_does_what_the_server_set() {
         roles(&t, 4, new),
         Some(vec![VERIFIED]),
         "device only: roles given"
+    );
+    t.cleanup().await;
+}
+
+/// A member in a real quarantine who passes the web check gets no role, and the job does not fail.
+/// The alt account finder still logs them once and acts.
+#[tokio::test]
+async fn a_web_pass_in_quarantine_ends_with_no_role_and_the_alt_action() {
+    let Some(t) = T::new(765).await else { return };
+    let mut v = web_verification();
+    v["alt_action"] = json!("Timeout");
+    server(&t, 0, json!({ "verification": v })).await;
+    let (u, other) = (t.base * 10 + 1, t.base * 10 + 2);
+    row(&t, 0, u, &[]).await;
+    t.set(|m| {
+        m.members.insert((t.g(0).get(), u), vec![Q]);
+        m.members.insert((t.g(0).get(), other), vec![]);
+    });
+    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[other], &[], &[]).await;
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(roles(&t, 0, u), Some(vec![Q]), "no role");
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM verify_actions WHERE guild_id = $1 AND outcome = 'alt'",
+    )
+    .bind(t.g(0).get() as i64)
+    .fetch_one(&t.app.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, 1);
+    assert_eq!(t.calls("Verification: Possible alt account"), 1);
+    assert_eq!(
+        t.calls(&format!("PATCH /guilds/{}/members/{u}", t.g(0))),
+        1,
+        "the timeout"
     );
     t.cleanup().await;
 }

@@ -9,6 +9,7 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar};
 use brim_automod::{iplist::IpLists, join::AltAction};
+use brim_core::verify_pass::QUARANTINED;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::IpAddr;
@@ -118,7 +119,7 @@ const t=document.querySelector('[name=cf-turnstile-response]');
 const device={device}&&dev?await code().catch(()=>null):null;
 let r;try{{r=await fetch(location.pathname,{{method:'POST',headers:{{'content-type':'application/json','x-csrf-token':'{}'}},body:JSON.stringify({{token:t?t.value:'',device}})}})}}catch(e){{msg.textContent='Could not reach the server. Check your connection and try again.';go.disabled=false;return}}
 const j=await r.json().catch(()=>({{}}));
-if(r.ok){{document.querySelector('main').innerHTML=j.held?'{HOLD}<button id="close">Close</button>':j.checked?'<h1>THANK YOU</h1><p class="sub">Brim now checks your account.</p><button id="close">Close</button>':'<div class="ok">&#10003;</div><h1>VERIFIED!</h1><p class="sub">Your roles arrive in a few seconds.</p><button id="close">Close</button>';document.getElementById('close').onclick=()=>window.close()}}
+if(r.ok){{document.querySelector('main').innerHTML=j.held?'{HOLD}<button id="close">Close</button>':j.checked?'<h1>THANK YOU</h1><p class="sub">Brim now checks your account.</p><button id="close">Close</button>':j.quarantined?'<span class="tag">Brim</span><h1>ON HOLD</h1><p class="sub">{QUARANTINED}</p><button id="close">Close</button>':'<div class="ok">&#10003;</div><h1>VERIFIED!</h1><p class="sub">Your roles arrive in a few seconds.</p><button id="close">Close</button>';document.getElementById('close').onclick=()=>window.close()}}
 else if(r.status===401){{location.href='/auth/login?next='+location.pathname}}else{{msg.textContent=j.error||'Something went wrong.';go.disabled=false;window.turnstile&&turnstile.reset()}}}};
 go.onclick=()=>send(true);const nd=document.getElementById('nodev');if(nd)nd.onclick=e=>{{e.preventDefault();if(!go.disabled)send(false)}};</script>"#,
         s.username.replace('&', "&amp;").replace('<', "&lt;"),
@@ -288,13 +289,32 @@ async fn submit(
     };
     let strong = !(same_ip.is_empty() && same_browser.is_empty());
     let action = finder.action(strong, ip_banned || browser_banned || device_banned);
-    let held = action == AltAction::Hold || on_hold(&st, guild, &cfg, s.user_id).await?;
-    // No roles come: the page must not say so.
-    let checked = matches!(action, AltAction::Kick | AltAction::Ban);
     Ok((
         jar,
-        Json(json!({"ok": true, "held": held, "checked": checked})),
+        Json(answer(&st, guild, &cfg, s.user_id, action).await?),
     ))
+}
+
+/// What the page says after a pass. No roles come to a member on hold, in a quarantine or with a
+/// kick or ban: the page must not say so.
+async fn answer(
+    st: &AppState,
+    guild: i64,
+    cfg: &Value,
+    user: i64,
+    action: AltAction,
+) -> Result<Value, ApiError> {
+    let held = action == AltAction::Hold || on_hold(st, guild, cfg, user).await?;
+    let checked = matches!(action, AltAction::Kick | AltAction::Ban);
+    // Verification's own join quarantine ends with this pass.
+    let quarantined: bool = sqlx::query_scalar(
+        "select exists(select 1 from quarantines where guild_id = $1 and user_id = $2 and not on_join)",
+    )
+    .bind(guild)
+    .bind(user)
+    .fetch_one(&st.db)
+    .await?;
+    Ok(json!({"ok": true, "held": held, "checked": checked, "quarantined": quarantined}))
 }
 
 /// The cookie that keeps the verify page's random browser id. Only for the verify pages, and never
@@ -551,7 +571,23 @@ mod tests {
         );
         assert!(!held.contains("alt"), "{held}");
         assert!(!read(852).await.contains(&HOLD[40..]));
+        // The answer to a pass: a quarantine that verifying cannot end gives no role. Verification's
+        // join quarantine ends with the pass.
+        sqlx::query(
+            "insert into quarantines (guild_id, user_id, saved_roles, on_join)
+             values ($1, 853, '{}', false), ($1, 854, '{}', true)",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let cfg = json!({"verification": {"enabled": true}});
+        for (user, quarantined) in [(853, true), (854, false), (852, false)] {
+            let a = answer(&st, g, &cfg, user, AltAction::Log).await.unwrap();
+            assert_eq!(a["quarantined"], quarantined, "{user}");
+        }
         for sql in [
+            "delete from quarantines where guild_id = $1",
             "delete from scheduled_jobs where guild_id = $1",
             "delete from guild_config where guild_id = $1",
         ] {

@@ -11,6 +11,11 @@ pub const KIND: &str = "verify_grant_all";
 /// runs, and staff decide.
 pub const DEADLINE: &str = "verify_deadline";
 
+/// What a member reads when a quarantine that is not verification's holds them: in the answer to
+/// the Verify button and on the verification page.
+pub const QUARANTINED: &str =
+    "You are in quarantine for another reason, so verifying cannot release you; staff must release you.";
+
 /// Whether the member is on hold until staff decide: no give to many members lets them in, and
 /// neither does verifying again. The bot and the verification page ask here.
 pub async fn waits_for_staff(db: &PgPool, guild: i64, user: i64) -> sqlx::Result<bool> {

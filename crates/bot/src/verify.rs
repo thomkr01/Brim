@@ -13,8 +13,9 @@ use brim_automod::join::{
     account_created_ms, effective_mode, must_verify, AltAction, FailAction, VerifyCfg, VerifyMode,
 };
 use brim_core::give_role::{For, Why};
+use brim_core::jobs;
 use brim_core::permits::{self, Level};
-use brim_core::{jobs, verify_pass};
+use brim_core::verify_pass::{self, QUARANTINED};
 use std::collections::HashMap;
 
 use brim_logging::{
@@ -574,9 +575,10 @@ pub async fn web_grant(
         }
     }
     // Roles only for a member who stays: not on a hold (also one of an earlier login), a kick or a
-    // ban.
+    // ban. A real quarantine gets none either: no new try would change that.
     if !matches!(action, AltAction::Kick | AltAction::Ban)
         && !limit::waits_for_staff(&app.pool, gid.get() as i64, user.get() as i64).await?
+        && crate::antinuke::quarantine_kind(app, gid, user).await? != Some(false)
     {
         self_grant(app, gid, user, v).await?;
     }
@@ -867,10 +869,6 @@ async fn insert(
         tracing::warn!(?e, "keeping a verification record failed");
     }
 }
-
-/// [`self_grant`] refuses a member held by a quarantine that is not verification's.
-const QUARANTINED: &str =
-    "You are in quarantine for another reason, so verifying cannot release you; staff must release you.";
 
 /// The entry a member on hold reads. [`own_grant`] fails with it.
 const ON_HOLD: &str = "reply.verify.on_hold";

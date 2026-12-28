@@ -76,6 +76,10 @@ Three texts came from the plan and not from the facts. "Panic Mode Triggered" sa
 
 The thread delete was best effort and the title said "Thread deleted" whatever Discord answered. *Avoid:* take the title from the result. Test: `a_failed_thread_delete_is_not_logged_as_done`.
 
+### A web pass in a real quarantine promised roles that never came.
+
+The verification page answered "VERIFIED" to a member whom staff, Anti-Nuke or the Raider List held. The job then failed in `self_grant` on every try, sent the alt log each time and told staff to verify the member. *Avoid:* `web_grant` gives no role and goes on to the alt row and action, and the page's `answer` reads `quarantines` and says what the Verify button says (`verify_pass::QUARANTINED`). Tests: `a_web_pass_in_quarantine_ends_with_no_role_and_the_alt_action`, `a_member_on_hold_reads_it_on_their_page`.
+
 ### Anti-nuke logs said "undone" or gave a wrong reason.
 
 The vanity guard only warned on a failed PATCH (and undid nothing when there was no earlier code), `hold_overwrite` only warned on a failed undo and then logged "undone where it can be", and every failed nuke quarantine said "check that the bot's role is on top", also when the nuker had left or only the `action_log` row failed (which also made `contain_bot` kick a quarantined bot). *Avoid:* a failed undo goes into `undo` or its own failure log, and no "undone" log follows it. `Applied::Failed` carries the reason (left the server, missing permissions, see logs). `record_quarantine` is best effort once the role change worked. The hold's `unsure` branch uses `undo_role_change` (retry and log), not `?`.
