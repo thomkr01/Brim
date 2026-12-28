@@ -1414,7 +1414,7 @@ impl MentionWatch {
 /// one mass-mention is for the mentions filter to punish, not a reason to lock everyone out.
 /// A member that filter does not punish (`capped` false) counts in full.
 #[derive(Debug, Default)]
-pub struct MentionLock(std::collections::VecDeque<(i64, u64, usize)>);
+pub struct MentionLock(std::collections::VecDeque<(i64, u64, usize, bool)>);
 
 impl MentionLock {
     /// Most one member counts for: under half of `limit` (so two are never enough) and
@@ -1432,7 +1432,7 @@ impl MentionLock {
         limit: usize,
         span_ms: i64,
     ) -> bool {
-        self.0.push_back((now, user, mentions));
+        self.0.push_back((now, user, mentions, capped));
         // shortcut: a long window on a busy server keeps the newest 10k pinging messages only.
         if self.0.len() > 10_000 {
             self.0.pop_front();
@@ -1440,16 +1440,16 @@ impl MentionLock {
         while self.0.front().is_some_and(|&(t, ..)| now - t > span_ms) {
             self.0.pop_front();
         }
-        let mut per: std::collections::HashMap<u64, usize> = Default::default();
-        for &(_, u, n) in &self.0 {
-            *per.entry(u).or_default() += n;
+        // Per member, and apart for the messages the mentions filter does not punish.
+        let mut per: std::collections::HashMap<(u64, bool), usize> = Default::default();
+        for &(_, u, n, capped) in &self.0 {
+            *per.entry((u, capped)).or_default() += n;
         }
-        let cap = if capped {
-            Self::share(limit)
-        } else {
-            usize::MAX
-        };
-        per.values().map(|&n| n.min(cap)).sum::<usize>() >= limit
+        let cap = Self::share(limit);
+        per.iter()
+            .map(|(&(_, capped), &n)| if capped { n.min(cap) } else { n })
+            .sum::<usize>()
+            >= limit
     }
 }
 
@@ -2237,6 +2237,10 @@ mod tests {
         let mut l = MentionLock::default();
         assert!(!l.on_mentions(1, true, 17, 0, 50, 3_000));
         assert!(!l.on_mentions(1, true, 17, 4_000, 50, 3_000), "aged out");
+        // A member who is free of the filter does not lift the cap of the others.
+        let mut l = MentionLock::default();
+        assert!(!l.on_mentions(1, true, 10, 0, 10, 60_000));
+        assert!(!l.on_mentions(2, false, 1, 1, 10, 60_000), "4 and 1 of 10");
         // Not punished by the mentions filter: counted in full, as before.
         assert!(MentionLock::default().on_mentions(1, false, 50, 0, 50, 3_000));
         assert_eq!(

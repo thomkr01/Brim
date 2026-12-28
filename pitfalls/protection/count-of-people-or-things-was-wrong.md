@@ -35,6 +35,10 @@ The flag was read on member events only. *Avoid:* `spam_flag` also reads the aut
 
 The "inactive channel" check counted messages per channel id. A new thread has no messages, so the first posts there got the quiet-channel heat, even in a busy forum. *Avoid:* a thread counts the activity of its parent channel (`parent` from `channel_scope`).
 
+### One member free of the mentions filter lifted the lockdown cap for all.
+
+`MentionLock` applied the sender's `capped` flag to every member in the window, so one ping by a member on the Mentions whitelist let an earlier mass mention count in full and lock the server. *Avoid:* keep a per-member rule with each counted entry. Test: `mention_watch_and_panic`.
+
 ### One spammer's own heat made the next member who said the same short text a crowd member.
 
 The crowd pool added every post's heat with no cap per member, and "tripped within the window" took any text. *Avoid:* cap each member's share of a crowd pool at half the max (as `ChannelHeat::shares`); only a long text or link joins a crowd that tripped in the window.
