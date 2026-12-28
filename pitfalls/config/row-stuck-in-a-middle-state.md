@@ -20,6 +20,12 @@ Remove and the scam expiry did not end it, and Deny then told the user that the 
 
 A profile change holds a `reserved` row so one runs at a time; a row left by a restart (an Update restarts the dashboard) was freed only when the next change came in, but the page greyed its buttons while any row was reserved, so none could. *Avoid:* free stale claims on every path that reads them (`profile::sweep` in both the page load and the write), and finish a claim with `where status = 'reserved'` so a late answer cannot overwrite what the sweep wrote.
 
+### A warning stayed after the fault was fixed
+
+A refused edit of a giveaway message saved the "Brim cannot post" issue. Only a new post cleared it, so the card kept the warning after staff gave the permission.
+*Avoid:* the good answer of the same call clears the issue that the refusal set, and only that one.
+*Check:* `a_reaction_taken_away_and_a_good_refresh_update_the_message` (crates/bot/src/giveaways.rs).
+
 ### An MCP change stuck in `running` kept its body.
 
 A restart between the claim and the final update left the row `running` with its body, and expired bodies were cleared only on the next MCP call. *Avoid:* `mcp::service` and the bot's hourly prune (`data_purge::purge_left`) close `running` rows older than 15 minutes and expire pending ones, both with `body = null`.

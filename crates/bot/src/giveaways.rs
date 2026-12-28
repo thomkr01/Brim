@@ -571,12 +571,18 @@ pub(crate) async fn refresh(app: &App, g: &Giveaway) -> Result<()> {
         .await;
     match r.map_err(anyhow::Error::from) {
         Ok(_) => {
-            sqlx::query("UPDATE giveaways SET shown_entries = $2 WHERE id = $1 AND guild_id = $3")
-                .bind(g.id)
-                .bind(entries as i32)
-                .bind(g.guild_id)
-                .execute(&app.pool)
-                .await?;
+            // The edit worked: the "cannot post" issue is over. Other issues stay.
+            sqlx::query(
+                "UPDATE giveaways SET shown_entries = $2,
+                 issue = CASE WHEN issue = $4 THEN NULL ELSE issue END
+                 WHERE id = $1 AND guild_id = $3",
+            )
+            .bind(g.id)
+            .bind(entries as i32)
+            .bind(g.guild_id)
+            .bind(NO_ACCESS)
+            .execute(&app.pool)
+            .await?;
             Ok(())
         }
         Err(e) => match posted(&e) {
@@ -1330,8 +1336,11 @@ pub async fn on_reaction_remove(app: &App, r: &ReactionRemove) -> Result<()> {
     let Some(g) = store::get(&app.pool, gid.get() as i64, id).await? else {
         return Ok(());
     };
-    if g.extras.reaction && same_emoji(&r.emoji, &reaction_emoji(&g.button_emoji)) {
-        store::remove_entry(&app.pool, g.guild_id, g.id, r.user_id.get() as i64).await?;
+    if g.extras.reaction
+        && same_emoji(&r.emoji, &reaction_emoji(&g.button_emoji))
+        && store::remove_entry(&app.pool, g.guild_id, g.id, r.user_id.get() as i64).await?
+    {
+        queue_refresh(app, gid).await;
     }
     Ok(())
 }
@@ -3756,6 +3765,63 @@ mod tests {
             store::entry_count(&t.app.pool, gw.id).await.unwrap(),
             10_000
         );
+        wipe(&t, g).await;
+    }
+
+    /// Taking the reaction away queues the count refresh, and a refresh that works clears the
+    /// "cannot post" issue of an earlier one.
+    #[tokio::test]
+    async fn a_reaction_taken_away_and_a_good_refresh_update_the_message() {
+        let Some(t) = crate::test_support::T::new(178).await else {
+            return;
+        };
+        t.server_config(0, t.owner(), json!({"giveaways": {"enabled": true}}))
+            .await;
+        let (gid, g) = (t.g(0), t.g(0).get() as i64);
+        let mut n = plain(g);
+        n.extras.reaction = true;
+        let gw = store::create(&t.app.pool, &n, 25).await.unwrap().unwrap();
+        let message = t.base + 80;
+        store::set_posted(&t.app.pool, g, gw.id, 2, message as i64)
+            .await
+            .unwrap();
+        remember_reactions(message, gw.id);
+        sqlx::query(
+            "INSERT INTO giveaway_entries (giveaway_id, guild_id, user_id, weight) VALUES ($1, $2, 5, 1)",
+        )
+        .bind(gw.id)
+        .bind(g)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        let queued =
+            "SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'giveaway_refresh'";
+        let gone: ReactionRemove = serde_json::from_value(json!({
+            "burst": false, "burst_colors": [], "channel_id": "2", "message_id": message.to_string(),
+            "guild_id": gid.to_string(), "user_id": "5", "emoji": {"id": null, "name": "🎫"},
+        }))
+        .unwrap();
+        on_reaction_remove(&t.app, &gone).await.unwrap();
+        assert_eq!(store::entry_count(&t.app.pool, gw.id).await.unwrap(), 0);
+        assert_eq!(t.count(queued).await, 1);
+
+        let issue = async || {
+            let gw = store::get(&t.app.pool, g, gw.id).await.unwrap().unwrap();
+            gw.issue
+        };
+        let gw_now = store::get(&t.app.pool, g, gw.id).await.unwrap().unwrap();
+        t.set(|m| m.fail_channels = vec![2]);
+        refresh(&t.app, &gw_now).await.unwrap();
+        assert_eq!(issue().await.as_deref(), Some(NO_ACCESS));
+        t.set(|m| m.fail_channels = vec![]);
+        refresh(&t.app, &gw_now).await.unwrap();
+        assert_eq!(issue().await, None);
+        // Another issue stays.
+        store::set_issue(&t.app.pool, g, gw.id, Some(ROLE_NO_ACCESS))
+            .await
+            .unwrap();
+        refresh(&t.app, &gw_now).await.unwrap();
+        assert_eq!(issue().await.as_deref(), Some(ROLE_NO_ACCESS));
         wipe(&t, g).await;
     }
 
