@@ -921,7 +921,7 @@ fn build() -> Vec<Value> {
                 dv(fg("Auto slowmode", "auto_slowmode.channel_pct", "int"), 300),
                 "Trigger (% of max heat)",
             ),
-            "All messages in the channel add their heat to one pool. Each member adds at most max heat, so 300 needs at least three members, and the lowest value, 200, needs two. Bots, webhooks and members with server-wide Manage Messages, Manage Channels or Administrator add nothing, as Discord lets them skip slowmode.",
+            "All messages in the channel add their heat to one pool. Each member adds at most max heat, so 300 needs at least three members, and the lowest value, 200, needs two. Bots, webhooks, members with the automod permit or on the spam whitelist, the Owner, Extra Owners and Trusted Admins add nothing.",
         ),
         hp(
             ti(
@@ -1535,7 +1535,7 @@ fn build() -> Vec<Value> {
                 fg("Members", "auto_dehoist", "bool"),
                 "Remove symbols from the start of names",
             ),
-            "Done on join and on every name change. Only the owner and extra owners are skipped.",
+            "Done on join and on every name change. Skipped: bots, the Owner, Extra Owners, quarantined members, members at or above Brim's role, and everyone while a raid, panic or lockdown runs.",
         ),
         hp(
             ti(
@@ -2397,6 +2397,30 @@ fn build() -> Vec<Value> {
     .collect()
 }
 
+/// What a reached limit of the anti-nuke card `key` does: only what Brim can undo is promised
+/// ([`NukeAction::undo`]; the bot's `antinuke::inverse` says which part).
+fn past_limit(key: &str) -> String {
+    let action = NukeAction::ALL
+        .into_iter()
+        .find(|x| format!("{x:?}") == key);
+    let undone = match (action, action.map(NukeAction::undo)) {
+        (Some(NukeAction::Ban), _) => "a ban is lifted (a kick cannot be undone)",
+        (Some(NukeAction::ChannelUpdate), _) => {
+            "a rename is undone (a deleted invite is not brought back)"
+        }
+        (Some(NukeAction::ScheduledEventCreate), _) => {
+            "a new event is deleted (a deleted one is not brought back)"
+        }
+        (_, Some(brim_antinuke::Undo::Yes)) => "the action is undone",
+        (_, Some(brim_antinuke::Undo::Backup)) => "it is put back from the latest backup",
+        _ => {
+            return "the account is quarantined (with Auto quarantine on). Brim cannot undo the action."
+                .into()
+        }
+    };
+    format!("{undone} and the account is quarantined (with Auto quarantine on).")
+}
+
 /// The grey line under a toggle that has no help text of its own (review). Cards with
 /// many rows (Anti Nuke limits, Auto Mod filters, Join Gate filters) share one line per kind.
 fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
@@ -2405,8 +2429,10 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         return Some("Counts role removals per account. They only add heat for Panic Mode.".into());
     }
     if sec == "antinuke" && path.starts_with("limits.") {
+        let key = path.split('.').nth(1).unwrap_or_default();
         return Some(format!(
-            "Counts {lower} per account. Past the minute or hour limit, the action is undone and the account is quarantined (with Auto quarantine on)."
+            "Counts {lower} per account. Past the minute or hour limit, {}",
+            past_limit(key)
         ));
     }
     // These only add heat; the action sits on the General card (bot automod.rs heat weights).
@@ -2918,6 +2944,19 @@ mod tests {
             (&json!(5_000), &json!(8_640_000_000_i64))
         );
         assert!(field("antinuke", "enabled")["min"].is_null());
+        // The help promises an undo only where anti-nuke has one.
+        for (card, undone, not) in [
+            ("RoleCreate", true, "cannot undo"),
+            ("WebhookDelete", false, "is undone"),
+            ("EmojiDelete", false, "is undone"),
+            ("AutoModRuleUpdate", false, "is undone"),
+            ("ChannelDelete", false, "is undone"),
+        ] {
+            let help = field("antinuke", &format!("limits.{card}.enabled"));
+            let help = help["help"].as_str().unwrap().to_string();
+            assert_eq!(help.contains("is undone"), undone, "{card}: {help}");
+            assert!(!help.contains(not), "{card}: {help}");
+        }
     }
 
     /// The switch of Giveaways shows what the server runs: a server with no saved giveaways
