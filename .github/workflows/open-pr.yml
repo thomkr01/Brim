@@ -35,8 +35,8 @@ jobs:
   # A push to a join branch: opens one pull request to main, if no pull request is open for the branch.
   # The title is the commit title when the branch has one commit, otherwise the branch name in words.
   # The text has one block per commit, in order: the short commit hash (GitHub links it to the commit)
-  # and the commit title, then that commit's own text. A later push writes the text again, so it always
-  # lists every commit of the branch.
+  # and the commit title, then that commit's own text. GitHub takes 65,536 characters: a longer text ends
+  # after a whole block and says how many commits it leaves out. A later push writes the text again.
   open:
     if: >-
       github.event.workflow_run.event == 'push' &&
@@ -59,8 +59,10 @@ jobs:
             echo "::notice::The PR_TOKEN secret is not set. No pull request is opened."
             exit 0
           fi
-          gh api "repos/$REPO/compare/main...$HEAD_SHA" > "$RUNNER_TEMP/compare.json"
           cd "$RUNNER_TEMP"
+          # In pages: without them GitHub gives only the newest 250 commits.
+          gh api --paginate "repos/$REPO/compare/main...$HEAD_SHA?per_page=100" --jq '.commits[]' |
+            jq -s '{commits: .}' > compare.json
           count=$(jq '.commits | length' compare.json)
           if [ "$count" = 0 ]; then
             echo "The branch has no commits that main does not have."
@@ -78,9 +80,14 @@ jobs:
               | (.commit.message | split("\n")) as $l
               | ($l[1:] | join("\n") | ltrimstr("\n") | rtrimstr("\n")) as $text
               | "### \(.sha[0:7]) \($l[0])" + (if $text == "" then "" else "\n\n" + $text end)
-              ] | join("\n\n")' compare.json)
+              ] as $blocks
+              | reduce $blocks[] as $b ({text: "", listed: 0, full: false};
+                  if .full or ((.text | length) + ($b | length) > 60000) then .full = true
+                  else .text += (if .listed == 0 then "" else "\n\n" end) + $b | .listed += 1 end)
+              | .text + (if .full then "\n\n\(($blocks | length) - .listed) more commits are not listed here. The Commits tab shows all of them." else "" end)
+              ' compare.json)
           fi
-          body=${body:0:60000}
+          body=${body:0:65000}
           open=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$OWNER:$BRANCH" --jq '.[0].number // empty')
           if [ -n "$open" ]; then
             GH_TOKEN=$PR_TOKEN gh api -X PATCH "repos/$REPO/pulls/$open" -f body="$body" --silent
@@ -134,9 +141,9 @@ jobs:
             if [ "$status" = ahead ] || [ "$status" = identical ]; then
               continue
             fi
-            gh api "repos/$REPO/compare/$base...$MAIN_SHA" --jq ".commits[] | {k: ($title), sha}" |
+            gh api --paginate "repos/$REPO/compare/$base...$MAIN_SHA?per_page=100" --jq ".commits[] | {k: ($title), sha}" |
               jq -s 'map({(.k): .sha}) | add // {}' > main.json
-            gh api --paginate "repos/$REPO/pulls/$number/commits?per_page=100" --jq ".[] | $title" > pr.txt
+            gh api --paginate "repos/$REPO/compare/$base...$head?per_page=100" --jq ".commits[] | $title" > pr.txt
             landed=$(jq -rR --slurpfile m main.json 'select(length > 0) | $m[0][.] // "MISSING"' pr.txt)
             if [ -z "$landed" ] || grep -q MISSING <<<"$landed"; then
               echo "Left #$number open: not all of its commits are on main."
@@ -166,16 +173,17 @@ jobs:
           gh api --paginate "repos/$REPO/branches?per_page=100" --jq '.[].name' |
           grep -E '^(feat|fix|docs|chore|join)/' |
           while read -r branch; do
-            compare=$(gh api "repos/$REPO/compare/$MAIN_SHA...$(jq -rn --arg b "$branch" '$b | @uri')")
+            tip=$(jq -rn --arg b "$branch" '$b | @uri')
+            compare=$(gh api "repos/$REPO/compare/$MAIN_SHA...$tip")
             status=$(jq -r '.status' <<<"$compare")
             if [ "$status" = behind ] || [ "$status" = identical ]; then
               ok=yes
             else
               ok=yes
               base=$(jq -r '.merge_base_commit.sha' <<<"$compare")
-              mainsha=$(gh api "repos/$REPO/compare/$base...$MAIN_SHA" --jq '.commits[].sha')
+              mainsha=$(gh api --paginate "repos/$REPO/compare/$base...$MAIN_SHA?per_page=100" --jq '.commits[].sha')
               lines $mainsha | sort -u > main.tsv
-              lines $(jq -r '.commits[].sha' <<<"$compare") | sort -u > branch.tsv
+              lines $(gh api --paginate "repos/$REPO/compare/$base...$tip?per_page=100" --jq '.commits[].sha') | sort -u > branch.tsv
               if [ ! -s branch.tsv ] || [ -n "$(comm -23 branch.tsv main.tsv)" ]; then ok=no; fi
             fi
             if [ "$ok" != yes ]; then
