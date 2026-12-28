@@ -519,7 +519,7 @@ async fn given(
                     Some(format!("{} ({why})", know.name(id)))
                 })
                 .collect();
-            lines.dedup();
+            once(&mut lines);
             (!lines.is_empty()).then(|| {
                 row(
                     format!("given_role_{page}"),
@@ -941,7 +941,7 @@ pub(crate) async fn jobs_again(
         queued.push(words::name(&kind).to_string());
     }
     tx.commit().await?;
-    queued.dedup();
+    once(&mut queued);
     crate::api::log_by(
         st,
         s,
@@ -952,6 +952,12 @@ pub(crate) async fn jobs_again(
     )
     .await;
     Ok(Json(json!({"ok": true})))
+}
+
+/// Keeps the first of each text, also of repeats that are not neighbours.
+fn once(list: &mut Vec<String>) {
+    let mut seen = std::collections::HashSet::new();
+    list.retain(|x| seen.insert(x.clone()));
 }
 
 /// The page of a job kind, with its name for the button.
@@ -1359,7 +1365,23 @@ mod tests {
             step_up_guild: None,
             csrf: String::new(),
         };
+        // A kind that was given up twice, with another one between, is named once.
+        sqlx::query(
+            "insert into jobs_given_up (guild_id, kind, error) values ($1, 'giveaway_end', 'x')",
+        )
+        .bind(g)
+        .execute(&db)
+        .await
+        .unwrap();
         let _ = jobs_again(&st, &s, g, &config).await;
+        let line: String = sqlx::query_scalar(
+            "select text from dashboard_audit where guild_id = $1 order by id desc limit 1",
+        )
+        .bind(g)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(line.matches("the end of a giveaway").count(), 1, "{line}");
         let queued: Value = sqlx::query_scalar(
             "select payload from scheduled_jobs where guild_id = $1 and kind = 'permit_sync'",
         )
@@ -1383,9 +1405,21 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
+        // Two more forms: role 8 is unfit too, and role 6 is given twice.
+        for role in ["8", "6"] {
+            sqlx::query("insert into forms (guild_id, kind, name, body, created_by) values ($1, 'form', $2, $3, 1)")
+                .bind(g)
+                .bind(role)
+                .bind(json!({"roles_on_submit": [role]}))
+                .execute(&db)
+                .await
+                .unwrap();
+        }
         let l = live(roles(1 << 3), json!([]), setup());
         let rows = given(&st, g, &json!({}), &l).await.unwrap();
         assert_eq!(rows.len(), 1);
+        let t = rows[0]["detail"].as_str().unwrap();
+        assert_eq!(t.matches("Server Booster").count(), 1, "{t}");
         assert_eq!(rows[0]["id"], "given_role_forms");
         let t = rows[0]["detail"].as_str().unwrap();
         assert!(
