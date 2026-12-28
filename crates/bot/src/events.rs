@@ -1075,10 +1075,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         Event::MemberUpdate(m) => {
             let (g, u) = (m.guild_id.get(), m.user.id.get());
             app.forget_level(g, u);
-            // A raid trigger fetches this member's roles again: the join's are stale.
+            // A raid trigger fetches this member again: they may have left since.
             for raids in [&app.raids, &app.missed_raids] {
                 if let Some(d) = raids.lock().unwrap().get_mut(&g) {
-                    d.set_roles(u, None);
+                    d.changed(u);
                 }
             }
         }

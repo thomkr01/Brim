@@ -1079,14 +1079,11 @@ async fn a_failed_staff_lookup_in_a_raid_retries_instead_of_punishing() {
         .unwrap()
         .get_mut(&t.g(0).get())
         .unwrap()
-        .set_roles(401, None);
+        .changed(401);
     t.set(|m| m.fail_member = true);
     join(&t, 0, 403).await;
     assert_eq!(t.banned(0, 401), None, "unread: retried, not punished");
-    assert!(
-        t.banned(0, 402).is_some(),
-        "read from the roles of its join"
-    );
+    assert!(t.banned(0, 402).is_some(), "read from its join");
     assert!(t.banned(0, 403).is_some(), "the joiner itself is punished");
     // D57: the join path itself never fetches invites; the tracker does that apart from it.
     assert_eq!(t.calls("/invites"), 0);

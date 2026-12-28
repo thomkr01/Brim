@@ -587,8 +587,8 @@ struct JoinRec {
     invite: Option<String>,
     /// The Raider List already acted on this joiner: counted, never punished by the raid.
     listed: bool,
-    /// The join's own roles and bot flag; None once the member changed since (read again).
-    roles: Option<(Vec<u64>, bool)>,
+    /// The join's own bot flag; None once the member changed since (read again).
+    bot: Option<bool>,
     /// This raid already returned the join in [`RaidOutcome::flagged`].
     returned: bool,
     /// The name matches the raid's name patterns ([`Patterns`]).
@@ -734,7 +734,7 @@ impl RaidDetector {
                 spammer: j.spammer,
                 invite: j.invite.map(Into::into),
                 listed: false,
-                roles: None,
+                bot: Some(j.is_bot),
                 returned: false,
                 named: false,
             },
@@ -823,21 +823,18 @@ impl RaidDetector {
         }
     }
 
-    /// Keeps the join's roles and bot flag, so the raid's trigger reads an earlier joiner's level
-    /// with no member fetch. None forgets them (a member update since the join).
-    pub fn set_roles(&mut self, id: u64, roles: Option<(Vec<u64>, bool)>) {
+    /// The member changed since the join, so the join no longer says that they are here.
+    pub fn changed(&mut self, id: u64) {
         let all = self.joins.iter_mut().chain(&mut self.ahead);
         for r in all.filter(|r| r.id == id) {
-            r.roles = roles.clone();
+            r.bot = None;
         }
     }
 
-    /// The roles and bot flag kept from the join, if still known.
-    pub fn roles_of(&self, id: u64) -> Option<(Vec<u64>, bool)> {
-        self.joins
-            .iter()
-            .find(|r| r.id == id)
-            .and_then(|r| r.roles.clone())
+    /// The join's bot flag, while nothing changed since: the raid's trigger then reads the
+    /// joiner's level with no member fetch.
+    pub fn bot_of(&self, id: u64) -> Option<bool> {
+        self.joins.iter().find(|r| r.id == id)?.bot
     }
 
     /// True when the Raider List already acted on this joiner.

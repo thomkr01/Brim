@@ -137,8 +137,7 @@ pub async fn on_join(
     let (mut raided, mut gone, mut raid_removed) = (false, false, None);
     let raid = cfg.joinraid.as_ref().filter(|r| r.enabled);
     if let Some(raid) = raid {
-        let roles: Vec<u64> = m.member.roles.iter().map(|r| r.get()).collect();
-        let level = (listed, immune, &roles[..]);
+        let level = (listed, immune);
         let missed = at.is_some();
         match join_raid(app, &cfg, gid, raid, &j, suspicious, (now, missed), level).await {
             Ok((hit, removed)) => {
@@ -798,7 +797,7 @@ struct Found {
     /// Of each flagged account: its name, its invite and the roles and bot flag of its join.
     names: Vec<String>,
     invites: Vec<String>,
-    known: Vec<Option<(Vec<u64>, bool)>>,
+    known: Vec<Option<bool>>,
     /// The Raider List already acted on these.
     skip: Vec<u64>,
 }
@@ -817,7 +816,7 @@ impl Found {
             code: d.code.clone(),
             names: ids.iter().map(|id| text(d.name_of(*id))).collect(),
             invites: ids.iter().map(|id| text(d.invite_of(*id))).collect(),
-            known: ids.iter().map(|id| d.roles_of(*id)).collect(),
+            known: ids.iter().map(|id| d.bot_of(*id)).collect(),
             skip: ids.iter().copied().filter(|id| d.listed(*id)).collect(),
             triggered: out.triggered,
             flagged: out.flagged,
@@ -837,12 +836,11 @@ async fn join_raid(
     j: &Joiner<'_>,
     suspicious: bool,
     (now, missed): (i64, bool),
-    (listed, joiner_immune, roles): (bool, Option<bool>, &[u64]),
+    (listed, joiner_immune): (bool, Option<bool>),
 ) -> Result<(bool, bool)> {
     let count = |d: &mut RaidDetector| {
         let out = d.on_join(j, suspicious, raid, now);
         d.note(j.id, listed, None);
-        d.set_roles(j.id, Some((roles.to_vec(), j.is_bot)));
         out
     };
     let found = {
@@ -985,7 +983,7 @@ async fn raid_found(
                     let immune = joiner.and_then(|j| j.1);
                     immune.ok_or_else(|| anyhow::anyhow!("the joiner's level is unread"))
                 }
-                Some((_, bot)) => immune_by_id(app, gid, id, bot).await,
+                Some(bot) => immune_by_id(app, gid, id, bot).await,
                 None => app.is_immune(gid, Id::new(id)).await,
             };
             match immune {
