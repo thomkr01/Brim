@@ -1061,7 +1061,8 @@ async fn keep_staff(st: &AppState, s: &Sess, guild: i64, c: &Value, entry: Optio
             roles.remove(at);
             // A role Discord hands out (Onboarding, linked, subscription) cannot get its permit back.
             let added = json!({"custom": [{"roles": [role]}]});
-            crate::api::permit_roles_ok(st, guild, &added, &json!({})).await?;
+            let (_, now) = crate::store::current(&st.db, guild).await?;
+            crate::api::permit_roles_ok(st, guild, &added, &json!({}), &now).await?;
             let role: i64 = role.parse().map_err(|_| ApiError::NotFound)?;
             let n = sqlx::query(
                 "insert into permit_roles (permit_id, guild_id, role_id)

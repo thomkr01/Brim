@@ -12,6 +12,10 @@ Seen: permits.
 
 `permit_roles_ok` compares role ids as text (@everyone, level roles, bot roles, roles Discord gives), but `store::write_permits` parses them, so `"+<id>"` or `"0<id>"` skipped every check and was stored as the real role. Permit sync then gave that role to the permit's members. *Avoid:* `permit_roles_ok` refuses an added role that is not written as a plain id (`plain_id`). A check that compares ids as text first makes sure they are written one way.
 
+### A permit took a role that a setting gives to members
+
+A main, verification or quarantine role could be added to a permit, and the permit sync then took it from every member that the permit did not list. Only the other order was refused, and not for the quarantine role. *Avoid:* refuse the pair from both sides: `permit_roles_ok` reads the settings as they stand after the write, and `check_held_roles` reads the permit roles. *Test:* `a_permit_and_a_given_role_stay_apart`.
+
 ### A picked role could carry rights.
 
 Only dangerous permissions were refused, so Move or Mute Members went to every staff member. *Avoid:* `unfit` refuses any permission that @everyone does not have.

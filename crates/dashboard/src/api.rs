@@ -815,11 +815,14 @@ pub(crate) async fn members_ok(
 /// subscriptions) cannot be a permit role, or Discord and Brim's permit sync fight over it. Checks the roles `new`
 /// (a permits value) adds over `old`. @everyone and managed (bot, integration) roles are refused
 /// too: Brim cannot give them, and a bot is listed as a member instead. A failed lookup refuses.
+/// `config` holds the settings as they stand after the write: a role they give to members cannot
+/// be added either, as the permit sync would take it back.
 pub(crate) async fn permit_roles_ok(
     st: &AppState,
     guild: i64,
     new: &Value,
     old: &Value,
+    config: &Value,
 ) -> Result<(), ApiError> {
     let roles = |v: &Value| -> Vec<String> {
         let custom = v["custom"].as_array().into_iter().flatten();
@@ -853,6 +856,18 @@ pub(crate) async fn permit_roles_ok(
         return Err(ApiError::BadRequest(format!(
             "<@&{r}> cannot be a permit role: it is the Trusted Admin, Owner or Staff role, which Brim gives only to the people it belongs to."
         )));
+    }
+    for (section, what) in [
+        ("antinuke", "the quarantine role"),
+        ("lockdown", "a main role"),
+        ("verification", "a verification role"),
+    ] {
+        let given = given_roles(section, &config[section]);
+        if let Some(r) = added.iter().find(|r| given.contains(r)) {
+            return Err(ApiError::BadRequest(format!(
+                "<@&{r}> cannot be a permit role: it is {what}, which Brim gives to members. Brim takes a permit role from everyone the permit does not list."
+            )));
+        }
     }
     let managed = st.discord.managed_roles(guild).await.map_err(|e| {
         tracing::warn!(?e, guild, "permit role check failed");
@@ -934,6 +949,16 @@ pub(crate) async fn check_held_roles(
     }
     if added.is_empty() {
         return Ok(());
+    }
+    // The permit sync takes a permit role from everyone the permit does not list.
+    let permit_roles = permits::permit_roles(&st.db, guild).await?;
+    if let Some(id) = added
+        .iter()
+        .find(|id| permit_roles.iter().any(|r| r.to_string() == **id))
+    {
+        return Err(ApiError::BadRequest(format!(
+            "<@&{id}> cannot be used here: it is a permit role"
+        )));
     }
     let (roles, bot_pos) = crate::ops::roles_and_bot_pos(st, guild).await?;
     match roles
@@ -1131,11 +1156,11 @@ pub async fn put_permits(
         &json!({"permits": &old}),
     )
     .await?;
-    permit_roles_ok(&st, guild, &b.value, &old).await?;
+    let (_, config) = store::current(&st.db, guild).await?;
+    permit_roles_ok(&st, guild, &b.value, &old, &config).await?;
     members_ok(&st, guild, &b.value, &old).await?;
     store::write_permits(&mut tx, guild, &b.value, s.user_id).await?;
     keep_exemptions(&mut tx, guild, level, &old).await?;
-    let (_, config) = store::current(&st.db, guild).await?;
     let version = store::commit(&mut tx, guild, b.expected_version, &config, s.user_id).await?;
     tx.commit().await?;
     log_by(&st, &s, guild, &config, Some(version), "changed `permits`").await;
@@ -1571,7 +1596,7 @@ pub async fn rollback(
                 }
             }
         }
-        permit_roles_ok(&st, guild, p, &cur).await?;
+        permit_roles_ok(&st, guild, p, &cur, &old).await?;
         permits_dry_run(&st, guild, s.user_id, level, p, &cur).await?;
     }
     // Turning Tickets or Temporary voice on or off makes or removes their channels, as a save of
@@ -2119,7 +2144,7 @@ pub async fn import(
     }
     let permits = new["permits"] != now["permits"];
     if permits {
-        permit_roles_ok(&st, guild, &new["permits"], &now["permits"]).await?;
+        permit_roles_ok(&st, guild, &new["permits"], &now["permits"], &new).await?;
         permits_dry_run(
             &st,
             guild,
@@ -3362,6 +3387,49 @@ pub(crate) mod g3_handler_tests {
             csrf: String::new(),
         };
         Some((st, s, g))
+    }
+
+    /// A permit cannot take a role that a setting gives to members, and the quarantine role cannot
+    /// be a permit role: the permit sync would take it from everyone the permit does not list.
+    #[tokio::test]
+    async fn a_permit_and_a_given_role_stay_apart() {
+        let Some((st, s, g)) = setup(9_967_800_000).await else {
+            return;
+        };
+        sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
+            .bind(g)
+            .bind(json!({"lockdown": {"main_roles": ["22"]}}))
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let permit = json!({"name": "Mods", "perms": [], "roles": ["22"], "members": []});
+        let value = json!({"eo": [], "ta": [], "custom": [permit]});
+        let b = serde_json::from_value(json!({"expected_version": 1, "value": value})).unwrap();
+        let e = put_permits(State(st.clone()), s, Path(g), Json(b)).await;
+        assert!(
+            matches!(&e, Err(ApiError::BadRequest(m)) if m.contains("main role")),
+            "{e:?}"
+        );
+        sqlx::query(
+            "with p as (insert into permits (guild_id, name) values ($1, 'Mods') returning id)
+             insert into permit_roles (permit_id, guild_id, role_id) select id, $1, 23 from p",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let new = json!({"quarantine_role": "23"});
+        let e = check_held_roles(&st, g, "antinuke", &new, &json!({})).await;
+        assert!(
+            matches!(&e, Err(ApiError::BadRequest(m)) if m.contains("permit role")),
+            "{e:?}"
+        );
+        for q in [
+            "delete from permits where guild_id = $1",
+            "delete from guild_config where guild_id = $1",
+        ] {
+            sqlx::query(q).bind(g).execute(&st.db).await.unwrap();
+        }
     }
 
     /// A change line is stored with no config-changes log channel set (security review).
