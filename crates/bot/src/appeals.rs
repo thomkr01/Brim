@@ -38,7 +38,7 @@ pub fn note(cfg: &AppealsCfg, message: &str, guild: Id<GuildMarker>) -> Option<S
 const MODAL: &str = "appealm:";
 
 /// Whether the timeout of an appeal can still be on. Its end is the pending renewal's, else that
-/// of the newest timeout case made for the appealed timeout, else 28 days after the appeal
+/// of the newest case (the appealed timeout's, or a later untimeout), else 28 days after the appeal
 /// (Discord's longest timeout without a renewal).
 async fn timeout_may_run(app: &App, gid: Id<GuildMarker>, id: i64, user: i64) -> Result<bool> {
     Ok(sqlx::query_scalar(
@@ -48,7 +48,9 @@ async fn timeout_may_run(app: &App, gid: Id<GuildMarker>, id: i64, user: i64) ->
              ORDER BY run_at DESC LIMIT 1),
             (SELECT CASE WHEN c.kind = 'timeout'
                     AND c.created_at + make_interval(secs => c.duration_s) >= a.created_at
-                    THEN c.created_at + make_interval(secs => c.duration_s) END
+                    THEN c.created_at + make_interval(secs => c.duration_s)
+                    WHEN c.kind = 'untimeout' AND c.created_at >= a.created_at
+                    THEN c.created_at END
              FROM cases c
              WHERE c.guild_id = a.guild_id AND c.user_id = a.user_id
                AND c.kind IN ('timeout', 'untimeout')
@@ -675,6 +677,40 @@ mod tests {
         t.set(|m| m.fail_put_5xx = false);
         t.exec("DELETE FROM appeals WHERE guild_id BETWEEN $1 AND $1 + 9")
             .await;
+    }
+
+    /// Brim lifted the timeout itself, so the member who then left is not told it may still be on.
+    #[tokio::test]
+    async fn an_untimeout_after_the_appeal_ends_the_timeout() {
+        use crate::test_support::T;
+        let Some(t) = T::new(35).await else { return };
+        let (g, user) = (t.g(0), t.base + 5);
+        t.exec("DELETE FROM appeals WHERE guild_id = $1").await;
+        t.exec("DELETE FROM cases WHERE guild_id = $1").await;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO appeals (guild_id, user_id, username, kind, answers) VALUES ($1, $2, 'u', 'timeout', '[]') RETURNING id",
+        )
+        .bind(g.get() as i64)
+        .bind(user as i64)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        let may_run = || super::timeout_may_run(&t.app, g, id, user as i64);
+        let untimeout = |no: i32, at: &'static str| {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO cases (guild_id, case_no, kind, user_id, mod_id, created_at) VALUES ($1, $2, 'untimeout', $3, 1, {at})"
+            )))
+            .bind(g.get() as i64)
+            .bind(no)
+            .bind(user as i64)
+            .execute(&t.app.pool)
+        };
+        untimeout(1, "now() - interval '1 day'").await.unwrap();
+        assert!(may_run().await.unwrap(), "an older untimeout says nothing");
+        untimeout(2, "now()").await.unwrap();
+        assert!(!may_run().await.unwrap());
+        t.exec("DELETE FROM appeals WHERE guild_id = $1").await;
+        t.cleanup().await;
     }
 
     #[test]
