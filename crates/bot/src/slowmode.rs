@@ -44,8 +44,8 @@ pub async fn restore(app: &App) -> Result<()> {
 }
 
 /// Adds a message to its channel's pool. Some(cfg) when the pool tripped: the caller runs `start`
-/// after the message's own punishment, so a slowmode never delays it. Only what a slowmode would
-/// slow counts: no bots, webhooks or members Discord lets skip it.
+/// after the message's own punishment, so a slowmode never delays it. Bots, webhooks and whoever
+/// [`exempt`] skips add nothing.
 pub async fn feed(
     app: &App,
     am: &AutomodCfg,
