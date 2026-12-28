@@ -166,7 +166,15 @@ async fn queue_react(
     Ok(())
 }
 
-/// The emoji of the old reaction menu that the new one does not use.
+/// Brings a posted menu in line with its saved row. The picks and the reactions come first: they
+/// need only the row, and a failed edit of the post must not skip them for good.
+async fn apply_change(st: &AppState, guild: i64, old: &[Menu], now: &Post) -> Result<(), ApiError> {
+    let drop = dropped_emoji(old, &now.menus.0);
+    forget_changed(st, now.id, old, &drop).await?;
+    queue_react(st, guild, now, drop).await?;
+    edit_in_place(st, guild, now).await
+}
+
 /// The picks of roles whose reaction emoji changed: the new emoji has no reactors, and the catch-up
 /// must not read that as members taking the reaction off.
 async fn forget_changed(
@@ -187,6 +195,7 @@ async fn forget_changed(
     Ok(())
 }
 
+/// The emoji of the old reaction menu that the new one does not use.
 fn dropped_emoji(old: &[Menu], new: &[Menu]) -> Vec<String> {
     let used: Vec<&str> = new
         .iter()
@@ -245,10 +254,7 @@ async fn save(
         .map_err(bad)?;
     if let Some(old) = old {
         if let Some(now) = store::post(&st.db, guild, id).await? {
-            edit_in_place(&st, guild, &now).await?;
-            let drop = dropped_emoji(&old.menus.0, &b.menus);
-            forget_changed(&st, now.id, &old.menus.0, &drop).await?;
-            queue_react(&st, guild, &now, drop).await?;
+            apply_change(&st, guild, &old.menus.0, &now).await?;
         }
     }
     audit(
@@ -602,12 +608,14 @@ pub(crate) async fn fix(st: &AppState, s: &Sess, guild: i64, config: &Value, set
     let what = match act {
         "rr_takeoff" => {
             let before = store::posts(&st.db, guild).await?;
+            // One post that Discord refuses must not leave the others as they were.
+            let mut done = Ok(());
             for p in store::take_off(&st.db, guild, n).await? {
                 let old = before.iter().find(|o| o.id == p.id);
-                edit_in_place(st, guild, &p).await?;
-                let drop = old.map_or(vec![], |o| dropped_emoji(&o.menus.0, &p.menus.0));
-                queue_react(st, guild, &p, drop).await?;
+                let old = old.map_or(&[][..], |o| &o.menus.0);
+                done = done.and(apply_change(st, guild, old, &p).await);
             }
+            done?;
             "took a role off the reaction role menus"
         }
         "rr_repost" => {
@@ -687,6 +695,35 @@ mod tests {
         serde_json::from_value(json!({"style": style, "items": emoji.iter().enumerate()
             .map(|(i, e)| json!({"role": (i + 1).to_string(), "emoji": e})).collect::<Vec<_>>()}))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_failed_edit_of_the_post_still_cleans_up_the_emoji() {
+        // The setup's Discord address answers nothing, so the edit of the post fails.
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_967_700_000).await else {
+            return;
+        };
+        let menus = [menu(Style::Reaction, &["🎫", "🎮"])];
+        let id = store::save(&st.db, g, None, "p", None, &menus)
+            .await
+            .unwrap()
+            .unwrap();
+        store::record_post(&st.db, g, id, 5, 6).await.unwrap();
+        assert!(fix(&st, &s, g, &json!({}), "rr_takeoff:1").await.is_err());
+        let drop: Value = sqlx::query_scalar(
+            "select payload->'drop' from scheduled_jobs where guild_id = $1 and kind = 'rr_react'",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        assert_eq!(drop, json!(["🎫"]));
+        for q in [
+            "delete from scheduled_jobs where guild_id = $1",
+            "delete from reaction_posts where guild_id = $1",
+        ] {
+            sqlx::query(q).bind(g).execute(&st.db).await.unwrap();
+        }
     }
 
     #[test]

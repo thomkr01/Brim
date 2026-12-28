@@ -16,6 +16,10 @@ The body last sent was kept in memory, so the next save did not touch the messag
 
 The delete asked Discord for the member's DM channel again and read every error as "cannot be reached", so the row went and the DM stayed. *Avoid:* the row holds the DM channel; delete there and keep the row when that fails. *Test:* `a_dm_copy_is_deleted_in_the_channel_of_its_row`.
 
+### A failed edit of a reaction roles post skipped the emoji clean-up
+
+The new menus were stored, then a refused edit of the post ended the save before the picks of a changed emoji were forgotten and the reactions queued. The next save saw no change, and the catch-up took the roles. *Avoid:* `apply_change` in `reaction_roles.rs` does the steps that need only the row first, then edits the post. *Test:* `a_failed_edit_of_the_post_still_cleans_up_the_emoji`.
+
 ### A report post did not change when staff decided on the dashboard.
 
 *Avoid:* store the post's channel and message id at post time and edit it from one bot job (`report_post`); appeal log edits go through one job (`appeal_log`) for the same reason.
