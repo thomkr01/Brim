@@ -152,6 +152,41 @@ pub(crate) async fn hold(
     Ok(())
 }
 
+/// The member left during a timeout: the restore job ends with this membership, so its roles go
+/// into the saved lists that a rejoin gets back (sticky roles, a quarantine).
+pub(crate) async fn on_leave(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<twilight_model::id::marker::UserMarker>,
+) -> Result<()> {
+    if !app.cfg(gid.get()).await?.misc.remove_main_roles_on_timeout {
+        return Ok(());
+    }
+    sqlx::query(
+        "WITH held AS (
+             SELECT (payload->>'joined_at')::bigint AS joined,
+                    ARRAY(SELECT jsonb_array_elements_text(payload->'roles')::bigint) AS roles
+             FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2 AND payload->>'user' = $3
+             ORDER BY id DESC LIMIT 1
+         ), hold AS (
+             UPDATE quarantines SET saved_roles =
+                 ARRAY(SELECT DISTINCT unnest(saved_roles || held.roles) ORDER BY 1)
+             FROM held WHERE guild_id = $1 AND user_id = $4
+         )
+         UPDATE member_roles m SET roles =
+             ARRAY(SELECT DISTINCT unnest(m.roles || held.roles) ORDER BY 1)
+         FROM held WHERE m.guild_id = $1 AND m.user_id = $4
+           AND (extract(epoch FROM m.joined_at) * 1000000)::bigint = held.joined",
+    )
+    .bind(gid.get() as i64)
+    .bind(KIND)
+    .bind(user.get().to_string())
+    .bind(user.get() as i64)
+    .execute(&app.pool)
+    .await?;
+    Ok(())
+}
+
 /// Gives the removed roles back, or waits again if the timeout was extended. A quarantined member's
 /// roles go into the quarantine's saved list, so the release gives them back. Nothing for a member
 /// who left or is held for verification, nor for a job whose membership (`joined_at`, µs) is over.

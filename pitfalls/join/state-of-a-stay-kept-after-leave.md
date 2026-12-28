@@ -26,6 +26,10 @@ The `quarantines` row survived a leave, but no join code read it, so a quarantin
 *Avoid:* state that holds a member back must be re-applied on `MemberAdd`, not only while they stay. `antinuke::requarantine_rejoin` runs first in `joingate::on_join` and goes through `contain`, so a re-added bot loses its managed role's permissions too.
 A rejoin while the bot was down sent no `MemberAdd`, so the member stayed free. *Avoid:* an event-driven re-apply needs a catch-up at startup. `joingate::requarantine_missed` runs at GuildCreate: a member with a row who joined after the row and after the bot's last `quarantine` record goes through `requarantine_rejoin`; one who joined before is the same membership (held, or released by hand as `still_contained` allows) and is left alone. It reads GuildCreate's member list when complete; otherwise it reads up to 10 members by ID or pages the member list (see "A startup catch-up read one member per row").
 
+### Main roles that a timeout took were gone after a rejoin
+
+The timeout keeps the main roles in a job for this membership, and the sticky roles were saved without them. After a leave and a rejoin the job ended with nothing and no saved list named the roles. *Avoid:* what a job holds for a stay goes into the lists that a rejoin gives back when the member leaves (`timeout_roles::on_leave`). Test: `main_roles_of_a_timeout_stay_saved_when_the_member_leaves`.
+
 ### Membership was checked when roles were claimed, not when they were added.
 
 Sticky roles checked the member once, at the claim, then added roles later (a job a minute on, after verification, when a timeout ended). By then the member could have left and rejoined, been banned, quarantined or sent back to verification, and still got the old roles. Errors after the claim (a failed read, a refused add) dropped the claimed list, and a join where any step acted (even a Log hit) froze the row, so the next rejoin got roles from two memberships ago. `timeout_roles::restore` had the same gap and gave main roles back to a quarantined member.

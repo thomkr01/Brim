@@ -8,6 +8,7 @@ use twilight_model::{
     gateway::payload::incoming::{MemberAdd, MemberUpdate},
     guild::audit_log::AuditLogEntry,
     id::Id,
+    util::Timestamp,
 };
 
 const Q: u64 = 500;
@@ -4631,5 +4632,57 @@ async fn a_release_keeps_a_trusted_admins_roles_with_remove_dangerous_roles_on()
     // A member with no permit loses the role a moment later: the sweep looks again.
     let queued = t.take(crate::antinuke::ENFORCE_SWEEP).await;
     assert_eq!(queued.len(), 1);
+    t.cleanup().await;
+}
+
+/// A member who leaves during a timeout keeps the main roles that the timeout took, in the
+/// sticky roles and in a quarantine.
+#[tokio::test]
+async fn main_roles_of_a_timeout_stay_saved_when_the_member_leaves() {
+    let Some(t) = T::new(31).await else { return };
+    let cfg = json!({"sticky_roles": {"enabled": true}, "misc": {"remove_main_roles_on_timeout": true},
+                     "lockdown": {"main_roles": [ROLE.to_string()]}});
+    server(&t, 0, cfg).await;
+    let (g, u) = (t.g(0).get(), t.base * 10 + 1);
+    let at = "2026-01-01T00:00:00.000000+00:00";
+    let joined = Timestamp::parse(at).unwrap().as_micros();
+    row(&t, 0, u, &[AUTOROLE as i64]).await;
+    crate::timeout_roles::hold(
+        &t.app,
+        g as i64,
+        u,
+        &[ROLE],
+        Some(joined),
+        crate::app::now_secs() + 600,
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO member_roles (guild_id, user_id, roles, joined_at) VALUES ($1, $2, '{504}', $3::text::timestamptz)",
+    )
+    .bind(g as i64)
+    .bind(u as i64)
+    .bind(at)
+    .execute(&t.app.pool)
+    .await
+    .unwrap();
+    let gone = serde_json::from_value(json!({"guild_id": g.to_string(),
+        "user": {"id": u.to_string(), "username": "u", "discriminator": "0", "avatar": null}}))
+    .unwrap();
+    let gone = twilight_gateway::Event::MemberRemove(gone);
+    crate::events::handle(t.app.clone(), gone, Default::default()).await;
+    let sticky: Vec<i64> =
+        sqlx::query_scalar("SELECT roles FROM member_roles WHERE guild_id = $1 AND user_id = $2")
+            .bind(g as i64)
+            .bind(u as i64)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+    assert_eq!(sticky, [ROLE as i64, AUTOROLE as i64]);
+    assert_eq!(
+        saved(&t, 0, u).await,
+        Some(vec![ROLE as i64, AUTOROLE as i64])
+    );
+    t.exec("DELETE FROM member_roles WHERE guild_id = $1").await;
     t.cleanup().await;
 }
