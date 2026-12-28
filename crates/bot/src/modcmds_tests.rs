@@ -458,3 +458,47 @@ async fn case_and_proof_lists_fit_one_message() {
     assert!(proofs.ends_with("...and 2 more"), "{proofs}");
     t.cleanup().await;
 }
+
+/// A channel that refuses does not hide the slowmode set on the others: case, log and a reply
+/// that names it.
+#[tokio::test]
+async fn a_part_failed_slowmode_keeps_its_case() {
+    let Some(t) = crate::test_support::T::new(124).await else {
+        return;
+    };
+    let gid = t.g(0);
+    t.server_config(0, t.owner(), serde_json::json!({})).await;
+    t.set(|m| {
+        let mut live = crate::test_support::Live::new(gid.get(), t.owner(), 0);
+        live.channel(t.base + 1, serde_json::json!({}))
+            .channel(t.base + 2, serde_json::json!({}));
+        m.live.insert(gid.get(), live);
+        m.fail_writes = Some((1, 10, 403));
+    });
+    let cmd = ModCmd::Slowmode {
+        secs: 10,
+        channels: vec![t.base + 1, t.base + 2],
+    };
+    let done = run(
+        &t.app,
+        gid,
+        Id::new(t.owner()),
+        (Id::new(t.owner()), &permits::Level::Owner),
+        Id::new(t.base + 1),
+        cmd,
+        (None, None),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(done.case, Some(1));
+    let not = format!("Not set in <#{}>", t.base + 2);
+    assert!(done.text.contains(&not), "{}", done.text);
+    let note: String = sqlx::query_scalar("SELECT reason FROM cases WHERE guild_id = $1")
+        .bind(gid.get() as i64)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(note, format!("10s in <#{}>", t.base + 1));
+    t.cleanup().await;
+}

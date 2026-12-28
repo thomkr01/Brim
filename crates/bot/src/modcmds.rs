@@ -1460,26 +1460,36 @@ pub async fn run(
                         "<#{c}> is not a channel of this server"
                     );
                 }
+                let (mut list, mut refused, mut failed) = (vec![], vec![], None);
                 for c in &channels {
-                    app.http
+                    let set = app
+                        .http
                         .update_channel(Id::new(*c))
                         .rate_limit_per_user(secs)
                         .reason(&audit)
-                        .await?;
+                        .await;
+                    if let Err(e) = set {
+                        let e = anyhow::Error::from(e);
+                        refused.push(format!("<#{c}> ({})", crate::http_err::why(&e)));
+                        failed = Some(e);
+                        continue;
+                    }
+                    list.push(format!("<#{c}>"));
                     // Staff's value stays: a running auto slowmode must not revert it.
                     if let Err(e) = crate::slowmode::staff_set(app, gid.get(), *c, secs).await {
                         tracing::warn!(?e, channel = c, "ending the auto slowmode failed");
                     }
                 }
-                let list: Vec<_> = channels.iter().map(|c| format!("<#{c}>")).collect();
+                // The channels that changed get the case and mod log; the reply names the others.
+                if let Some(e) = failed.filter(|_| list.is_empty()) {
+                    return Err(e);
+                }
                 let note = format!("{secs}s in {}", list.join(" "));
-                (
-                    "slowmode",
-                    0,
-                    None,
-                    Some(note),
-                    format!("Slowmode set to {secs}s"),
-                )
+                let mut reply = format!("Slowmode set to {secs}s");
+                if !refused.is_empty() {
+                    reply.push_str(&format!("\nNot set in {}", refused.join(", ")));
+                }
+                ("slowmode", 0, None, Some(note), reply)
             }
         };
     let reason = match (note, reason) {
