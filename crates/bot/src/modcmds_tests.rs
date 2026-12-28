@@ -372,11 +372,52 @@ async fn verify_of_a_listed_member_keeps_the_list_off_them() {
         (None, None),
         false,
     );
-    let text = Box::pin(r).await.unwrap().text;
-    assert!(text.contains("so no role was added"), "{text}");
+    let done = Box::pin(r).await.unwrap();
+    // The default result embed drops the first line, so the explanation is not on it.
+    let shown = result_embed_text("verify", done);
+    assert!(shown.contains("so no role was added"), "{shown}");
     assert!(crate::raiders::allowed(&t.app, t.g(0), user).await.unwrap());
     let case = "SELECT count(*) FROM cases WHERE guild_id = $1 AND kind = 'unquarantine'";
     assert_eq!(t.count(case).await, 1, "the release is on record");
+    t.cleanup().await;
+}
+
+fn result_embed_text(kind: &str, done: reply::Applied) -> String {
+    let embeds = reply::result_embeds(kind, &[done], Default::default(), None, 9);
+    embeds[0].description.clone().unwrap()
+}
+
+/// A bot that cannot be quarantined is kicked: the result embed says so.
+#[tokio::test]
+async fn a_bot_kicked_in_place_of_a_quarantine_is_named_in_the_result() {
+    let Some(t) = crate::test_support::T::new(785).await else {
+        return;
+    };
+    t.server_config(0, t.owner(), json!({})).await;
+    let (g, user) = (t.g(0).get(), t.base + 6);
+    t.set(|m| {
+        let bot_and_base = vec![(g, false, 0, 0), (100, false, 8, 10)];
+        m.roles.insert(g, bot_and_base);
+        m.members.insert((g, crate::test_support::ME), vec![100]);
+        m.members.insert((g, user), vec![]);
+        m.bots.push(user);
+        m.fail_role_add = true;
+        m.fail_member_edit = true;
+    });
+    t.app.invalidate_guild(t.g(0));
+    let level = permits::Level::Owner;
+    let r = run(
+        &t.app,
+        t.g(0),
+        Id::new(t.owner()),
+        (Id::new(t.owner()), &level),
+        Id::new(88),
+        ModCmd::Quarantine { user },
+        (None, None),
+        false,
+    );
+    let shown = result_embed_text("quarantine", Box::pin(r).await.unwrap());
+    assert!(shown.contains("could not be quarantined"), "{shown}");
     t.cleanup().await;
 }
 
