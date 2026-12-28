@@ -526,6 +526,37 @@ mod tests {
         assert_eq!(all, [1, 2, 3, 4]);
     }
 
+    /// A deleted ticket log channel is made again in its category, and tickets log to the new one.
+    #[tokio::test]
+    async fn a_deleted_ticket_log_channel_is_made_again() {
+        let Some(t) = crate::test_support::T::new(146).await else {
+            return;
+        };
+        let g = t.g(0).get();
+        let cfg = serde_json::json!({"tickets": {"enabled": true, "category": "601", "log_channel": "602"}});
+        t.server_config(0, t.owner(), cfg).await;
+        t.set(|m| {
+            let mut live = crate::test_support::Live::new(g, t.base, 0);
+            live.channel(601, serde_json::json!({"type": 4, "name": "Tickets"}));
+            m.live.insert(g, live);
+        });
+        let gone = serde_json::from_value(serde_json::json!({"id": "602", "type": 0,
+            "guild_id": g.to_string(), "name": "ticket-logs", "parent_id": "601", "position": 1,
+            "permission_overwrites": []}))
+        .unwrap();
+        let made = super::log_channel_deleted(&t.app, &gone).await.unwrap();
+        let new = made.unwrap().id.expect("a new one");
+        let cfg = t.app.cfg(g).await.unwrap();
+        assert_eq!(cfg.tickets.log_channel, Some(new));
+        let m = t.mock.lock().unwrap().live[&g].clone();
+        let c = m.named("ticket-logs").expect("the channel");
+        assert_eq!(
+            (&c["id"], &c["parent_id"]),
+            (&new.to_string().into(), &"601".into())
+        );
+        t.cleanup().await;
+    }
+
     #[test]
     fn backup_overwrites_that_differ_are_named() {
         let o = |target, deny| brim_antinuke::OverwriteImg {
