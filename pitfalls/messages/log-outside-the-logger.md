@@ -8,6 +8,10 @@ Seen: dashboard server, Message Builder.
 
 ## Cases
 
+### A heat timeout log ignored the edited message.
+
+Reaction and thread heat built their own timeout log without the entry, the values and the Channel line. *Avoid:* use `automod::timeout_log`. Test: `a_heat_timeout_tells_the_member`.
+
 ### A log built outside the logger skipped the event route and the ignore lists.
 
 `events::send_log` looks the channel up by kind only (`target(kind, None)`) and never reads `ignored_users` or `ignored_roles`, so a log of an event (the timeout end) went to the kind's channel instead of the event's, and an ignored member was still logged. The dashboard cannot send a framed log at all (its `post_log` knows no Bot messages entries), so a dashboard log (case delete) would not be editable. *Avoid:* a bot log of one `LogEvent` goes through `events::send_event_log` (event route, custom types, ignore lists, frame); a dashboard or sweep log is queued as a job (`case_delete_log`, `old_cases_log`, like `case_log`) and sent by the bot with `send_log`. A new log type is one title in `botmsg::LOG_TYPES` that the code really sends (a test checks it); a new kind is also in `LOGS`, `LogKind::ignorable` (security-type kinds false) and the dashboard's `LOG_KINDS`. twilight reads only the audit change keys it knows, so AutoMod rule and app permission details arrive as `other` and the log says some settings are not shown. Check every `send_log*` caller and every `LogKind` match.

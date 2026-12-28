@@ -3,7 +3,7 @@ use anyhow::Result;
 use brim_automod::{heat::Breakdown, store, strike::strike, window::Window};
 use brim_core::sections::FiltersCfg;
 use brim_logging::{
-    embed::{channel, duration, ORANGE, RED},
+    embed::{channel, RED},
     Log, LogKind,
 };
 use twilight_http::request::channel::reaction::RequestReactionType;
@@ -167,11 +167,13 @@ async fn heat_up(
             {
                 tracing::warn!(?e, "automod case failed");
             }
-            let log = Log::new("*A member has been timed out!*", ORANGE)
-                .line("Reason", &format!("*{reason}*"))
-                .user("Member", user.get())
-                .line("Duration", &format!("`{}`", duration(secs)))
-                .line("Strike", &format!("`{}`", act.strike));
+            let log = crate::automod::timeout_log(
+                "A member",
+                reason,
+                (user.get(), ch.get()),
+                act.timeout_ms,
+                act.strike,
+            );
             if let Err(e) = send_log(app, gid.get(), LogKind::AutoMod, log).await {
                 tracing::warn!(?e, "automod log failed");
             }
@@ -437,8 +439,14 @@ mod tests {
     async fn a_heat_timeout_tells_the_member() {
         let Some(t) = T::new(813).await else { return };
         let (gid, user) = (t.g(0), t.base + 5);
-        let cfg = json!({"automod": {"enabled": true}, "misc": {"show_reason_on_auto": true}});
+        let cfg = json!({"automod": {"enabled": true}, "misc": {"show_reason_on_auto": true},
+            "logging": {"fallback": "55"}});
         t.server_config(0, t.owner(), cfg).await;
+        t.app
+            .log_public
+            .lock()
+            .unwrap()
+            .insert((gid, Id::new(55)), (false, std::time::Instant::now()));
         t.set(|m| {
             m.members.insert((gid.get(), user), vec![]);
         });
@@ -454,6 +462,10 @@ mod tests {
             dms.len() == 1 && dms[0].contains("Reaction spam"),
             "{dms:?}"
         );
+        // The shared heat timeout log: a server's edited version applies, and it names the channel.
+        let logged =
+            |l: &&String| l.starts_with("POST /channels/55/messages") && l.contains("<#7>");
+        assert_eq!(log.iter().filter(logged).count(), 1, "{log:?}");
         t.exec("DELETE FROM automod_strikes WHERE guild_id = $1")
             .await;
         t.cleanup().await;
