@@ -313,6 +313,37 @@ mod tests {
         }
     }
 
+    /// A message saved before Brim kept the time of a save has none: a rule that is off saves, and
+    /// one that is on asks for a save of the message.
+    #[tokio::test]
+    async fn a_rule_on_a_message_with_no_save_time_is_not_an_error() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_100_000_960_000).await else {
+            return;
+        };
+        let id: i64 = sqlx::query_scalar(
+            "insert into embeds (guild_id, name, message, updated_by) values ($1, 'a', '{\"content\": \"hi\"}', 7) returning id",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        let mut tx = st.db.begin().await.unwrap();
+        let version = msgrules::lock_message(&mut tx, g, id, false, None, false)
+            .await
+            .unwrap();
+        let on = msgrules::lock_message(&mut tx, g, id, true, Some(&version), false).await;
+        assert!(
+            matches!(on, Err(ApiError::BadRequest(ref m)) if m.contains("save it again")),
+            "{on:?}"
+        );
+        tx.rollback().await.unwrap();
+        sqlx::query("delete from embeds where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+    }
+
     /// Each delete route takes only rules of its own kind, and says which kind in the audit line.
     #[tokio::test]
     async fn a_delete_takes_only_its_own_kind_of_rule() {

@@ -151,7 +151,7 @@ pub(crate) async fn lock_message(
     answer: bool,
 ) -> Result<String, ApiError> {
     let msg: Option<(Value, String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "select {}, {}, saved_at = updated_at from embeds where id = $1 and guild_id = $2 for update",
+        "select {}, {}, coalesce(saved_at = updated_at, false) from embeds where id = $1 and guild_id = $2 for update",
         embeds::MSG,
         embeds::VERSION
     )))
