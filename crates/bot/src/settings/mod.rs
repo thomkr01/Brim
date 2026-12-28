@@ -1246,6 +1246,25 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
     Ok(true)
 }
 
+/// Answers the presser alone.
+async fn private(
+    client: &twilight_http::client::InteractionClient<'_>,
+    i: &Interaction,
+    said: crate::reply::Said,
+) -> Result<()> {
+    let r = InteractionResponse {
+        kind: InteractionResponseType::ChannelMessageWithSource,
+        data: Some(InteractionResponseData {
+            content: Some(said.text),
+            embeds: Some(said.embeds),
+            flags: Some(MessageFlags::EPHEMERAL),
+            ..Default::default()
+        }),
+    };
+    client.create_response(i.id, &i.token, &r).await?;
+    Ok(())
+}
+
 /// The page buttons. Returns false for other interactions.
 pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     let Some(InteractionData::MessageComponent(c)) = &i.data else {
@@ -1263,16 +1282,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
             Some(gid) => crate::reply::say(app, gid, key, &[]).await,
             None => Refusal::of(key, &[]).text().into(),
         };
-        let r = InteractionResponse {
-            kind: InteractionResponseType::ChannelMessageWithSource,
-            data: Some(InteractionResponseData {
-                content: Some(said.text),
-                embeds: Some(said.embeds),
-                flags: Some(MessageFlags::EPHEMERAL),
-                ..Default::default()
-            }),
-        };
-        client.create_response(i.id, &i.token, &r).await?;
+        private(&client, i, said).await?;
         return Ok(true);
     }
     let (Some(kind), Some(gid)) = (it.next(), i.guild_id) else {
@@ -1299,16 +1309,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
         };
         if let Some(key) = no {
             let said = crate::reply::say(app, gid, key, &[]).await;
-            let r = InteractionResponse {
-                kind: InteractionResponseType::ChannelMessageWithSource,
-                data: Some(InteractionResponseData {
-                    content: Some(said.text),
-                    embeds: Some(said.embeds),
-                    flags: Some(MessageFlags::EPHEMERAL),
-                    ..Default::default()
-                }),
-            };
-            client.create_response(i.id, &i.token, &r).await?;
+            private(&client, i, said).await?;
             return Ok(true);
         }
     }
@@ -1518,6 +1519,34 @@ mod tests {
             .await
             .unwrap();
         }
+    }
+
+    /// A page button answers another member, and an old panel, with a private refusal.
+    #[tokio::test]
+    async fn a_page_button_refuses_in_private() {
+        let Some(t) = crate::test_support::T::new(46).await else {
+            return;
+        };
+        t.server_config(0, t.owner(), json!({})).await;
+        let press = |by: u64, opened: u64| -> Interaction {
+            serde_json::from_value(json!({
+                "id": "5", "application_id": "1", "type": 3, "token": "tok", "version": 1,
+                "guild_id": t.g(0).to_string(), "channel_id": "1",
+                "data": {"custom_id": format!("{PAGE}{opened}:warns:1"), "component_type": 2},
+                "member": {"user": {"id": by.to_string(), "username": "o", "discriminator": "0", "avatar": null},
+                    "roles": [], "joined_at": "2020-01-01T00:00:00.000000+00:00",
+                    "deaf": false, "mute": false, "flags": 0, "permissions": "0"},
+                "entitlements": [], "authorizing_integration_owners": {}, "attachment_size_limit": 8388608
+            }))
+            .unwrap()
+        };
+        let (owner, other) = (t.owner(), t.owner() + 1);
+        assert!(handle(&t.app, &press(other, owner)).await.unwrap());
+        assert_eq!(t.calls("Only the person who opened this panel"), 1);
+        // Their own panel, with no permit for the command.
+        assert!(handle(&t.app, &press(other, other)).await.unwrap());
+        assert_eq!(t.calls("\"flags\":64"), 2, "both are private");
+        t.cleanup().await;
     }
 
     /// Runs only when DATABASE_URL points at a scratch Postgres. A typed id must be this server's
