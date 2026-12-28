@@ -62,6 +62,10 @@ Three texts came from the plan and not from the facts. "Panic Mode Triggered" sa
 
 *Check:* the tests `every_panic_log_reads_as_before` (crates/bot/src/d4_texts_tests.rs), `a_lock_shows_the_invite_pause_only_while_it_lasts` (crates/dashboard/src/lockdown.rs) and `a_lock_names_the_channels_it_leaves_visible` (crates/bot/src/lockdown/exact_tests.rs).
 
+### A thread that stayed was logged as deleted.
+
+The thread delete was best effort and the title said "Thread deleted" whatever Discord answered. *Avoid:* take the title from the result. Test: `a_failed_thread_delete_is_not_logged_as_done`.
+
 ### Anti-nuke logs said "undone" or gave a wrong reason.
 
 The vanity guard only warned on a failed PATCH (and undid nothing when there was no earlier code), `hold_overwrite` only warned on a failed undo and then logged "undone where it can be", and every failed nuke quarantine said "check that the bot's role is on top", also when the nuker had left or only the `action_log` row failed (which also made `contain_bot` kick a quarantined bot). *Avoid:* a failed undo goes into `undo` or its own failure log, and no "undone" log follows it. `Applied::Failed` carries the reason (left the server, missing permissions, see logs). `record_quarantine` is best effort once the role change worked. The hold's `unsure` branch uses `undo_role_change` (retry and log), not `?`.

@@ -335,8 +335,13 @@ async fn thread_name_hit(
         would(app, gid, w).await;
         return Ok(Some(reason));
     }
-    let title = if delete {
-        crate::http_err::best_effort(app.http.delete_channel(t.id).await, "automod thread delete");
+    // A refused delete leaves the thread: it is only flagged then.
+    let deleted = delete && {
+        let r = app.http.delete_channel(t.id).await;
+        let gone = r.as_ref().err().is_some_and(crate::http_err::gone);
+        crate::http_err::best_effort(r, "automod thread delete").is_some() || gone
+    };
+    let title = if deleted {
         "Thread deleted"
     } else {
         "Thread name flagged"
@@ -738,6 +743,28 @@ mod tests {
         assert_eq!(t.calls("PATCH"), 0, "nobody timed out");
         let _ = on_thread(&t.app, &new_thread(&t, t.base + 5, "discord.gg/abcdef")).await;
         assert_eq!(t.calls("DELETE /channels/41"), 1, "another member's goes");
+        t.exec("DELETE FROM automod_strikes WHERE guild_id BETWEEN $1 AND $1 + 9")
+            .await;
+        t.cleanup().await;
+    }
+
+    /// A thread Brim could not delete is not logged as deleted.
+    #[tokio::test]
+    async fn a_failed_thread_delete_is_not_logged_as_done() {
+        let Some(t) = T::new(869).await else { return };
+        let gid = t.g(0);
+        let cfg = json!({"logging": {"fallback": "55"}, "automod": {"enabled": true,
+            "filters": {"words": {"filter": {"enabled": true}, "strict": ["scam"]}}}});
+        t.server_config(0, t.owner(), cfg).await;
+        t.app
+            .log_public
+            .lock()
+            .unwrap()
+            .insert((gid, Id::new(55)), (false, std::time::Instant::now()));
+        t.set(|m| m.fail_delete_channel = true);
+        let _ = on_thread(&t.app, &new_thread(&t, t.base + 5, "scam here")).await;
+        assert_eq!(t.calls("Thread name flagged"), 1);
+        assert_eq!(t.calls("Thread deleted"), 0);
         t.exec("DELETE FROM automod_strikes WHERE guild_id BETWEEN $1 AND $1 + 9")
             .await;
         t.cleanup().await;
