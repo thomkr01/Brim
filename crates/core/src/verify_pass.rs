@@ -7,6 +7,24 @@ use sqlx::PgPool;
 /// The heavy job of the pass.
 pub const KIND: &str = "verify_grant_all";
 
+/// The job of one member's time limit. With `staff` in its payload the member is on hold: no time
+/// runs, and staff decide.
+pub const DEADLINE: &str = "verify_deadline";
+
+/// Whether the member is on hold until staff decide: no give to many members lets them in, and
+/// neither does verifying again. The bot and the verification page ask here.
+pub async fn waits_for_staff(db: &PgPool, guild: i64, user: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2
+                          AND payload->>'user' = $3 AND payload->>'staff' = 'true')",
+    )
+    .bind(guild)
+    .bind(DEADLINE)
+    .bind(user.to_string())
+    .fetch_one(db)
+    .await
+}
+
 /// How far the pass is, for the roles asked about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pass {

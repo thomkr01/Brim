@@ -25,7 +25,7 @@ use twilight_model::{
     },
 };
 
-pub(crate) const DEADLINE: &str = "verify_deadline";
+pub(crate) use brim_core::verify_pass::{waits_for_staff, DEADLINE};
 /// How often Brim looks if a member who waits for staff is still there and has the role.
 const STAFF_LOOK: i64 = 86_400;
 /// A connection that is gone for longer than this starts the limits again. A shorter one only
@@ -142,17 +142,22 @@ pub(super) async fn waits(
     Ok(())
 }
 
-/// They passed, or staff gave them the role.
+/// They passed, or staff gave them the role: a wait for staff ends too.
 pub(super) async fn waits_no_more(
     pool: &PgPool,
     gid: Id<GuildMarker>,
     user: Id<UserMarker>,
 ) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM verify_waiting WHERE guild_id = $1 AND user_id = $2")
-        .bind(gid.get() as i64)
-        .bind(user.get() as i64)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "WITH staff AS (DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $3
+                          AND payload->>'user' = $2::bigint::text AND payload->>'staff' = 'true')
+         DELETE FROM verify_waiting WHERE guild_id = $1 AND user_id = $2",
+    )
+    .bind(gid.get() as i64)
+    .bind(user.get() as i64)
+    .bind(DEADLINE)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -179,20 +184,6 @@ pub(super) async fn wait_for_staff(pool: &PgPool, g: i64, user: Id<UserMarker>) 
     jobs::enqueue(&mut *tx, g, DEADLINE, job, now_secs() + STAFF_LOOK).await?;
     tx.commit().await?;
     Ok(())
-}
-
-/// Whether the member waits for staff ([`wait_for_staff`]): no give to many members lets them in, and
-/// neither does verifying again.
-pub(super) async fn waits_for_staff(pool: &PgPool, g: i64, user: i64) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2
-                          AND payload->>'user' = $3 AND payload->>'staff' = 'true')",
-    )
-    .bind(g)
-    .bind(DEADLINE)
-    .bind(user.to_string())
-    .fetch_one(pool)
-    .await
 }
 
 /// The bot starts: it was down, and what happened meanwhile it does not know. Before the first job

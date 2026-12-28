@@ -6617,6 +6617,13 @@ fn tickets_and_verify(out: &mut Vec<Def>) {
         "You are already verified.",
     ));
     out.push(say(
+        "reply.verify.on_hold",
+        "Reply: member is on hold",
+        g,
+        &[],
+        "You are on hold. The staff of this server will look at your account. You do not need to do anything.",
+    ));
+    out.push(say(
         "reply.verify.press_verify",
         "Reply: verify first",
         g,

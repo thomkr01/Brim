@@ -8,7 +8,7 @@ use axum::{
     Json, Router,
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar};
-use brim_automod::iplist::IpLists;
+use brim_automod::{iplist::IpLists, join::AltAction};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::IpAddr;
@@ -45,10 +45,19 @@ pub(crate) fn shell_with(title: &str, body: &str) -> Html<String> {
     Html(format!(
         r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title}</title><style>body{{overflow-wrap:anywhere;background:#1c1c1c;color:#eee;font:16px Poppins,system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;padding:1rem;box-sizing:border-box}}
-main{{background:#212121;padding:2rem;border-radius:1rem;max-width:26rem;text-align:center}}button{{background:#1be725;color:#111;border:0;border-radius:.5rem;padding:.7rem 1.4rem;font:inherit;font-weight:600;cursor:pointer;text-transform:uppercase}}
+main>:last-child{{margin-bottom:0}}main{{background:#212121;padding:2rem;border-radius:1rem;max-width:26rem;text-align:center}}button{{background:#1be725;color:#111;border:0;border-radius:.5rem;padding:.7rem 1.4rem;font:inherit;font-weight:600;cursor:pointer;text-transform:uppercase}}
 #close{{background:#e71b1b;color:#fff}}.tag{{display:inline-block;background:#2f2f2f;border-radius:.4rem;padding:.15rem .6rem;font-size:.8rem;color:#bbb}}h1{{letter-spacing:.15em;margin:.8rem 0 .3rem}}.sub{{color:#bbb;margin:0 0 1.2rem}}.ok{{font-size:3rem;color:#1be725}}.left{{text-align:left}}.what h3{{font-size:.95rem;margin:1rem 0 .3rem}}.what ul{{margin:0;padding-left:1.2rem}}.small{{font-size:.85rem;color:#bbb;line-height:2}}code{{background:#2f2f2f;border:1px solid #3a3a3a;border-radius:.3rem;padding:.1rem .35rem;color:#eee;white-space:nowrap}}a{{color:#8ab4ff}}button.danger{{background:#e71b1b;color:#fff}}button:disabled{{opacity:.5;cursor:default}}</style>
 <main>{body}</main>"#
     ))
+}
+
+/// What a member on hold reads: never why.
+const HOLD: &str = r#"<span class="tag">Brim</span><h1>ON HOLD</h1><p class="sub">The staff of this server will look at your account. You do not need to do anything.</p>"#;
+
+/// Whether this member waits for staff, while the server verifies its members.
+async fn on_hold(st: &AppState, guild: i64, cfg: &Value, user: i64) -> Result<bool, ApiError> {
+    Ok(cfg["verification"]["enabled"] == true
+        && brim_core::verify_pass::waits_for_staff(&st.db, guild, user).await?)
 }
 
 async fn page(
@@ -60,6 +69,10 @@ async fn page(
         return Ok(Redirect::to(&format!("/auth/login?next=/verify/{guild}")).into_response());
     };
     let (_, cfg) = store::current(&st.db, guild).await?;
+    if on_hold(&st, guild, &cfg, s.user_id).await? {
+        let more = r#"<p class="small"><a href="/my-data">Delete my data</a></p>"#;
+        return Ok(shell(&format!("{HOLD}{more}")).into_response());
+    }
     let keys = keys();
     if let Err(m) = gate(&cfg, keys.is_some()) {
         return Ok(shell(&format!("<p>{m}</p>")).into_response());
@@ -100,7 +113,7 @@ const t=document.querySelector('[name=cf-turnstile-response]');
 const device={device}&&dev?await code().catch(()=>null):null;
 let r;try{{r=await fetch(location.pathname,{{method:'POST',headers:{{'content-type':'application/json','x-csrf-token':'{}'}},body:JSON.stringify({{token:t?t.value:'',device}})}})}}catch(e){{msg.textContent='Could not reach the server. Check your connection and try again.';go.disabled=false;return}}
 const j=await r.json().catch(()=>({{}}));
-if(r.ok){{document.querySelector('main').innerHTML=j.held?'<h1>THANK YOU</h1><p class="sub">The server staff check new accounts first. They let you in soon.</p><button id="close">Close</button>':'<div class="ok">&#10003;</div><h1>VERIFIED!</h1><p class="sub">Your roles arrive in a few seconds.</p><button id="close">Close</button>';document.getElementById('close').onclick=()=>window.close()}}
+if(r.ok){{document.querySelector('main').innerHTML=j.held?'{HOLD}<button id="close">Close</button>':j.checked?'<h1>THANK YOU</h1><p class="sub">Brim now checks your account.</p><button id="close">Close</button>':'<div class="ok">&#10003;</div><h1>VERIFIED!</h1><p class="sub">Your roles arrive in a few seconds.</p><button id="close">Close</button>';document.getElementById('close').onclick=()=>window.close()}}
 else if(r.status===401){{location.href='/auth/login?next='+location.pathname}}else{{msg.textContent=j.error||'Something went wrong.';go.disabled=false;window.turnstile&&turnstile.reset()}}}};
 go.onclick=()=>send(true);const nd=document.getElementById('nodev');if(nd)nd.onclick=e=>{{e.preventDefault();if(!go.disabled)send(false)}};</script>"#,
         s.username.replace('&', "&amp;").replace('<', "&lt;"),
@@ -269,8 +282,14 @@ async fn submit(
         _ => jar,
     };
     let strong = !(same_ip.is_empty() && same_browser.is_empty());
-    let held = finder.holds(strong, ip_banned || browser_banned || device_banned);
-    Ok((jar, Json(json!({"ok": true, "held": held}))))
+    let action = finder.action(strong, ip_banned || browser_banned || device_banned);
+    let held = action == AltAction::Hold || on_hold(&st, guild, &cfg, s.user_id).await?;
+    // No roles come: the page must not say so.
+    let checked = matches!(action, AltAction::Kick | AltAction::Ban);
+    Ok((
+        jar,
+        Json(json!({"ok": true, "held": held, "checked": checked})),
+    ))
 }
 
 /// The cookie that keeps the verify page's random browser id. Only for the verify pages, and never
@@ -297,10 +316,10 @@ struct Finder {
     /// The device check: the page makes a code from this device's screen, time zone, language and
     /// graphics, hashed in the browser. The member can verify without it.
     device: bool,
-    /// A match does more than a log line (`alt_action`).
-    acts: bool,
-    /// The same for a match with a banned member (`alt_ban_action`, else `alt_action`).
-    acts_banned: bool,
+    /// What a match does (`alt_action`).
+    act: AltAction,
+    /// What a match with a banned member does (`alt_ban_action`, else `alt_action`).
+    act_banned: AltAction,
 }
 
 impl Finder {
@@ -309,8 +328,8 @@ impl Finder {
         let on = v["alt_finder"]
             .as_bool()
             .unwrap_or(brim_automod::join::VerifyCfg::default().alt_finder);
-        let action = |k: &str| v[k].as_str().filter(|a| !a.is_empty());
-        let acts = |a: Option<&str>| on && a.is_some_and(|a| a != "Log");
+        let action = |k: &str| serde_json::from_value::<AltAction>(v[k].clone()).ok();
+        let act = action("alt_action").unwrap_or_default();
         Self {
             on,
             browser: on
@@ -318,16 +337,19 @@ impl Finder {
                     .as_bool()
                     .unwrap_or(brim_automod::join::VerifyCfg::default().alt_browser),
             device: on && v["alt_device"] == true,
-            acts: acts(action("alt_action")),
-            acts_banned: acts(action("alt_ban_action").or(action("alt_action"))),
+            act,
+            act_banned: action("alt_ban_action").unwrap_or(act),
         }
     }
 
-    /// Whether the bot does more than log this pass, as `web_grant` picks the action: `strong` is
-    /// a network or browser match. The page then says staff check new accounts first, and never
-    /// what the finder found.
-    fn holds(&self, strong: bool, banned: bool) -> bool {
-        strong && if banned { self.acts_banned } else { self.acts }
+    /// What the bot does with this pass, as `web_grant` picks it: `strong` is a network or browser
+    /// match. The page never says what the finder found.
+    fn action(&self, strong: bool, banned: bool) -> AltAction {
+        match (self.on && strong, banned) {
+            (false, _) => AltAction::Log,
+            (true, true) => self.act_banned,
+            (true, false) => self.act,
+        }
     }
 }
 
@@ -470,17 +492,66 @@ async fn matches(
 mod tests {
     use super::*;
 
-    /// The page says staff look first exactly when the bot holds or punishes the pass.
+    /// The page speaks of the action the bot takes on the pass.
     #[test]
-    fn a_ban_match_is_held_by_its_own_action() {
+    fn a_ban_match_has_its_own_action() {
+        use AltAction::{Hold, Kick, Log};
         let of = |v: Value| Finder::of(&json!({"verification": v}));
         let f = of(json!({"alt_finder": true, "alt_action": "Log", "alt_ban_action": "Hold"}));
-        assert!(f.holds(true, true));
-        assert!(!f.holds(true, false) && !f.holds(false, true));
+        assert_eq!(f.action(true, true), Hold);
+        assert_eq!((f.action(true, false), f.action(false, true)), (Log, Log));
         let f = of(json!({"alt_finder": true, "alt_action": "Hold", "alt_ban_action": "Log"}));
-        assert!(f.holds(true, false) && !f.holds(true, true));
+        assert_eq!((f.action(true, false), f.action(true, true)), (Hold, Log));
         let f = of(json!({"alt_finder": true, "alt_action": "Kick", "alt_ban_action": ""}));
-        assert!(f.holds(true, true));
+        assert_eq!(f.action(true, true), Kick);
+        let f = of(json!({"alt_finder": false, "alt_action": "Kick"}));
+        assert_eq!(f.action(true, false), Log);
+    }
+
+    /// The page of a member on hold says so, never why, and has no captcha to pass. Nobody else's
+    /// page does.
+    #[tokio::test]
+    async fn a_member_on_hold_reads_it_on_their_page() {
+        let Some((st, mut s, g)) = crate::api::g3_handler_tests::setup(9_968_100_000).await else {
+            return;
+        };
+        sqlx::query("delete from guild_config where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
+            .bind(g)
+            .bind(json!({"verification": {"enabled": true, "mode": "Web", "roles": ["1"]}}))
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let hold = json!({"user": 851, "staff": true});
+        let kind = brim_core::verify_pass::DEADLINE;
+        brim_core::jobs::enqueue(&st.db, g, kind, hold, i64::from(u32::MAX))
+            .await
+            .unwrap();
+        let mut read = async |user: i64| {
+            s.user_id = user;
+            let r = page(State(st.clone()), Path(g), Ok(s.clone()))
+                .await
+                .unwrap();
+            let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+            String::from_utf8_lossy(&body).to_string()
+        };
+        let held = read(851).await;
+        assert!(
+            held.contains("ON HOLD") && !held.contains(r#"id="go""#),
+            "{held}"
+        );
+        assert!(!held.contains("alt"), "{held}");
+        assert!(!read(852).await.contains(&HOLD[40..]));
+        for sql in [
+            "delete from scheduled_jobs where guild_id = $1",
+            "delete from guild_config where guild_id = $1",
+        ] {
+            sqlx::query(sql).bind(g).execute(&st.db).await.unwrap();
+        }
     }
 
     #[test]
@@ -688,17 +759,17 @@ mod tests {
         assert!(!f.on && !f.browser, "off, so no browser id either");
         let f = Finder::of(&json!({"verification": {"alt_finder": true}}));
         assert!(
-            f.on && f.browser && !f.acts,
+            f.on && f.browser && f.act == AltAction::Log,
             "turned on: browsers on, a match only logs"
         );
         let f = Finder::of(&json!({"verification": {"alt_finder": false, "alt_browser": true}}));
         assert!(!f.browser, "the browser signal needs the finder on");
         let f = Finder::of(&json!({"verification": {"alt_finder": true, "alt_browser": false}}));
         assert!(
-            f.on && !f.browser && !f.acts,
+            f.on && !f.browser && f.act == AltAction::Log,
             "a match only logs by default"
         );
         let f = Finder::of(&json!({"verification": {"alt_finder": true, "alt_action": "Kick"}}));
-        assert!(f.acts);
+        assert!(f.act != AltAction::Log);
     }
 }

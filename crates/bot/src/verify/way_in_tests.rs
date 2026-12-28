@@ -1015,3 +1015,49 @@ async fn a_verification_ban_is_told_to_the_member() {
     assert_eq!(t.calls("7 days"), 0);
     t.cleanup().await;
 }
+
+/// A member on hold who presses Verify reads that they are on hold, only they see it, and gets no
+/// captcha. Others get the captcha, and the hold ends at once when staff verify the member.
+#[tokio::test]
+async fn a_press_of_a_member_on_hold_says_so() {
+    let Some(t) = T::new(145).await else { return };
+    let g = server(&t, 0, 1, &[851, 852]).await;
+    let press = async |user: u64| {
+        let who = json!({"id": user.to_string(), "username": "x", "discriminator": "0",
+            "avatar": "0123456789abcdef0123456789abcdef"});
+        let i = serde_json::from_value(json!({
+            "id": user.to_string(), "application_id": "1", "type": 3, "token": "x", "version": 1,
+            "attachment_size_limit": 0, "authorizing_integration_owners": {}, "entitlements": [],
+            "guild_id": g.to_string(), "channel": {"id": "700", "type": 0},
+            "member": {"user": who, "roles": [], "joined_at": "2026-01-01T00:00:00.000000+00:00",
+                "deaf": false, "mute": false, "flags": 0},
+            "data": {"custom_id": super::START, "component_type": 2, "values": []}}))
+        .unwrap();
+        assert!(super::handle(&t.app, &i).await.unwrap());
+        let m = t.mock.lock().unwrap();
+        let call = format!("POST /interactions/{user}/x/callback");
+        let said = m.log.iter().rfind(|l| l.starts_with(&call));
+        said.unwrap().clone()
+    };
+    let pool = &t.app.pool;
+    super::limit::wait_for_staff(pool, g as i64, Id::new(851))
+        .await
+        .unwrap();
+    let said = press(851).await;
+    assert!(said.contains("You are on hold"), "{said}");
+    assert!(said.contains("\"flags\":64"), "only they see it: {said}");
+    assert!(!press(852).await.contains("on hold"));
+    let cfg = t.app.cfg(g).await.unwrap();
+    let own = super::own_grant(&t.app, t.g(0), Id::new(851), &cfg.verification).await;
+    let said = super::refused(&t.app, t.g(0), &own.unwrap_err()).await;
+    assert!(
+        json!(said).to_string().contains("You are on hold"),
+        "{said:?}"
+    );
+    super::self_grant(&t.app, t.g(0), Id::new(851), &cfg.verification)
+        .await
+        .unwrap();
+    let waits = super::limit::waits_for_staff(pool, g as i64, 851).await;
+    assert!(!waits.unwrap(), "staff let them in");
+    end(&t).await;
+}

@@ -872,9 +872,8 @@ async fn insert(
 const QUARANTINED: &str =
     "You are in quarantine for another reason, so verifying cannot release you; staff must release you.";
 
-/// [`own_grant`] refuses a member whom the alt account finder put on hold.
-const ON_HOLD: &str =
-    "The staff of this server must let you in, so verifying again cannot give you the role.";
+/// The entry a member on hold reads. [`own_grant`] fails with it.
+const ON_HOLD: &str = "reply.verify.on_hold";
 
 /// [`grant`] has no verification role it may give. The member reads [`NO_ROLE`], staff read
 /// [`NO_ROLE_WHY`] in the verification log.
@@ -882,9 +881,17 @@ const NO_ROLE: &str =
     "Verification cannot give you a role right now, so nothing was changed. Staff have been told.";
 const NO_ROLE_WHY: &str = "No verification role Brim may give: each one holds a permit or dangerous permissions, or was deleted. Nothing was changed.";
 
+/// The answer when [`own_grant`] fails.
+async fn refused(app: &App, gid: Id<GuildMarker>, e: &anyhow::Error) -> (String, Vec<Embed>) {
+    if e.to_string() == ON_HOLD {
+        return crate::reply::whole(app, gid, ON_HOLD, &[]).await;
+    }
+    (grant_failed(e), vec![])
+}
+
 /// What the member reads when [`self_grant`] fails.
 fn grant_failed(e: &anyhow::Error) -> String {
-    if [QUARANTINED, ON_HOLD, NO_ROLE].contains(&e.to_string().as_str()) {
+    if [QUARANTINED, NO_ROLE].contains(&e.to_string().as_str()) {
         return e.to_string();
     }
     tracing::warn!(?e, "verification grant failed");
@@ -2377,6 +2384,11 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                     step = flagged;
                 }
             }
+            // No new challenge for who is on hold: passing it would not let them in.
+            let waits = limit::waits_for_staff(&app.pool, gid.get() as i64, user.get() as i64);
+            if !matches!(step, Step::Say(_)) && waits.await? {
+                step = Step::Say(ON_HOLD);
+            }
             if c.custom_id == ACCEPT {
                 step = accept_step(step);
             }
@@ -2409,7 +2421,9 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                             answer.content(text).embeds(Some(&embeds)).await?;
                         }
                         Err(e) => {
-                            answer.content(Some(&grant_failed(&e))).await?;
+                            let (text, embeds) = refused(app, gid, &e).await;
+                            let text = Some(text.as_str()).filter(|t| !t.is_empty());
+                            answer.content(text).embeds(Some(&embeds)).await?;
                         }
                     }
                 }
@@ -2548,17 +2562,18 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                     .create_response(i.id, &i.token, &ephemeral(kind, None))
                     .await?;
                 let granted = own_grant(app, gid, user, &cfg.verification).await;
-                let text = match &granted {
-                    Ok(()) => "Verification done.".to_string(),
-                    Err(e) => grant_failed(e),
+                let (text, embeds) = match &granted {
+                    Ok(()) => ("Verification done.".to_string(), vec![]),
+                    Err(e) => refused(app, gid, e).await,
                 };
-                let mut answer = client.update_response(&i.token).content(Some(&text));
+                let text = Some(text.as_str()).filter(|t| !t.is_empty());
+                let mut answer = client
+                    .update_response(&i.token)
+                    .content(text)
+                    .embeds(Some(&embeds));
                 if edit {
                     // The challenge is spent either way.
-                    answer = answer
-                        .embeds(Some(&[]))
-                        .components(Some(&[]))
-                        .keep_attachment_ids(&[]);
+                    answer = answer.components(Some(&[])).keep_attachment_ids(&[]);
                 }
                 answer.await?;
                 if granted.is_err() {
