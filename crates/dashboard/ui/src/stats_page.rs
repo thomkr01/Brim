@@ -387,7 +387,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                     }
                     layout.set(lay);
                     loaded.set(true);
-                    msg.clear();
+                    msg.clear_error();
                 }
                 Err(e) => msg.err(e),
             }

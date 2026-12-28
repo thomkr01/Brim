@@ -1807,6 +1807,12 @@ impl Msg {
     pub fn clear(self) {
         self.text.set(String::new())
     }
+    /// After a good read of a list: an error goes, but what an action just said stays to be read.
+    pub fn clear_error(self) {
+        if self.bad.try_get_untracked() == Some(true) {
+            self.clear()
+        }
+    }
     pub fn get(self) -> String {
         self.text.get()
     }
@@ -3105,6 +3111,8 @@ pub fn Empty(
 
 #[cfg(test)]
 mod tests {
+    use leptos::prelude::*;
+
     #[test]
     fn an_old_read_names_its_age_and_the_wait() {
         assert_eq!(
@@ -3123,6 +3131,17 @@ mod tests {
         assert_eq!(got, ["Case edits", "Kicks", "Purges", "Verifies", "Sanitizes", "Unquarantines"]);
     }
     use super::place;
+
+    #[test]
+    fn a_read_of_the_list_keeps_what_an_action_said() {
+        let msg = super::Msg::default();
+        msg.ok("Appeal denied.");
+        msg.clear_error();
+        assert_eq!(msg.text.get_untracked(), "Appeal denied.");
+        msg.err("The list could not be read.");
+        msg.clear_error();
+        assert_eq!(msg.text.get_untracked(), "");
+    }
 
 
     fn tallest(h: &[f64], at: &[usize], n: usize) -> f64 {

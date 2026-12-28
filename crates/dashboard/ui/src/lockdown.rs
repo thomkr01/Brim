@@ -558,7 +558,11 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
             {
                 Ok(v) => {
                     rules.set(v.as_array().cloned().unwrap_or_default());
-                    msg.clear();
+                    // Only the error of an earlier read of this list goes: "Words migrated." and others stay.
+                    if failed.try_get_untracked() == Some(true) {
+                        failed.set(false);
+                        msg.clear_error();
+                    }
                 }
                 // A failed load is no empty list: only the error shows, and the loading sign goes.
                 Err(e) => {
