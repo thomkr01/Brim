@@ -700,7 +700,7 @@ fn build() -> Vec<Value> {
                 fg("Auto quarantine", "quarantine_role", "role"),
                 "Quarantine role",
             ),
-            "Leave it empty and Auto Setup makes @Quarantine for you, deleting old Quarantine roles. Pick a role and Auto Setup removes all of its permissions and denies it in every channel.",
+            "Leave it empty and Auto Setup takes an unused role named Quarantine or makes one. Pick a role and Auto Setup removes all of its permissions and denies it in every channel.",
         ),
         hp(
             ti(
