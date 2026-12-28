@@ -353,34 +353,15 @@ async fn vars(app: &App, i: &Interaction, text: &str) -> Result<Ctx> {
     }
     if brim_core::msgvars::needs_guild(&used) {
         let g = app.http.guild(gid).with_counts(true).await?.model().await?;
-        c.text.insert("guild.name", g.name);
-        c.text.insert("guild.id", gid.to_string());
-        c.text.insert(
-            "guild.member_count",
-            g.approximate_member_count.unwrap_or(0).to_string(),
-        );
-        c.text.insert(
-            "guild.premium_subscription_count",
-            g.premium_subscription_count.unwrap_or(0).to_string(),
-        );
-        c.text.insert(
-            "guild.premium_tier",
-            match u8::from(g.premium_tier) {
-                0 => "No level".into(),
-                n => format!("Level {n}"),
-            },
-        );
-        c.raw.insert("guild.owner_id", format!("<@{}>", g.owner_id));
-        if let Some(h) = g.icon {
-            c.raw.insert(
-                "guild.icon",
-                format!("https://cdn.discordapp.com/icons/{gid}/{h}.png"),
-            );
-        }
-        c.raw.insert(
-            "guild.created_at",
-            format!("<t:{}:R>", msgvars::snowflake_secs(gid.get())),
-        );
+        c.guild(msgvars::GuildFields {
+            id: gid.get(),
+            name: g.name,
+            members: g.approximate_member_count.unwrap_or(0),
+            boosts: g.premium_subscription_count.unwrap_or(0),
+            tier: u8::from(g.premium_tier).into(),
+            owner: Some(g.owner_id.to_string()),
+            icon: g.icon.map(|h| h.to_string()),
+        });
     }
     if used.contains(&"role.member_count") {
         c.role_counts = role_counts(app, gid).await?;

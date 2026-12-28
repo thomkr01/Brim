@@ -547,40 +547,17 @@ pub async fn vars<R: Rest>(
         )
         .await?
         {
-            c.text
-                .insert("guild.name", g["name"].as_str().unwrap_or("").into());
-            c.text.insert("guild.id", guild.to_string());
-            c.text.insert(
-                "guild.member_count",
-                g["approximate_member_count"].to_string(),
-            );
-            c.text.insert(
-                "guild.premium_subscription_count",
-                g["premium_subscription_count"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .to_string(),
-            );
-            c.text.insert(
-                "guild.premium_tier",
-                match g["premium_tier"].as_u64().unwrap_or(0) {
-                    0 => "No level".into(),
-                    n => format!("Level {n}"),
-                },
-            );
-            if let Some(o) = g["owner_id"].as_str() {
-                c.raw.insert("guild.owner_id", format!("<@{o}>"));
-            }
-            if let Some(h) = g["icon"].as_str() {
-                c.raw.insert(
-                    "guild.icon",
-                    format!("https://cdn.discordapp.com/icons/{guild}/{h}.png"),
-                );
-            }
-            c.raw.insert(
-                "guild.created_at",
-                format!("<t:{}:R>", msgvars::snowflake_secs(guild as u64)),
-            );
+            let count = |k: &str| g[k].as_u64().unwrap_or(0);
+            let text = |k: &str| g[k].as_str().map(str::to_string);
+            c.guild(msgvars::GuildFields {
+                id: guild as u64,
+                name: text("name").unwrap_or_default(),
+                members: count("approximate_member_count"),
+                boosts: count("premium_subscription_count"),
+                tier: count("premium_tier"),
+                owner: text("owner_id"),
+                icon: text("icon"),
+            });
         }
     }
     if used.contains(&"role.member_count") {

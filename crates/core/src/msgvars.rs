@@ -237,7 +237,43 @@ pub struct MemberFields<'a> {
     pub joined: Option<i64>,
 }
 
+/// A server as `{guild.*}` shows one. `tier` is the boost level, `icon` the image hash.
+pub struct GuildFields {
+    pub id: u64,
+    pub name: String,
+    pub members: u64,
+    pub boosts: u64,
+    pub tier: u64,
+    pub owner: Option<String>,
+    pub icon: Option<String>,
+}
+
 impl Ctx {
+    /// Fills the server variables that come from the server itself.
+    pub fn guild(&mut self, g: GuildFields) {
+        let id = g.id;
+        self.text.insert("guild.name", g.name);
+        self.text.insert("guild.id", id.to_string());
+        self.text
+            .insert("guild.member_count", g.members.to_string());
+        self.text
+            .insert("guild.premium_subscription_count", g.boosts.to_string());
+        let tier = match g.tier {
+            0 => "No level".into(),
+            n => format!("Level {n}"),
+        };
+        self.text.insert("guild.premium_tier", tier);
+        if let Some(o) = g.owner {
+            self.raw.insert("guild.owner_id", format!("<@{o}>"));
+        }
+        if let Some(h) = g.icon {
+            let url = format!("https://cdn.discordapp.com/icons/{id}/{h}.png");
+            self.raw.insert("guild.icon", url);
+        }
+        let made = format!("<t:{}:R>", snowflake_secs(id));
+        self.raw.insert("guild.created_at", made);
+    }
+
     /// Fills the member variables that need no other read.
     pub fn member(&mut self, guild: impl std::fmt::Display, m: MemberFields) {
         let uid = m.id;
@@ -269,6 +305,28 @@ pub fn snowflake_secs(id: u64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_values_read_as_people_see_them() {
+        let mut c = Ctx::default();
+        c.guild(GuildFields {
+            id: 5 << 22,
+            name: "Here".into(),
+            members: 12,
+            boosts: 0,
+            tier: 0,
+            owner: Some("7".into()),
+            icon: Some("ab".into()),
+        });
+        assert_eq!(c.text["guild.premium_tier"], "No level");
+        assert_eq!(c.text["guild.member_count"], "12");
+        assert_eq!(c.raw["guild.owner_id"], "<@7>");
+        assert_eq!(
+            c.raw["guild.icon"],
+            "https://cdn.discordapp.com/icons/20971520/ab.png"
+        );
+        assert_eq!(c.raw["guild.created_at"], "<t:1420070400:R>");
+    }
 
     #[test]
     fn fills_and_escapes() {
