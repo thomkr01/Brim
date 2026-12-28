@@ -73,6 +73,11 @@ pub(crate) async fn take(st: &AppState, s: &Sess, guild: i64) -> Result<(), ApiE
                 .into(),
         ));
     }
+    if channel_lock(&st.db, guild).await? {
+        return Err(ApiError::BadRequest(
+            "A channel is locked, so a backup now would save that state. Unlock it first.".into(),
+        ));
+    }
     let (_, config) = store::current(&st.db, guild).await?;
     let on = config
         .get("backups")
@@ -131,6 +136,14 @@ async fn detail(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
 
 pub(crate) use brim_core::push::live::{busy, live_image, no_backup_now};
 
+/// Whether Brim has a lock on any one channel. [`busy`] does not count it, but the bot takes and
+/// loads no backup meanwhile.
+pub(crate) async fn channel_lock(db: &sqlx::PgPool, guild: i64) -> sqlx::Result<bool> {
+    Ok(!brim_core::protect::locked_channels(db, guild)
+        .await?
+        .is_empty())
+}
+
 /// What a load would change: the same core reading as the bot's `backups load` preview, with the
 /// message part named (a load replaces the Message Builder's work since the backup).
 async fn preview(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
@@ -181,6 +194,11 @@ async fn load(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64,
     if busy(&st.db, guild).await? {
         return Err(ApiError::BadRequest(
             "The server is locked or in panic mode. End it before loading a backup.".into(),
+        ));
+    }
+    if channel_lock(&st.db, guild).await? {
+        return Err(ApiError::BadRequest(
+            "A channel is locked. Unlock it before loading a backup.".into(),
         ));
     }
     queue(
@@ -264,6 +282,36 @@ async fn panic_end(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) 
 mod tests {
     use super::*;
     use brim_antinuke::OverwriteImg;
+
+    /// The bot refuses a backup and a load while one channel is locked, so the page does too.
+    #[tokio::test]
+    async fn a_locked_channel_stops_a_backup_and_a_load() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_896_500_000).await else {
+            return;
+        };
+        let id: i64 = sqlx::query_scalar(r#"insert into backups (guild_id, image, code) values ($1, '{"guild": 0, "name": "x", "roles": [], "channels": []}', 'lock1') returning id"#)
+            .bind(g).fetch_one(&st.db).await.unwrap();
+        sqlx::query("insert into lock_snapshots (guild_id, kind, snapshot, state) values ($1, 'c', '{\"kind\": {\"Channel\": 5}}', 'locked')")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        for said in [
+            format!("{:?}", take(&st, &s, g).await),
+            format!(
+                "{:?}",
+                load(State(st.clone()), s.clone(), Path((g, id))).await
+            ),
+        ] {
+            assert!(said.contains("A channel is locked"), "{said}");
+        }
+        for sql in [
+            "delete from lock_snapshots where guild_id = $1",
+            "delete from backups where guild_id = $1",
+        ] {
+            sqlx::query(sql).bind(g).execute(&st.db).await.unwrap();
+        }
+    }
 
     /// S-h3 2: a dashboard delete has the bar of a clear: Owner, 2FA, and no lock or panic.
     #[tokio::test]

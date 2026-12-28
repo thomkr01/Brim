@@ -349,6 +349,8 @@ async fn plan_load(st: &AppState, guild: i64, b: &Load) -> Result<Value, ApiErro
     }
     if let Some(why) = brim_core::protect::why(&st.db, guild).await? {
         blocked = Some(brim_core::protect::refusal(why));
+    } else if crate::recovery::channel_lock(&st.db, guild).await? {
+        blocked = Some("A channel is locked. Unlock it before loading a layout.".into());
     }
     // A server that never set Backups (a new one) still gets the undo backup; one that turned
     // Backups off does not, so the load waits.
