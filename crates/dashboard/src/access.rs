@@ -213,7 +213,9 @@ pub fn page(page: &str, l: Level, perms: &[String]) -> PageAccess {
         "channel_setup" => need(Level::Owner),
         // Lock, unlock and the member update are the page; a viewer only watches.
         "lockdown" => need(Level::Editor),
-        "permits" | "revert" | "bot_messages" | "feeds" | "reaction_roles" => need(Level::Admin),
+        "permits" | "revert" | "bot_messages" | "feeds" => need(Level::Admin),
+        // Staff posts: the list itself is refused below Trusted Admin (`reaction_roles::staff`).
+        "reaction_roles" if l < Level::Admin => Hidden,
         "antinuke" | "antinuke_filters" => need(write_bar("antinuke").0),
         "panic" => need(write_bar("panic").0),
         "mod_settings" => need(write_bar("misc").0),
@@ -342,6 +344,11 @@ mod tests {
         assert_eq!(page("antinuke", Level::Admin, &[]), PageAccess::Read);
         assert_eq!(page("misc", Level::Admin, &[]), PageAccess::Read);
         assert_eq!(page("permits", Level::Editor, &[]), PageAccess::Read);
+        assert_eq!(
+            page("reaction_roles", Level::Editor, &[]),
+            PageAccess::Hidden
+        );
+        assert_eq!(page("reaction_roles", Level::Admin, &[]), PageAccess::Full);
         assert_eq!(page("rescue", Level::Admin, &[]), PageAccess::Hidden);
         assert_eq!(page("cases", Level::Admin, &[]), PageAccess::Full);
         assert_eq!(page("giveaways", Level::Editor, &[]), PageAccess::Hidden);
