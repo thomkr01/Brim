@@ -690,22 +690,17 @@ async function contrast(browser) {
   const { ctx, page } = await login(browser, 'x');
   await page.goto(`${base}/#/${G}/overview`);
   await settle(page);
-    for (const th of ['dark']) {
-      for (const h of ['#/update', '#/commands', '#/raiders', '#/raider-appeal', '#/']) {
-        await page.goto(`${base}/${h}`);
-        await settle(page);
-        await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), th);
-        await hoverContrast(page, `${th} ${h}`);
-      }
-      await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), th);
-      for (const p of PAGES) {
-        await page.goto(`${base}/#/${G}/${p}`);
-        await settle(page);
-        await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), th);
-        await page.screenshot({ path: `${out}/theme_${th}_${p.replace('/', '_')}.png` });
-        await hoverContrast(page, `${th} ${p}`);
-      }
-    }
+  for (const h of ['#/update', '#/commands', '#/raiders', '#/raider-appeal', '#/']) {
+    await page.goto(`${base}/${h}`);
+    await settle(page);
+    await hoverContrast(page, h);
+  }
+  for (const p of PAGES) {
+    await page.goto(`${base}/#/${G}/${p}`);
+    await settle(page);
+    await page.screenshot({ path: `${out}/contrast_${p.replace('/', '_')}.png` });
+    await hoverContrast(page, p);
+  }
   await ctx.close();
 }
 
