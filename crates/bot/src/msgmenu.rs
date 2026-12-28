@@ -305,36 +305,18 @@ async fn vars(app: &App, i: &Interaction, text: &str) -> Result<Ctx> {
     };
     if let Some(m) = &i.member {
         if let Some(u) = &m.user {
-            let uid = u.id.get();
-            c.raw.insert("member", format!("<@{uid}>"));
-            c.text.insert("member.id", uid.to_string());
-            c.text.insert("member.username", u.name.clone());
-            c.text.insert(
-                "member.display_name",
-                m.nick
-                    .clone()
-                    .or_else(|| u.global_name.clone())
-                    .unwrap_or_else(|| u.name.clone()),
+            c.member(
+                gid,
+                msgvars::MemberFields {
+                    id: u.id.get(),
+                    username: &u.name,
+                    nick: m.nick.as_deref(),
+                    global_name: u.global_name.as_deref(),
+                    member_avatar: m.avatar.map(|h| h.to_string()),
+                    user_avatar: u.avatar.map(|h| h.to_string()),
+                    joined: m.joined_at.map(|j| j.as_secs()),
+                },
             );
-            let avatar = match (m.avatar, u.avatar) {
-                (Some(h), _) => {
-                    format!("https://cdn.discordapp.com/guilds/{gid}/users/{uid}/avatars/{h}.png")
-                }
-                (None, Some(h)) => format!("https://cdn.discordapp.com/avatars/{uid}/{h}.png"),
-                (None, None) => format!(
-                    "https://cdn.discordapp.com/embed/avatars/{}.png",
-                    (uid >> 22) % 6
-                ),
-            };
-            c.raw.insert("member.avatar", avatar);
-            c.raw.insert(
-                "member.created_at",
-                format!("<t:{}:R>", msgvars::snowflake_secs(uid)),
-            );
-        }
-        if let Some(j) = m.joined_at {
-            c.raw
-                .insert("member.joined_at", format!("<t:{}:R>", j.as_secs()));
         }
         if used.contains(&"member.top_role") {
             let info = app.guild_info(gid).await?;

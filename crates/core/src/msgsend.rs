@@ -957,39 +957,21 @@ pub async fn member_vars<R: Rest>(
     let m = &a.member;
     let u = &m["user"];
     let uid: u64 = u["id"].as_str().and_then(|i| i.parse().ok()).unwrap_or(0);
-    c.raw.insert("member", format!("<@{uid}>"));
-    c.text.insert("member.id", uid.to_string());
-    let name = u["username"].as_str().unwrap_or("").to_string();
-    c.text.insert(
-        "member.display_name",
-        m["nick"]
-            .as_str()
-            .or(u["global_name"].as_str())
-            .map_or_else(|| name.clone(), String::from),
-    );
-    c.text.insert("member.username", name);
-    let avatar = match (m["avatar"].as_str(), u["avatar"].as_str()) {
-        (Some(h), _) => {
-            format!("https://cdn.discordapp.com/guilds/{guild}/users/{uid}/avatars/{h}.png")
-        }
-        (None, Some(h)) => format!("https://cdn.discordapp.com/avatars/{uid}/{h}.png"),
-        (None, None) => format!(
-            "https://cdn.discordapp.com/embed/avatars/{}.png",
-            (uid >> 22) % 6
-        ),
-    };
-    c.raw.insert("member.avatar", avatar);
-    c.raw.insert(
-        "member.created_at",
-        format!("<t:{}:R>", msgvars::snowflake_secs(uid)),
-    );
-    if let Some(j) = m["joined_at"]
+    let joined = m["joined_at"]
         .as_str()
-        .and_then(|j| chrono::DateTime::parse_from_rfc3339(j).ok())
-    {
-        c.raw
-            .insert("member.joined_at", format!("<t:{}:R>", j.timestamp()));
-    }
+        .and_then(|j| chrono::DateTime::parse_from_rfc3339(j).ok());
+    c.member(
+        guild,
+        msgvars::MemberFields {
+            id: uid,
+            username: u["username"].as_str().unwrap_or(""),
+            nick: m["nick"].as_str(),
+            global_name: u["global_name"].as_str(),
+            member_avatar: m["avatar"].as_str().map(String::from),
+            user_avatar: u["avatar"].as_str().map(String::from),
+            joined: joined.map(|j| j.timestamp()),
+        },
+    );
     c.raw.insert(
         "message.link",
         format!(

@@ -225,6 +225,42 @@ impl Ctx {
     }
 }
 
+/// A member as `{member.*}` shows one: the plain fields of Discord's member object. The avatar
+/// values are image hashes; `joined` is in seconds since 1970.
+pub struct MemberFields<'a> {
+    pub id: u64,
+    pub username: &'a str,
+    pub nick: Option<&'a str>,
+    pub global_name: Option<&'a str>,
+    pub member_avatar: Option<String>,
+    pub user_avatar: Option<String>,
+    pub joined: Option<i64>,
+}
+
+impl Ctx {
+    /// Fills the member variables that need no other read.
+    pub fn member(&mut self, guild: impl std::fmt::Display, m: MemberFields) {
+        let uid = m.id;
+        self.raw.insert("member", format!("<@{uid}>"));
+        self.text.insert("member.id", uid.to_string());
+        self.text.insert("member.username", m.username.to_string());
+        let shown = m.nick.or(m.global_name).unwrap_or(m.username);
+        self.text.insert("member.display_name", shown.to_string());
+        let cdn = "https://cdn.discordapp.com";
+        let avatar = match (m.member_avatar, m.user_avatar) {
+            (Some(h), _) => format!("{cdn}/guilds/{guild}/users/{uid}/avatars/{h}.png"),
+            (None, Some(h)) => format!("{cdn}/avatars/{uid}/{h}.png"),
+            (None, None) => format!("{cdn}/embed/avatars/{}.png", (uid >> 22) % 6),
+        };
+        self.raw.insert("member.avatar", avatar);
+        let made = format!("<t:{}:R>", snowflake_secs(uid));
+        self.raw.insert("member.created_at", made);
+        if let Some(j) = m.joined {
+            self.raw.insert("member.joined_at", format!("<t:{j}:R>"));
+        }
+    }
+}
+
 /// Seconds since 1970 when a Discord id (snowflake) was made.
 pub fn snowflake_secs(id: u64) -> i64 {
     ((id >> 22) / 1000 + 1_420_070_400) as i64
@@ -269,5 +305,39 @@ mod tests {
         assert_eq!(snowflake_secs(175928847299117063), 1_462_015_105);
         // 16 November 2026 is a Monday.
         assert_eq!(Ctx::at(1_794_830_400).text["msg_weekday"], "Monday");
+    }
+
+    /// The nickname wins over the account's names, and the server avatar over the account's.
+    #[test]
+    fn member_variables_come_from_the_plain_fields() {
+        let mut c = Ctx::at(0);
+        let m = MemberFields {
+            id: 175_928_847_299_117_063,
+            username: "kim",
+            nick: None,
+            global_name: Some("Kim"),
+            member_avatar: None,
+            user_avatar: None,
+            joined: Some(5),
+        };
+        c.member(1, m);
+        assert_eq!(c.text["member.display_name"], "Kim");
+        assert_eq!(c.raw["member.joined_at"], "<t:5:R>");
+        assert!(c.raw["member.avatar"].starts_with("https://cdn.discordapp.com/embed/avatars/"));
+        let m = MemberFields {
+            id: 2,
+            username: "kim",
+            nick: Some("K"),
+            global_name: Some("Kim"),
+            member_avatar: Some("s".into()),
+            user_avatar: Some("u".into()),
+            joined: None,
+        };
+        c.member(1, m);
+        assert_eq!(c.text["member.display_name"], "K");
+        assert_eq!(
+            c.raw["member.avatar"],
+            "https://cdn.discordapp.com/guilds/1/users/2/avatars/s.png"
+        );
     }
 }
