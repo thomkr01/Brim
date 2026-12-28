@@ -102,7 +102,7 @@ async fn preview(
 }
 
 #[derive(Deserialize)]
-struct Save {
+pub(crate) struct Save {
     #[serde(default)]
     rule: Option<i64>,
     channel: Option<String>,
@@ -211,7 +211,7 @@ pub(crate) async fn check_channel(st: &AppState, guild: i64, channel: i64) -> Re
 }
 
 /// Adds or changes a schedule rule (Owner, Extra Owners, Trusted Admins).
-async fn save(
+pub(crate) async fn save(
     State(st): State<AppState>,
     s: Sess,
     Path((guild, id)): Path<(i64, i64)>,
@@ -224,7 +224,10 @@ async fn save(
         .as_deref()
         .and_then(|c| c.trim().parse().ok())
         .ok_or_else(|| ApiError::BadRequest("Choose a channel first.".into()))?;
-    check_channel(&st, guild, channel).await?;
+    // A rule that is off posts nothing: staff can switch it off when its channel is gone.
+    if b.enabled {
+        check_channel(&st, guild, channel).await?;
+    }
     let mut tx = st.db.begin().await?;
     let version = lock_message(&mut tx, guild, id, b.enabled, b.seen.as_deref(), false).await?;
     // A changed rule keeps its "every N minutes" anchor only when that is all that changed is not

@@ -55,7 +55,7 @@ async fn list(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64,
 }
 
 #[derive(Deserialize)]
-struct Save {
+pub(crate) struct Save {
     #[serde(default)]
     sticky: Option<i64>,
     channel: String,
@@ -82,7 +82,7 @@ async fn queue(st: &AppState, guild: i64, channel: i64) -> Result<(), ApiError> 
 }
 
 /// Adds or changes a sticky (Owner, Extra Owners, Trusted Admins).
-async fn save(
+pub(crate) async fn save(
     State(st): State<AppState>,
     s: Sess,
     Path((guild, id)): Path<(i64, i64)>,
@@ -98,7 +98,10 @@ async fn save(
             "the order is 1 to {PER_CHANNEL}"
         )));
     }
-    msgrules::check_channel(&st, guild, channel).await?;
+    // A sticky that is off posts nothing: staff can switch it off when its channel is gone.
+    if b.enabled {
+        msgrules::check_channel(&st, guild, channel).await?;
+    }
     let mut tx = st.db.begin().await?;
     sqlx::query("select pg_advisory_xact_lock(hashtext('sticky_msgs'), $1::int)")
         .bind((guild % i64::from(i32::MAX)) as i32)

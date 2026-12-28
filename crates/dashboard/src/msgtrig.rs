@@ -103,23 +103,26 @@ async fn save(
 ) -> Res {
     let level = api::require(&st, &s, guild, Level::Admin, false).await?;
     let spec = msgtrig::parse(&b.spec).map_err(ApiError::BadRequest)?;
-    for c in &spec.channels {
-        msgrules::check_channel(&st, guild, *c as i64).await?;
-    }
-    if !spec.roles.is_empty() {
-        let roles = embeds::discord(&st, Method::GET, &format!("/guilds/{guild}/roles"), None)
-            .await?
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        let here = |r: &u64| {
-            roles
-                .iter()
-                .any(|x| x["id"].as_str() == Some(&r.to_string()))
-        };
-        if let Some(bad) = spec.roles.iter().find(|r| !here(r)) {
-            return Err(ApiError::BadRequest(format!(
-                "the role with id {bad} is not in this server"
-            )));
+    // A rule that is off answers nothing: staff can switch it off when its channel or role is gone.
+    if b.enabled {
+        for c in &spec.channels {
+            msgrules::check_channel(&st, guild, *c as i64).await?;
+        }
+        if !spec.roles.is_empty() {
+            let roles = embeds::discord(&st, Method::GET, &format!("/guilds/{guild}/roles"), None)
+                .await?
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            let here = |r: &u64| {
+                roles
+                    .iter()
+                    .any(|x| x["id"].as_str() == Some(&r.to_string()))
+            };
+            if let Some(bad) = spec.roles.iter().find(|r| !here(r)) {
+                return Err(ApiError::BadRequest(format!(
+                    "the role with id {bad} is not in this server"
+                )));
+            }
         }
     }
     let stored = spec.to_json();
@@ -268,6 +271,43 @@ mod tests {
         schedule.commit().await.unwrap();
         let _ = trigger.await.unwrap().unwrap();
         for t in ["message_rules", "embeds", "dashboard_audit"] {
+            let q = sqlx::AssertSqlSafe(format!("delete from {t} where guild_id = $1"));
+            sqlx::query(q).bind(g).execute(&st.db).await.unwrap();
+        }
+    }
+
+    /// A rule can be switched off while Brim cannot use its channel or role, and not switched on.
+    #[tokio::test]
+    async fn a_rule_is_switched_off_without_its_channel() {
+        // The setup's Discord address answers nothing, so no channel or role can be checked.
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_100_000_950_000).await else {
+            return;
+        };
+        let id: i64 = sqlx::query_scalar(
+            "insert into embeds (guild_id, name, message, updated_by, saved_at) values ($1, 'a', '{}', 7, now()) returning id",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        for enabled in [false, true] {
+            let spec = json!({"channels": ["500"], "roles": ["9"], "words": [{"text": "hello"}]});
+            let b = serde_json::from_value(json!({"spec": spec, "enabled": enabled})).unwrap();
+            let r = save(State(st.clone()), s.clone(), Path((g, id)), Json(b)).await;
+            assert_eq!(r.is_ok(), !enabled, "trigger");
+            let spec = json!({"tz": "UTC", "lines": [{"kind": "daily", "time": "09:00"}]});
+            let b = json!({"channel": "500", "spec": spec, "enabled": enabled});
+            let b = serde_json::from_value(b).unwrap();
+            let r = msgrules::save(State(st.clone()), s.clone(), Path((g, id)), Json(b)).await;
+            assert_eq!(r.is_ok(), !enabled, "schedule");
+            let channel = if enabled { "501" } else { "500" };
+            let b = json!({"channel": channel, "position": 1, "enabled": enabled});
+            let b = serde_json::from_value(b).unwrap();
+            let r =
+                crate::msgsticky::save(State(st.clone()), s.clone(), Path((g, id)), Json(b)).await;
+            assert_eq!(r.is_ok(), !enabled, "sticky");
+        }
+        for t in ["message_rules", "sticky_msgs", "embeds", "dashboard_audit"] {
             let q = sqlx::AssertSqlSafe(format!("delete from {t} where guild_id = $1"));
             sqlx::query(q).bind(g).execute(&st.db).await.unwrap();
         }

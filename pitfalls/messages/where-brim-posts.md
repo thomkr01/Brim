@@ -12,6 +12,10 @@ Seen: dashboard server, Message Builder.
 
 Anyone who could set a topic could make Brim adopt their channel. *Avoid:* adopt a channel only by the id Brim stored; a topic is a label, never proof.
 
+### A rule could not be switched off when its channel was gone
+
+The On/Off switch saves through the route of an edit, and the schedule, trigger and sticky saves checked the channel (and the trigger's roles) also for a rule that was off. *Avoid:* check what a rule posts to only when it is saved as on. *Test:* `a_rule_is_switched_off_without_its_channel`.
+
 ### A stored id was trusted at use because it was checked at save.
 
 Log channels, the appeal channel, the dashboard's Lockdown Update post, the verification channel (anti-nuke invite back, verification retry invite), ticket categories and verification roles were checked to be in the server only when saved. An id saved before those checks (or written by another path) could post one server's logs or appeal answers into another server, make an invite there, or count another server's role as safe. *Avoid:* every send, invite, parent or role grant that uses a stored id checks at use that the object is in the same server: bot logs through `events::send` (error, no owner DM); dashboard logs through `Discord::post_log_with` (`private_channel_of`, which like the bot also refuses a channel a main role can read); invites and verification roles against `guild_info`; categories by the fetched channel's `guild_id`. A role or channel missing from the server's lists is not used.
