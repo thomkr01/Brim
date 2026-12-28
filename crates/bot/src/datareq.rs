@@ -474,6 +474,36 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_second_member_with_an_open_ticket_can_delete_too() {
+        let _turn = SWEEP.lock().await;
+        let Some(t) = crate::test_support::T::new(667).await else {
+            return;
+        };
+        let (g, pool) = (t.g(0).get() as i64, &t.app.pool);
+        let (me, other) = (t.base as i64 + 5, t.base as i64 + 6);
+        // A DM ticket and a panel ticket each.
+        t.exec(
+            "INSERT INTO tickets (guild_id, number, user_id, channel_id, source, panel) VALUES
+            ($1, 1, $1 * 10 + 1, $1 + 1, 'dm', NULL), ($1, 2, $1 * 10 + 2, $1 + 2, 'dm', NULL),
+            ($1, 3, $1 * 10 + 1, $1 + 3, 'panel', 'p'), ($1, 4, $1 * 10 + 2, $1 + 4, 'panel', 'p')",
+        )
+        .await;
+        sqlx::query("UPDATE tickets SET user_id = CASE WHEN number IN (1, 3) THEN $2 ELSE $3 END WHERE guild_id = $1")
+            .bind(g)
+            .bind(me)
+            .bind(other)
+            .execute(pool)
+            .await
+            .unwrap();
+        erase(pool, me).await.unwrap();
+        erase(pool, other).await.unwrap();
+        let gone = "SELECT count(*) FROM tickets WHERE guild_id = $1 AND user_id = 0";
+        assert_eq!(t.count(gone).await, 4);
+        t.exec("DELETE FROM tickets WHERE guild_id = $1").await;
+        t.cleanup().await;
+    }
+
     /// The whole path of an approved delete: the bot owner's approved request runs as the job,
     /// the file lists every row first, and after the job none of the member's rows is left. What
     /// they did in their own ticket goes with them, also from the newest ticket, which stays.

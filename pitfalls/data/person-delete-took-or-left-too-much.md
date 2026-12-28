@@ -31,3 +31,7 @@ A data delete keeps an open ticket and some cases with `user_id = 0`. `Id::new(0
 ### A person's own data request has no approver.
 
 A request runs at once as the person's decision (`by` = the person in the `data_request` job). The bot's job accepts that only for the same person; a job naming anyone else must be the bot owner, and the person's own failed request ends as failed so they can ask again. Logins and 2FA cannot be deleted by the bot's role, so they go through `forget_logins` (SECURITY DEFINER, granted to both roles). *Avoid:* never add a second place that deletes `dash_session` or `dash_totp` for a data deletion; call `forget_logins`. *Check:* `datareq` tests in core, bot and dashboard.
+
+### A second delete hit the unique index of the first
+
+A delete sets `user_id` to 0 on an open ticket, and the indexes of one open ticket per member counted 0 as a member. The second delete in a server rolled back on each try. *Avoid:* a unique index over a column that a delete sets to a shared value leaves that value out (migration 4369). *Test:* `a_second_member_with_an_open_ticket_can_delete_too`.
