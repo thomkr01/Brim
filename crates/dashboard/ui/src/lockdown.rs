@@ -640,7 +640,7 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
         // The cards below wait for the list: they showed first and then moved down when it came.
         {move || if !loaded.get() && !failed.get() {
             view! { <p class="loading wait-below"><Working /></p> }.into_any()
-        } else if rules.with(Vec::is_empty) {
+        } else if loaded.get() && rules.with(Vec::is_empty) {
             view! { <p class="card empty muted">"No Discord AutoMod rules found."</p> }.into_any()
         } else {
             ().into_any()
