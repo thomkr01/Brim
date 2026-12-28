@@ -1550,7 +1550,8 @@ pub(crate) async fn claim_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
             history(app, &g, None, &what).await;
             Ok(())
         }
-        Redrawn::NotEnded => Ok(()),
+        // NotAWinner: a redraw by hand took these places first.
+        Redrawn::NotEnded | Redrawn::NotAWinner => Ok(()),
         Redrawn::NoneLeft => {
             tell(&format!(
                 "Place {place} was not claimed, and no entrant is left who can win."
@@ -2361,6 +2362,8 @@ pub(crate) enum Redrawn {
     /// The new winners.
     Done(Vec<i64>),
     NotEnded,
+    /// None of the named members is a winner.
+    NotAWinner,
     /// No entrant left who can win.
     NoneLeft,
     /// Another draw saved first.
@@ -2387,7 +2390,7 @@ pub(crate) async fn redraw(app: &App, g: &Giveaway, places: &[i64], auto: bool) 
         false => replace.len(),
     };
     if want == 0 {
-        return Ok(Redrawn::NoneLeft);
+        return Ok(Redrawn::NotAWinner);
     }
     let (new, _) = draw(app, g, want).await?;
     if new.is_empty() {
@@ -3081,6 +3084,7 @@ async fn redraw_reply(
             return Ok(reply::say_line(app, gid, "reply.giveaway.rerolled", &vars).await);
         }
         Redrawn::NotEnded => "reply.giveaway.not_ended",
+        Redrawn::NotAWinner => "reply.giveaway.not_winner",
         Redrawn::NoneLeft => "reply.giveaway.none_left",
         Redrawn::Busy => "reply.giveaway.busy",
     };
@@ -3256,6 +3260,30 @@ async fn answer(app: &App, i: &Interaction, rest: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// A member who did not win is named as such, not as "nobody else can win".
+    #[tokio::test]
+    async fn a_redraw_of_a_member_who_did_not_win_says_so() {
+        let Some(t) = crate::test_support::T::new(37).await else {
+            return;
+        };
+        let g = t.base as i64;
+        t.exec("DELETE FROM giveaways WHERE guild_id = $1").await;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO giveaways (guild_id, channel_id, prize, created_by, winners, status, ends_at, ended_at, winner_ids)
+             VALUES ($1, 1, 'p', 1, 1, 'ended', now(), now(), '{7}') RETURNING id",
+        )
+        .bind(g)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        let gw = super::store::get(&t.app.pool, g, id)
+            .await
+            .unwrap()
+            .unwrap();
+        let did = super::redraw(&t.app, &gw, &[8], false).await.unwrap();
+        assert!(matches!(did, super::Redrawn::NotAWinner));
+        t.exec("DELETE FROM giveaways WHERE guild_id = $1").await;
+    }
 
     #[test]
     fn banner_link_needs_a_choice_and_an_https_dashboard() {

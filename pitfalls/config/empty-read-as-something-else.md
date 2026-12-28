@@ -12,6 +12,11 @@ Seen: dashboard server.
 
 The page saves a log event without a channel as a missing key, and the remake of a deleted log channel held back only `null` keys. One deleted event channel then moved every unset event to the new one. *Avoid:* treat a missing key and `null` alike, and write the test with the shape the page saves. Test: `setup_makes_deleted_log_channels_again`.
 
+### A member who did not win was read as nobody left to draw.
+
+`giveaway redraw` filtered the named members to the winners and read an empty list as "no other entrant can win".
+*Avoid:* an empty result of a filter on typed names gets its own answer (`Redrawn::NotAWinner`); test `a_redraw_of_a_member_who_did_not_win_says_so`.
+
 ### A missing `enabled` key was read as on.
 
 Overview's switches guessed their own defaults and showed Anti Nuke and Join Raid on for a server that never saved them, while the bot, the security score and the pages read them as off. The settings pages ringed cards red only when `enabled` was literally `false`, so a never-switched-on system showed no "Not in use" ring. *Avoid:* read a missing switch as the bot does (the schema default, off for every system). Never keep a second copy of a default in the UI.
