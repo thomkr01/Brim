@@ -30,6 +30,25 @@ const WARNED: [(&str, &str, &str); 2] = [
     ("joinraid", "warned_roles", "Join Raid and Voice Raid"),
 ];
 
+/// Each alert and ping list of the config that may name the Staff role: [`WARNED`] and the ticket
+/// ping lists.
+fn each_list(config: &mut Value, mut f: impl FnMut(&mut Value)) {
+    for (sec, key, _) in WARNED {
+        if let Some(list) = config.pointer_mut(&format!("/{sec}/{key}")) {
+            f(list);
+        }
+    }
+    if let Some(list) = config.pointer_mut("/tickets/ping_roles") {
+        f(list);
+    }
+    let panels = config.pointer_mut("/tickets/panels");
+    for panel in panels.and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(list) = panel.get_mut("ping_roles") {
+            f(list);
+        }
+    }
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/guilds/{guild}/staff-role", get(state).post(set))
 }
@@ -212,10 +231,7 @@ async fn unfit(
     }
     // The alert and ping lists may name it already: that is what the role is for.
     let mut rest = config.clone();
-    for (sec, key, _) in WARNED {
-        rest[sec][key] = json!([]);
-    }
-    rest["tickets"]["ping_roles"] = json!([]);
+    each_list(&mut rest, |list| *list = json!([]));
     if let Some(page) = crate::channels::used_by(&rest, role) {
         return Ok(Some(format!("{page} uses it already")));
     }
@@ -586,7 +602,7 @@ pub(crate) async fn levels_again(st: &AppState, s: &Sess, guild: i64, config: &V
     Ok(Json(json!({"ok": true})))
 }
 
-/// The Fix: makes a new Staff role (decision 7) and points the row and the alert lists to it.
+/// The Fix: makes a new Staff role (decision 7) and points the row and the alert and ping lists to it.
 /// Owner and Extra Owners only, as every Staff role change.
 pub(crate) async fn make_again(st: &AppState, s: &Sess, guild: i64, level: Level) -> Res {
     if level < Level::Owner {
@@ -627,13 +643,13 @@ pub(crate) async fn make_again(st: &AppState, s: &Sess, guild: i64, level: Level
         }
         return Err(ApiError::Conflict(cur));
     }
-    for (sec, key, _) in WARNED {
-        for v in config[sec][key].as_array_mut().into_iter().flatten() {
+    each_list(&mut config, |list| {
+        for v in list.as_array_mut().into_iter().flatten() {
             if v.as_str() == Some(&old.to_string()) {
                 *v = json!(new.to_string());
             }
         }
-    }
+    });
     let version = store::commit(&mut tx, guild, cur, &config, s.user_id).await?;
     tx.commit().await?;
     log_by(
@@ -964,6 +980,53 @@ mod tests {
                 && delete.is_some()
                 && strip < delete,
             "{calls:?}"
+        );
+    }
+
+    /// The Staff role made again takes the place of the old one in every alert and ping list.
+    #[tokio::test]
+    async fn a_new_staff_role_takes_the_place_of_the_old_in_every_list() {
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_969_000_000).await else {
+            return;
+        };
+        let mock = Router::new()
+            .route(
+                "/guilds/{g}/roles",
+                get(move || async move {
+                    Json(json!([{"id": g.to_string(), "name": "@everyone", "permissions": "0", "position": 0}]))
+                })
+                .post(|| async { Json(json!({"id": "1001"})) }),
+            )
+            .route("/users/@me", get(|| async { Json(json!({"id": "7"})) }))
+            .route("/guilds/{g}/members/{u}", get(|| async { Json(json!({"roles": []})) }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, mock).await });
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+        sqlx::query("insert into level_roles (guild_id, level, role_id, made) values ($1, 'staff', 1000, true)")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let lists = json!({
+            "panic": {"warned_roles": ["1000"]},
+            "tickets": {"ping_roles": ["1000", "6"], "panels": [{"ping_roles": ["1000"]}]},
+        });
+        let mut tx = st.db.begin().await.unwrap();
+        crate::store::commit(&mut tx, g, 0, &lists, s.user_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let _ = super::make_again(&st, &s, g, crate::access::Level::Owner)
+            .await
+            .unwrap();
+        let (_, config) = crate::store::current(&st.db, g).await.unwrap();
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+        assert_eq!(config["panic"]["warned_roles"], json!(["1001"]));
+        assert_eq!(config["tickets"]["ping_roles"], json!(["1001", "6"]));
+        assert_eq!(
+            config["tickets"]["panels"][0]["ping_roles"],
+            json!(["1001"])
         );
     }
 

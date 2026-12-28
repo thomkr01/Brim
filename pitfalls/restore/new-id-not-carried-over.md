@@ -52,6 +52,10 @@ Discord takes a deleted role out of every channel and sends no event for the cha
 
 Only running giveaways moved to the new ids. A redraw, or a draw that waited, gave the deleted role and posted in the deleted channel. *Avoid:* an ended row is still used: move it too (`relink_roles`, `move_ended`). *Check:* the test of `relink_roles` on the extras in crates/core/src/giveaways.rs.
 
+### A Staff role made again dropped out of the ticket ping lists
+
+The Fix moved the alert lists to the new id but not `tickets.ping_roles` and the panels' lists, so new tickets pinged nobody for it. *Avoid:* one walk over every list that may name the role (`each_list`, staff_role.rs), used by the Fix and by the check of a picked role. *Check:* `a_new_staff_role_takes_the_place_of_the_old_in_every_list`.
+
 ### Sticky roles and waiting main role restores kept the old role id.
 
 A role made again was not moved in `member_roles` or in `restore_main_roles` jobs, whose ids are JSON numbers that the text swap does not touch. The member never got the new role.
