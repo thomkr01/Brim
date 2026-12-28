@@ -1828,6 +1828,17 @@ pub(crate) async fn channel_gone(app: &App, gid: Id<GuildMarker>, kind: &LockKin
         r?;
         forget_timers(app, gid, kind).await;
     }
+    forget_updates(app, gid).await
+}
+
+/// `lock ... update` texts end with the last lock, so a later lock does not post them again.
+async fn forget_updates(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    if active(app, gid).await?.is_empty() {
+        sqlx::query("DELETE FROM lock_updates WHERE guild_id=$1")
+            .bind(gid.get() as i64)
+            .execute(&app.pool)
+            .await?;
+    }
     Ok(())
 }
 
@@ -2018,12 +2029,7 @@ async fn lift(
         }
     }
     if lifted > 0 {
-        if active(app, gid).await?.is_empty() {
-            sqlx::query("DELETE FROM lock_updates WHERE guild_id=$1")
-                .bind(gid.get() as i64)
-                .execute(&app.pool)
-                .await?;
-        }
+        forget_updates(app, gid).await?;
         // A later try unlocks the server when nothing is left and no new lock is on.
         if !later || (!some_left && holding(app, gid).await?.is_empty()) {
             announce(app, gid, state_log(true)).await;
@@ -2541,6 +2547,32 @@ mod exact_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A deleted locked channel ends its lock, and with the last lock its update texts.
+    #[tokio::test]
+    async fn a_deleted_channel_takes_the_lock_updates_with_the_last_lock() {
+        let Some(t) = crate::test_support::T::new(122).await else {
+            return;
+        };
+        let gid = t.g(0);
+        t.server_config(0, t.owner(), serde_json::json!({})).await;
+        t.set(|m| m.gone_channels.push(5));
+        let lock = Snapshot {
+            kind: Some(LockKind::Channel(5)),
+            ..Default::default()
+        };
+        store::save_lock(&t.app.pool, gid.get(), &lock)
+            .await
+            .unwrap();
+        t.exec("INSERT INTO lock_updates (guild_id, author_id, message) VALUES ($1, 2, 'old')")
+            .await;
+        channel_gone(&t.app, gid, &LockKind::Channel(5))
+            .await
+            .unwrap();
+        let left = "SELECT count(*) FROM lock_updates WHERE guild_id = $1";
+        assert_eq!(t.count(left).await, 0);
+        t.cleanup().await;
+    }
 
     /// No DB needed, so CI catches a twilight upgrade that drops the vendored patch: a role read
     /// from Discord keeps bits twilight does not know (1<<48, Set Voice Channel Status).

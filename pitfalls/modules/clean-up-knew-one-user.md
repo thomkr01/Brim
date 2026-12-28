@@ -16,3 +16,7 @@ Seen: other modules.
 ### A winner role was taken away while a later win still held it.
 
 A member who won the same winner role in two giveaways lost it when the first role time ended, and a second win while they still had the role queued no removal (the role counted as "had before"). *Avoid:* a due role removal skips while another removal for the same member and role waits in the future (`giveaways::role_off_waits`), and a win for a member who has the role adds its own removal when one waits. The member keeps the role until the latest role end time. The running job is due, so it never counts itself; a test that calls the job must make its row due first.
+
+### Lock updates of a deleted channel came back with the next lock.
+
+Only the unlock deleted `lock_updates`; a lock that ended because its channel was deleted left them, and the next lock posted them again. *Avoid:* every path that ends a lock runs the same end step (`lockdown::forget_updates`). Test: `a_deleted_channel_takes_the_lock_updates_with_the_last_lock`.
