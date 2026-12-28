@@ -12,6 +12,10 @@ Seen: moderation, tickets.
 
 Failed closes were only logged, and `metrics::serve` returned on the first `accept` error (EMFILE). *Avoid:* a bulk action reports "closed X of Y" (`tickets::close_all`, after a Yes/No through `confirm`) and does not delete the channel that holds its own answer; an answer to a message that may be gone is best effort, never `?`; a long-lived listener logs an accept error and goes on, with a cap on parallel answers.
 
+### `tshoot lockdown` that failed part way logged no change.
+
+A refused role edit returned at once, before the log with the old permissions, and a second run skips the roles that comply. *Avoid:* stop the loop, send the log, then return the error. Test: `a_lockdown_check_that_fails_part_way_logs_its_changes`.
+
 ### A command with no valid target said it succeeded.
 
 `t!warn @role` resolved no member and still replied "All members were warned!". *Avoid:* the shared target loop in `commands.rs` returns early with no targets and asks for a member when no name failed (a failed name was already answered). It is the one loop every mod command uses.

@@ -1212,8 +1212,8 @@ async fn tshoot_lockdown(app: &App, gid: Id<GuildMarker>, by: Id<UserMarker>) ->
         r => r.iter().map(|r| r.get()).collect(),
     };
     let staff = brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64).await?;
-    let mut tweaked = 0;
     let mut changed: Vec<String> = Vec::new();
+    let mut failed = None;
     for r in crate::hierarchy::ranked(gid, app.http.roles(gid).await?.models().await?) {
         let id = r.id.get();
         if r.managed
@@ -1229,11 +1229,15 @@ async fn tshoot_lockdown(app: &App, gid: Id<GuildMarker>, by: Id<UserMarker>) ->
             p & !BITS
         };
         if want != p {
-            app.http
+            let edit = app
+                .http
                 .update_role(gid, r.id)
                 .permissions(Permissions::from_bits_retain(want))
-                .await?;
-            tweaked += 1;
+                .await;
+            if let Err(e) = edit {
+                failed = Some(e);
+                break;
+            }
             let what = if want & BITS != 0 { "given" } else { "taken" };
             changed.push(format!(
                 "<@&{id}>: View Channel and Send Messages {what} (permissions were `{p}`)"
@@ -1241,6 +1245,7 @@ async fn tshoot_lockdown(app: &App, gid: Id<GuildMarker>, by: Id<UserMarker>) ->
         }
     }
     app.invalidate_guild(gid);
+    let tweaked = changed.len();
     // The old values in the log, so each change can be put back by hand.
     if !changed.is_empty() {
         let log = Log::new("Lockdown Check Fixed", BLUE)
@@ -1251,6 +1256,9 @@ async fn tshoot_lockdown(app: &App, gid: Id<GuildMarker>, by: Id<UserMarker>) ->
         {
             tracing::warn!(?e, "logging tshoot lockdown failed");
         }
+    }
+    if let Some(e) = failed {
+        return Err(e.into());
     }
     Ok(tshoot_embed(
         &match tweaked {
@@ -1728,6 +1736,37 @@ mod tests {
             .filter(|w| !reached(w))
             .collect();
         assert_eq!(lost, Vec::<&str>::new());
+    }
+
+    /// A role Discord refuses part way: the log still says what was changed before it.
+    #[tokio::test]
+    async fn a_lockdown_check_that_fails_part_way_logs_its_changes() {
+        let Some(t) = crate::test_support::T::new(873).await else {
+            return;
+        };
+        let gid = t.g(0);
+        let g = gid.get();
+        t.server_config(
+            0,
+            t.owner(),
+            serde_json::json!({"logging": {"fallback": "55"}}),
+        )
+        .await;
+        t.cache_channels(0, &[]);
+        t.app
+            .log_public
+            .lock()
+            .unwrap()
+            .insert((gid, Id::new(55)), (false, std::time::Instant::now()));
+        t.set(|m| {
+            m.roles
+                .insert(g, vec![(g, false, 0, 0), (21, false, 3072, 1)]);
+            m.fail_after = Some((format!("PATCH /guilds/{g}/roles/"), 1));
+        });
+        let r = tshoot_lockdown(&t.app, gid, Id::new(t.owner())).await;
+        assert!(r.is_err());
+        assert_eq!(t.calls("Lockdown Check Fixed"), 1);
+        t.cleanup().await;
     }
 
     /// The command lists agree: every prefix command the bot answers and every slash command it
