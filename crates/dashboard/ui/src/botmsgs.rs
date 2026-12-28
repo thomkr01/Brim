@@ -260,6 +260,8 @@ pub fn BotMessages(
     let ed = Editor::new(cur, g, true);
     let (message_tab, preview_tab, pop_view) = ed.views();
     on_cleanup(|| crate::msgparts::set_bot_vars(&[]));
+    // The first read failed: the loading sign goes.
+    let failed = RwSignal::new(false);
     let load = move || {
         spawn_local(async move {
             let r = api("GET", &base(), None).await;
@@ -280,7 +282,10 @@ pub fn BotMessages(
                     }
                     rows.set(Some(list))
                 }
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    failed.set(true);
+                    msg.err(e)
+                }
             }
         })
     };
@@ -565,6 +570,9 @@ pub fn BotMessages(
     };
     let list = move || {
         let Some(all) = rows.get() else {
+            if failed.get() {
+                return view! { <p class="muted">"Could not be loaded. Reload the page to try again."</p> }.into_any();
+            }
             return view! { <p><Working /></p> }.into_any();
         };
         let edited = all.iter().filter(|r| r["message"].is_object()).count();

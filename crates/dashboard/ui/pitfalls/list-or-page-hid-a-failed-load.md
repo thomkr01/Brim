@@ -20,6 +20,10 @@ Seen: web app.
 
 The empty text showed when the list was empty, also when it was never read. *Avoid:* show an empty text only after a good answer. Test: none, it needs a browser.
 
+### Parts of pages kept the loading sign after a failed read
+
+Default messages, Statistics, "Secure my account", the Staff role card, the message preview and Channel Setup showed an error toast and then loaded for ever. *Avoid:* every place that shows a loading sign has a branch for a failed read. Test: none, it needs a browser.
+
 ### The Forms page showed only the error of the channel names
 
 A failed read of channels and roles took the place of the whole page, or the next good read cleared it. *Avoid:* an error of a part goes to the toast; `failed` is for the read the page cannot show without. Test: none, it needs a browser.

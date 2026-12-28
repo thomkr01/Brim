@@ -25,6 +25,7 @@ pub fn SecureAccount(me: Signal<Option<Value>>) -> impl IntoView {
     let done = RwSignal::new(None::<Value>);
     let busy = RwSignal::new(false);
     let (msg, need) = (Msg::default(), step_up());
+    let failed = RwSignal::new(false);
     Effect::new(move |_| {
         if owner() {
             spawn_local(async move {
@@ -34,7 +35,10 @@ pub fn SecureAccount(me: Signal<Option<Value>>) -> impl IntoView {
                 }
                 match r {
                     Ok(v) => state.set(Some(v)),
-                    Err(e) => msg.err(e),
+                    Err(e) => {
+                        failed.set(true);
+                        msg.err(e)
+                    }
                 }
             })
         }
@@ -90,6 +94,7 @@ pub fn SecureAccount(me: Signal<Option<Value>>) -> impl IntoView {
                     </ul>
                     <p class="muted">"Your dashboard 2FA and the Rescue Key stay as they are."<Tip text="It needs your dashboard 2FA and the Rescue Key of a server where you hold the Owner level, made after you became its owner, with the code of that key's own entry in your authenticator (\"Brim Rescue\"). The page finds the server from the key." /></p>
                     {move || match state.get() {
+                        None if failed.get() => view! { <p class="muted">"Could not be loaded. Reload the page to try again."</p> }.into_any(),
                         None => view! { <p><Working /></p> }.into_any(),
                         Some(s) if s["totp"] != true => view! { <p class="err">"You have no dashboard 2FA, so the button is off. Use the SSH steps in DEPLOY.md section 9 (Stolen Discord account) instead."</p> }.into_any(),
                         Some(s) if s["has_key"] != true => view! { <p class="err">"You have no Rescue Key that works here, so the button is off. Make one on a server you own (Auto Setup, the Rescue Key step), or use the SSH steps in DEPLOY.md section 9, which need no key."</p> }.into_any(),

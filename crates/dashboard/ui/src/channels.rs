@@ -587,6 +587,7 @@ async fn api_post(path: String) -> Result<Value, String> {
 pub fn ChannelSetup(guild: String) -> impl IntoView {
     let data = RwSignal::new(Value::Null);
     let denied = RwSignal::new(false);
+    let failed = RwSignal::new(false);
     let dc = RwSignal::new(Value::Null);
     let sel = RwSignal::new(None::<String>);
     // (id, true when the name is edited in the right panel rather than in the tree)
@@ -621,7 +622,10 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 Ok(v) => adopt(v),
                 // A permit holder of Edit in Discord only: the card above the page is theirs.
                 Err(e) if e.contains("insufficient dashboard access") => denied.set(true),
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    failed.set(true);
+                    msg.err(e)
+                }
             }
             if let Ok(d) = d {
                 dc.set(d);
@@ -1561,7 +1565,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                         <AddButton label="Add" attr:aria-label="add it" attr:disabled=move || data.with(Value::is_null) on:click=move |_| { if let Some(k) = kind_pick.get_untracked().and_then(|s| s.value().parse().ok()) { create(k) } } /></span>
                     </div>
                     <p class="muted">"Drag any row to move it. On a phone, drag the three lines."</p>
-                    {move || if data.with(Value::is_null) { view! { <p class="loading"><Working /></p> }.into_any() } else { rows().into_any() }}
+                    {move || if !data.with(Value::is_null) { rows().into_any() } else if failed.get() { view! { <p class="muted">"Could not be loaded. Reload the page to try again."</p> }.into_any() } else { view! { <p class="loading"><Working /></p> }.into_any() }}
                 </div>
                 {panel}
             </div>

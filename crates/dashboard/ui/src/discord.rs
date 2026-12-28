@@ -304,6 +304,7 @@ pub fn MessagePreview(
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     let copy = RwSignal::new(Value::Null);
+    let failed = RwSignal::new(false);
     if message.is_none() {
         let g = guild.clone();
         let turn = StoredValue::new(0u32);
@@ -318,9 +319,11 @@ pub fn MessagePreview(
             let me = turn.get_value() + 1;
             turn.set_value(me);
             leptos::task::spawn_local(async move {
-                if let Ok(v) = crate::common::api("GET", &url, None).await {
-                    if turn.try_get_value() == Some(me) {
-                        copy.try_set(v);
+                let r = crate::common::api("GET", &url, None).await;
+                if turn.try_get_value() == Some(me) {
+                    match r {
+                        Ok(v) => _ = copy.try_set(v),
+                        Err(_) => _ = failed.try_set(true),
                     }
                 }
             });
@@ -343,6 +346,9 @@ pub fn MessagePreview(
             {move || {
                 let (m, added) = shown();
                 if m.is_null() {
+                    if failed.get() {
+                        return view! { <p class="muted">"The preview could not be loaded. Reload the page to try again."</p> }.into_any();
+                    }
                     return view! { <p class="loading"><crate::common::Working /></p> }.into_any();
                 }
                 let said = note.map(|n| n.get()).filter(|n| !n.is_empty());

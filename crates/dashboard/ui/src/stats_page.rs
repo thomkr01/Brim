@@ -701,15 +701,22 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
 #[component]
 pub fn Recent(guild: String) -> impl IntoView {
     let (rows, msg) = (RwSignal::new(None::<Vec<Value>>), Msg::default());
+    let failed = RwSignal::new(false);
     let path = format!("/api/guilds/{guild}/stats/recent");
     spawn_local(async move {
         match api("GET", &path, None).await {
             Ok(v) => _ = rows.try_set(v.as_array().cloned()),
-            Err(e) => msg.err(e),
+            Err(e) => {
+                failed.try_set(true);
+                msg.err(e)
+            }
         }
     });
     let list = move || {
         let Some(rows) = rows.get() else {
+            if failed.get() {
+                return view! { <p class="muted">"Could not be loaded. Reload the page to try again."</p> }.into_any();
+            }
             return view! { <p><Working /></p> }.into_any();
         };
         if rows.is_empty() {

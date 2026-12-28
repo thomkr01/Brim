@@ -409,6 +409,7 @@ pub fn StaffRole(
     let pick = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let (msg, need) = (Msg::default(), step_up());
+    let failed = RwSignal::new(false);
     let load = {
         let g = guild.clone();
         move || {
@@ -418,6 +419,7 @@ pub fn StaffRole(
                     Ok(v) => _ = state.try_set(Some(v)),
                     // The page may be gone after the await (pitfalls/signal-read-after-the-page-is-gone.md).
                     Err(e) if !msg.text_disposed() => {
+                        failed.try_set(true);
                         msg.err(format!("The Staff role could not be loaded: {e}"))
                     }
                     Err(_) => {}
@@ -553,6 +555,7 @@ pub fn StaffRole(
             </div>
             <p class="muted">"Brim gives this role to all staff and takes it from everyone else. It gives no rights. Staff are the Owner, Extra Owners, Trusted Admins and every permit from Moderators up."</p>
             {move || match state.get() {
+                None if failed.get() => view! { <p class="muted">"Could not be loaded. Reload the page to try again."</p> }.into_any(),
                 None => view! { <p role="status"><Working /></p> }.into_any(),
                 Some(v) if v["on"] == true => {
                     let id = v["role"].as_str().unwrap_or("").to_string();
