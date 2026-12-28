@@ -211,6 +211,15 @@ pub(crate) async fn erase(pool: &sqlx::PgPool, user: i64) -> Result<Value> {
             out.insert(format!("{}.{}", p.table, p.col), json!(n));
         }
     }
+    // The staff roles of the lists the person left come off them now, not at their next update.
+    let left: Vec<i64> = sqlx::query_scalar("SELECT guild_id FROM permit_strip WHERE user_id = $1")
+        .bind(user)
+        .fetch_all(&mut *tx)
+        .await?;
+    let now = crate::app::now_secs();
+    for guild in left {
+        brim_core::jobs::enqueue_once(&mut *tx, guild, "permit_sync", now).await?;
+    }
     for q in persondata::ANONYMIZE {
         sqlx::query(*q).bind(user).execute(&mut *tx).await?;
     }
@@ -238,6 +247,26 @@ mod tests {
     /// `sweep_kept` covers every server, so two tests sweeping at once lock each other's rows
     /// (deadlock in CI); the tests that sweep take turns.
     static SWEEP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// The staff role of a deleted person comes off them at once.
+    #[tokio::test]
+    async fn a_delete_of_a_staff_member_queues_the_permit_sync() {
+        let Some(t) = crate::test_support::T::new(755).await else {
+            return;
+        };
+        let (g, user) = (t.g(0).get() as i64, t.base as i64 + 5);
+        t.exec("DELETE FROM scheduled_jobs WHERE guild_id = $1")
+            .await;
+        sqlx::query("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, $2)")
+            .bind(g)
+            .bind(user)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        erase(&t.app.pool, user).await.unwrap();
+        assert_eq!(t.take("permit_sync").await.len(), 1);
+        t.cleanup().await;
+    }
 
     /// Every listed table and column exists, and a delete leaves the kept places and others' rows.
     #[tokio::test]

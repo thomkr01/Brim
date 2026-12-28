@@ -3,9 +3,9 @@
 //! dashboard; the dashboard shows the bot owner these counts first.
 //!
 //! Only data about the person as a member is deleted. Kept, and shown to them: the Raider List (it
-//! has its own appeal), appeal and report blacklists (they stop abuse), staff lists (changed on the
-//! Permits page) and a live quarantine (it ends with its release). What the person did as staff
-//! (cases they gave, notes they wrote) is neither shown nor deleted here.
+//! has its own appeal), appeal and report blacklists (they stop abuse) and a live quarantine (it
+//! ends with its release). What the person did as staff (cases they gave, notes they wrote) is
+//! neither shown nor deleted here.
 
 /// One table: `col` holds the person's user id.
 pub struct Place {
