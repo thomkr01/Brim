@@ -531,7 +531,7 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
                     <div class="row"><h2>{format!("#{case_no} {kind}")}</h2><span class="chip" class:ok=active>{if active { "Active" } else { "Closed" }}</span><span class="sp"></span>
                         <span class="caseacts">
                         <button on:click=move |_| { let start = start.clone(); if !editing.get_untracked() { case_editor.close(move || { case_start.set_value((start.clone(), active)); reason.set(start); open.set(active); editing.set(true) }) } }>"Edit"</button>
-                        {lift_button(g.get_value(), &kind, active, s(&c["user_id"]), (busy, msg, need), || ())}
+                        {lift_button(g.get_value(), &kind, active, s(&c["user_id"]), Some(case_no), (busy, msg, need), || ())}
                         {(rank >= 3 && !matches!(kind.as_str(), "purge" | "slowmode")).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| { ask(Ask::new("Reset this member's strikes?").text("The strike count of this member goes back to none. Their cases stay.").yes("Reset"), move |_| post("/strikes/clear".into(), json!({}), |_, _| ())) }>"Reset strikes"</button> })}
                         {(rank >= 3).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| { ask(Ask::new("Delete this case for good?").text("Its proofs and its history go with it.").yes("Delete").danger(), move |_| { let (url, to) = (format!("{}/delete", base.get_value()), back.get_value()); run_act(guard(busy, async move { api("POST", &url, Some(json!({}))).await }), msg, need, move |_| { let _ = window().location().set_hash(&to); }) }) }>"Delete"</button> })}
                         </span>
@@ -609,11 +609,13 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
 
 /// Unban on an open ban case, Release on an open quarantine case. The bot does it with the same
 /// `unban` or `unquarantine` as the command; a refusal goes to the mod log. `done` runs once the bot has the job.
+/// The case page names its `case`, so the server refuses one that no longer holds the member.
 fn lift_button(
     guild: String,
     kind: &str,
     active: bool,
     user: String,
+    case: Option<i64>,
     (busy, msg, need): (RwSignal<bool>, Msg, RwSignal<bool>),
     done: impl Fn() + Copy + 'static,
 ) -> Option<impl IntoView> {
@@ -632,7 +634,7 @@ fn lift_button(
                 move |_| {
                     let url = format!("/api/guilds/{g}/members/{u}/lift");
                     run_act(
-                        or_read(guard(busy, async move { api("POST", &url, Some(json!({"what": what}))).await }), msg, done),
+                        or_read(guard(busy, async move { api("POST", &url, Some(json!({"what": what, "case": case}))).await }), msg, done),
                         msg,
                         need,
                         move |_| {
@@ -1539,7 +1541,7 @@ pub fn QuarantineList(guild: String) -> impl IntoView {
                     {if releasing {
                         view! { <span class="muted">"Releasing…"</span> }.into_any()
                     } else {
-                        lift_button(g.get_value(), "quarantine", true, user, (busy, msg, need), load).into_any()
+                        lift_button(g.get_value(), "quarantine", true, user, None, (busy, msg, need), load).into_any()
                     }}
                 </div> }
             }

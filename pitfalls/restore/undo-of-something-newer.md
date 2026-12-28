@@ -16,6 +16,10 @@ O → X → Y → Z: the first run read two renames and restored O, then the row
 
 `guard_perms` restored the entry's old permissions on a role or channel overwrite without looking at the current value, so a replayed or slow entry could undo a later, correct change. *Avoid:* before the undo it reads the role (`http.roles`) or the overwrite (the channel) live; when the current value is no longer the entry's new value it skips the undo and logs that. Anti-nuke on or off. `guard_lock` sets back to the lock's snapshot, which is meant to win, so it has no such check.
 
+### A lift button of an old case lifted a later punishment
+
+The case page's "Unban" and "Release" sent only the member, so the button of an old, still open case lifted a later ban or quarantine. The mod log button of the same case refused. *Avoid:* a button that belongs to a case sends the case number, and the server asks `cases::not_current` before it lifts. *Check:* `a_case_that_no_longer_holds_the_member_lifts_nothing`.
+
 ### A lift in the Discord app left the job of the older punishment
 
 Only Brim's own unban and untimeout dropped the waiting `unban` or `timeout_renew` job. Staff who did it in the Discord app got the timeout back at the next renewal, and a later ban by hand was lifted by the old job.

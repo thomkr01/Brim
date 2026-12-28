@@ -159,6 +159,8 @@ async fn standing(
 #[derive(Deserialize)]
 struct LiftBody {
     what: String,
+    /// The case whose page the press came from. The Quarantined list sends none.
+    case: Option<i32>,
     #[serde(default)]
     reason: String,
 }
@@ -185,6 +187,14 @@ async fn lift(
     let user = user_id(&user)?;
     subject_guard(&st, &s, level, guild, Some(user)).await?;
     unlocked(&st, &s, guild).await?;
+    // The mod log button's rule: an old case's button lifts no later punishment.
+    if let Some(n) = b.case {
+        if let Some(why) = cases::not_current(&st.db, guild, n).await? {
+            return Err(ApiError::BadRequest(format!(
+                "Case #{n} is not what holds this member now: {why}. Nothing was lifted."
+            )));
+        }
+    }
     if lifts_waiting(&st, guild).await?.contains(&user.to_string()) {
         return Err(ApiError::BadRequest(
             "Brim is already doing this for that member.".into(),
@@ -1870,6 +1880,38 @@ mod tests {
         assert_eq!(done, 1);
         let r = case_strikes_clear(State(st.clone()), s, Path((g, 2))).await;
         assert!(matches!(r, Err(ApiError::NotFound)), "{r:?}");
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+    }
+
+    /// Unban on the page of an old or ended ban lifts nothing. The Quarantined list sends no case.
+    #[tokio::test]
+    async fn a_case_that_no_longer_holds_the_member_lifts_nothing() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_895_900_000).await else {
+            return;
+        };
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+        sqlx::query(
+            "insert into cases (guild_id, case_no, kind, user_id, mod_id, duration_s, created_at) values
+             ($1, 1, 'ban', 5, 6, null, now()), ($1, 2, 'unban', 5, 6, null, now()),
+             ($1, 3, 'ban', 5, 6, null, now()), ($1, 4, 'ban', 8, 6, 60, now() - interval '1 hour')",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let press = |user: &str, body: Value| {
+            let body = Json(serde_json::from_value(body).unwrap());
+            lift(State(st.clone()), s.clone(), Path((g, user.into())), body)
+        };
+        for (user, case, why) in [("5", 1, "case #3 came after it"), ("8", 4, "it has ended")] {
+            let r = press(user, json!({"what": "unban", "case": case})).await;
+            assert!(format!("{r:?}").contains(why), "{r:?}");
+        }
+        assert!(lifts_waiting(&st, g).await.unwrap().is_empty());
+        let r = press("5", json!({"what": "unban", "case": 3})).await;
+        assert!(r.is_ok(), "{r:?}");
+        let r = press("8", json!({"what": "unban"})).await;
+        assert!(r.is_ok(), "{r:?}");
         brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 
