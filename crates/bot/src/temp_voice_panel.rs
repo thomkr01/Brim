@@ -641,9 +641,11 @@ async fn change_access(
             skip = skip || crate::antinuke::quarantined(app, gid, *u).await?;
         } else {
             // A permit holder, Owner, Extra Owner or Trusted Admin is never removed.
-            skip = skip
-                || app.level(gid, app.guild_info(gid).await?.owner, *u).await?
-                    != brim_core::permits::Level::None;
+            skip = skip || {
+                let guild_owner = app.guild_info(gid).await?.owner;
+                let level = app.level_of(gid, guild_owner, *u, member.as_ref()).await?;
+                level != brim_core::permits::Level::None
+            };
         }
         if skip {
             skipped = true;

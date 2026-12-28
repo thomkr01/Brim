@@ -188,9 +188,10 @@ async fn entry_of_member(
     all.retain(|u| *u != app.me.get());
     for u in all.into_iter().rev().take(ENTRIES).map(Id::new) {
         let member = crate::http_err::member(&app.http, gid, u).await?;
-        if member.is_some_and(|m| !m.user.bot)
-            && app.level(gid, info.owner, u).await? == brim_core::permits::Level::None
-        {
+        let Some(m) = member.filter(|m| !m.user.bot) else {
+            continue;
+        };
+        if app.level_of(gid, info.owner, u, Some(&m)).await? == brim_core::permits::Level::None {
             return Ok(true);
         }
     }
