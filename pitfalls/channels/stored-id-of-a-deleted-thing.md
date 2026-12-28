@@ -25,6 +25,10 @@ Nothing noticed a catch channel deleted in Discord: no Overview row and no fix, 
 
 `panel::open` and `public::ensure` used the saved category id as is, so after staff deleted it every create failed with a vague error. *Avoid:* as in "A saved id can point at something deleted": `tickets::channel_live` (cache, then Discord, only 10003 is gone) before using a panel category, else the ticket category through `ensure_category`, which `public::ensure` also calls.
 
+### A deleted voice category got no Overview row
+
+The create channel's picked category can be deleted in Discord. Each new channel then named it, Discord refused each one, and only the temporary voice log said so: the general "gone" row leaves voice picks to the voice rows, and those looked only at a full category. *Avoid:* a row that takes a setting over from the "gone" row reports each id of that setting. Test: `rows_name_a_gone_create_channel_and_a_full_category`.
+
 ### A new Ticket category setting left every open DM ticket without relay and commands.
 
 `ticket_here` took a DM row only when the channel sat in today's category, so a saved setting decided what an existing channel is. *Avoid:* the ticket's row decides; an in-memory set of open ticket channels keeps other messages free of a query (`may_be_ticket`). Test: `a_dm_ticket_stays_one_when_the_ticket_category_changes`.

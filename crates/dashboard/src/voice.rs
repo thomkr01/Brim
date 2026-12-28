@@ -10,7 +10,7 @@ use brim_antinuke::{
 use brim_core::temp_voice::{VoiceCfg, CATEGORY_CAP};
 use serde_json::Value;
 
-/// A create channel that was deleted, and a category with no room for more channels.
+/// A create channel or a picked category that was deleted, and a category with no room for more channels.
 /// An empty channel list is a failed read, never a server without channels.
 pub(crate) fn overview_check(config: &Value, chans: &[ChannelImg]) -> Vec<Check> {
     let cfg: VoiceCfg = serde_json::from_value(config["voice"].clone()).unwrap_or_default();
@@ -30,6 +30,21 @@ pub(crate) fn overview_check(config: &Value, chans: &[ChannelImg]) -> Vec<Check>
             severity: Severity::Warn,
             title: "A voice create channel was deleted",
             detail: "Members cannot join it to get a channel of their own. The Fix takes it off the list; pick another create channel on the Temporary channels page.".into(),
+            fix: Some(fix()),
+            steps: vec![],
+        });
+    }
+    // A picked category that was deleted: the new channel names it, so Discord refuses each one.
+    let no_category = cfg.creators.iter().any(|c| {
+        c.channel.is_some_and(|x| live(x.get()).is_some())
+            && c.category.is_some_and(|a| live(a.get()).is_none())
+    });
+    if no_category {
+        rows.push(Check {
+            id: "voice_category_gone".into(),
+            severity: Severity::Warn,
+            title: "A voice category was deleted",
+            detail: "Members get no temporary channel there. The Fix takes the category off the list; pick another one on the Temporary channels page.".into(),
             fix: Some(fix()),
             steps: vec![],
         });
@@ -93,7 +108,7 @@ fn fix() -> Fix {
     }
 }
 
-/// The Fix: takes a create channel that is gone off the list, and a full category off its row.
+/// The Fix: takes a create channel that is gone off the list, and a deleted or full category off its row.
 /// It changes only the saved picks and gives Brim no right.
 pub(crate) async fn remove_bad_picks(
     st: &crate::AppState,
@@ -181,6 +196,12 @@ mod tests {
         let picked =
             json!({"voice": {"enabled": true, "creators": [{"channel": "5", "category": "1"}]}});
         assert!(overview_check(&picked, &chans)[0].fix.is_some());
+        // A picked category that was deleted: Discord refuses each new channel.
+        let gone =
+            json!({"voice": {"enabled": true, "creators": [{"channel": "5", "category": "9"}]}});
+        let r = overview_check(&gone, &chans[..2]);
+        assert_eq!(r[0].id, "voice_category_gone");
+        assert!(r[0].fix.is_some());
         let none = json!({"voice": {"enabled": true, "creators": []}});
         assert_eq!(overview_check(&none, &chans)[0].id, "voice_no_create");
     }
