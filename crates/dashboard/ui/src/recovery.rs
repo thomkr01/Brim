@@ -194,6 +194,12 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
                     msg,
                     need,
                     move |_| {
+                        // Its preview goes too: "Apply" on it could only fail.
+                        preview.update(|p| {
+                            if p.as_ref().is_some_and(|x| x.0 == id) {
+                                *p = None;
+                            }
+                        });
                         // Deleted from its own page: back to the list (that page loads it again).
                         if detail.get_untracked().is_some() {
                             let _ = web_sys::window()

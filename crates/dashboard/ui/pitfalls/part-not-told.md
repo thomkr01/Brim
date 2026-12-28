@@ -19,7 +19,7 @@ Turning Tickets or Temporary voice on in the form made their channels, but the f
 
 ### An editor stayed open after its own row was deleted
 
-Delete on the row of an open schedule, trigger, sticky, Discord AutoMod rule or own graph took the row and left the editor with its values. The next Save was refused, or for a graph said "Saved." and saved nothing. Leaving asked about edits of a thing that was gone.
+Delete on the row of an open schedule, trigger, sticky, Discord AutoMod rule or own graph took the row and left the editor with its values. The "Load backup" preview stayed with "Apply" after its backup was deleted. The next Save was refused, or for a graph said "Saved." and saved nothing. Leaving asked about edits of a thing that was gone.
 *Avoid:* a good delete closes the editor of the deleted id. Test: none, it needs a browser.
 
 ### An old refusal stayed after the next write worked
