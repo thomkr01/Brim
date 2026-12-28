@@ -1980,6 +1980,8 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
   });
   await part('Recommended setup', async () => {
     // A line of the recommended setup can be kept: it leaves the list and the row counts it as fine.
+    await page.goto(`${base}/#/${gid}/overview`);
+    await settle(page);
     lines = page.locator('.chk ul.lines li');
     before = await lines.count();
     if (before > 0) {

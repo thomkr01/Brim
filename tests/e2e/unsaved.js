@@ -170,11 +170,11 @@ const run = async (browser) => {
 
   // A new giveaway: its Save starts it, so the question offers no save.
   await part('a new giveaway', async () => {
+    // Start is off while giveaways are off, so they are on for this part.
+    psql(`insert into guild_config (guild_id, version, config, changed_by) select ${G}, coalesce(max(version), 0) + 1, coalesce((select config from guild_config where guild_id = ${G} order by version desc limit 1), '{}') || jsonb_build_object('giveaways', coalesce((select config->'giveaways' from guild_config where guild_id = ${G} order by version desc limit 1), '{}') || '{"enabled": true}'), 200000000000000001 from guild_config where guild_id = ${G}`);
     await open(`${G}/giveaways`);
-    // Start is off while giveaways are off; a new plan opens the same window.
     const start = button('Start a giveaway');
     const win = page.locator('.modal', { has: page.locator('#gw-prize') });
-    if (await start.isDisabled()) return;
     await start.click();
     await apart('the giveaway window');
     await win.locator('#gw-prize').fill('e2e prize');
