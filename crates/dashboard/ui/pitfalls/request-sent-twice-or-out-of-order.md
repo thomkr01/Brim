@@ -61,3 +61,7 @@ Record lists (`records::fetch`), appeals, the members search, the trigger "Try a
 
 Channel Setup sent a PUT per edit. Two in flight could arrive in either order, so the older draft could be stored. The refused-save path set the page from a follow-up GET without checking it was the newest request; an edit before the first GET answered built on an empty draft and replaced the stored one.
 *Avoid:* a page that saves on every edit keeps one request in flight: later edits change only the local copy and mark it dirty, and the reply sends the newest copy if it differs. Every reply that sets page data after an await checks its sequence number with `try_get_value` (see "Reading a signal after its page is gone"). Actions that need the saved state (Push, Discard) are disabled while a request is pending, and editing waits until the first load is in.
+
+### Save of a graph during a Hide or Move undid it
+
+The other layout buttons were off while a save ran, the Save of the form was not. *Avoid:* every control that builds on the same stored value is off while it is saved. Test: none, it needs a browser.

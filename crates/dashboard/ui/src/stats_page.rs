@@ -473,6 +473,10 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
         )
     };
     let store = move |e: Edit| {
+        // A change built before the one on its way is stored would undo it.
+        if saving.get_untracked() {
+            return;
+        }
         let mut l = layout.get_untracked();
         if e.from.is_none() && l.custom.len() >= 24 {
             return msg.err("At most 24 graphs of your own. Remove one first.");
@@ -580,7 +584,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                     </select>
                 </div>
                 <div class="row">
-                    <button on:click=move |_| store(e.clone())>"Save"</button>
+                    <button disabled=move || saving.get() on:click=move |_| store(e.clone())>"Save"</button>
                     <button class="ghost" on:click=move |_| editor.close(move || edit.set(None))>"Cancel"</button>
                 </div>
             </div>
