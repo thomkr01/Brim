@@ -1952,7 +1952,7 @@ fn build() -> Vec<Value> {
         ),
         hp(
             ti(fg("General", "channel", "channel"), "Verification channel"),
-            "If the verification channel is deleted, Brim makes a new one (up to 3 in 10 minutes), tells the owner, and quarantines whoever deleted it. Owners, Extra Owners and Trusted Admins only get a warning the first time.",
+            "If the verification channel is deleted, Brim makes a new one (up to 3 in 10 minutes), tells the owner, and quarantines whoever deleted it. The owner only gets a warning. So do Extra Owners and Trusted Admins the first time in a day.",
         ),
         ti(fg("General", "roles", "roles"), "Verification roles"),
         unless(
@@ -2008,7 +2008,7 @@ fn build() -> Vec<Value> {
         ),
         hp(
             ti(fg("General", "category", "category"), "Ticket category"),
-            "Owners, Extra Owners, Trusted Admins and permits with Manage Tickets see and answer every ticket.",
+            "The server owner and the roles of permits with Manage Tickets see and answer every ticket. Extra Owners and Trusted Admins see a ticket channel only through such a role or a Discord permission.",
         ),
         hp(
             ti(
@@ -2032,7 +2032,7 @@ fn build() -> Vec<Value> {
                 ),
                 "Brim deletes the #open-a-ticket channel and its panel message when you save.",
             ),
-            "Brim keeps #open-a-ticket in the ticket category with the panel message. Verified members only see it and press the button; nobody can write or react there.",
+            "Brim keeps #open-a-ticket in the ticket category with the panel message. Members with a verification role (else the role named Member) see it and press the button. Everyone does when verification is off and there is no such role. Nobody can write or react there.",
         ),
         ti(
             fg("General", "ping_roles", "roles"),
@@ -2045,7 +2045,7 @@ fn build() -> Vec<Value> {
         hp(
             ti(
                 dv(fg("General", "ping_staff", "bool"), true),
-                "Ping staff in a new panel ticket",
+                "Ping staff in a new ticket",
             ),
             "Pings the Staff role when it is on. Else the roles of the Moderators permit and every higher permit with Manage Tickets.",
         ),
@@ -2290,7 +2290,7 @@ fn build() -> Vec<Value> {
                 ),
                 hp(
                     ti(dv(fg("New giveaways", "claim_hours", "int"), 48), "Claim time (hours)"),
-                    "How long a winner has to claim the prize.",
+                    "How long a winner has to claim the prize. A winner who is drawn later has 24 hours.",
                 ),
                 hp(
                     ti(fg("New giveaways", "sponsor_picture", "bool"), "Show the sponsor's picture"),
