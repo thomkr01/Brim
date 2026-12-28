@@ -767,6 +767,7 @@ mod tests {
         GuildInfo {
             owner: id(1),
             bot_top: roles[&id(10)],
+            bot_perms: 1 << 3,
             role_perms: HashMap::from([(id(21), brim_antinuke::DANGEROUS_PERMS & (1 << 2))]),
             managed: HashSet::from([id(22)]),
             bots: Default::default(),

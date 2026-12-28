@@ -54,6 +54,8 @@ pub struct GuildInfo {
     /// Voice and stage channels.
     pub voice: HashSet<Id<ChannelMarker>>,
     pub bot_top: i64,
+    /// The server permissions of Brim itself.
+    pub bot_perms: u64,
     pub(crate) fetched: Instant,
 }
 
@@ -99,6 +101,10 @@ impl GuildInfo {
         Self {
             owner,
             bot_top: top_position(&roles, mine),
+            bot_perms: all
+                .iter()
+                .filter(|r| r.id == gid.cast() || mine.contains(&r.id))
+                .fold(0, |p, r| p | r.permissions.bits()),
             role_perms: all.iter().map(|r| (r.id, r.permissions.bits())).collect(),
             managed: role_ids(&|r| r.managed),
             bots: role_ids(&|r| r.tags.as_ref().is_some_and(|t| t.bot_id.is_some())),
@@ -231,6 +237,7 @@ impl App {
             nsfw: HashSet::new(),
             voice: HashSet::new(),
             bot_top: 0,
+            bot_perms: 1 << 3,
             fetched: Instant::now(),
         };
         self.guilds.lock().unwrap().insert(gid, Arc::new(info));

@@ -2757,6 +2757,7 @@ mod tests {
             nsfw: Default::default(),
             voice: Default::default(),
             bot_top: 0,
+            bot_perms: 1 << 3,
             fetched: Instant::now(),
         });
         let lock: Snapshot = serde_json::from_value(serde_json::json!({

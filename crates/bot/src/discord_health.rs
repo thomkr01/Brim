@@ -152,6 +152,11 @@ fn needs(action: Action) -> Option<(u64, &'static str)> {
     }
 }
 
+/// Whether Brim has the permission this action needs.
+pub(crate) fn permitted(info: &crate::hierarchy::GuildInfo, action: Action) -> bool {
+    needs(action).is_none_or(|(bit, _)| info.bot_perms & (bit | (1 << 3)) != 0)
+}
+
 /// Once per raid: whether Brim may take the raid's action. When not, the raid sends no
 /// punishment until `until` (unix secs) and the permission it lacks is returned for the log.
 pub async fn raid_check(

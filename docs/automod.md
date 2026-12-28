@@ -26,6 +26,10 @@ Turn on "Test mode" on the General page to try your settings first. Brim then lo
 
 A Trusted Admin or higher can change test mode, with 2FA.
 
+## What the member hears
+
+When Auto Mod warns, times out, kicks or bans a member, Brim sends the member a DM with the reason. This is also so for Brim's own actions on Discord AutoMod rules. After a ban, or a timeout longer than 5 minutes, the DM also tells how to appeal, when appeals are on. The switch for punishment DMs and the switch for the reason are on the Settings page of the Moderation module. You can change the texts on the Default messages page.
+
 ## Allow lists
 
 The Allow lists name the members, channels, categories and webhooks that Auto Mod leaves alone. Staff get the Automod Immunity flag on a permit instead.

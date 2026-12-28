@@ -24,7 +24,7 @@ use twilight_model::{
 
 use crate::{
     app::{now_secs, App, GuildCfg},
-    automod::{filter_log, warn_actions},
+    automod::{filter_log, tell, warn_actions, Told},
     commands::timeout,
     events::send_log,
     reports,
@@ -516,10 +516,28 @@ fn copy(e: &AutoModerationActionExecution) -> cases::MessageCopy<'_> {
     }
 }
 
+/// Whether the member got a timeout of at least `secs` within the last minute. An unread member
+/// counts as not.
+async fn timed_out_just_now(
+    app: &App,
+    gid: Id<GuildMarker>,
+    uid: Id<UserMarker>,
+    secs: i64,
+) -> bool {
+    let member = crate::http_err::member(&app.http, gid, uid).await;
+    let until = member
+        .ok()
+        .flatten()
+        .and_then(|m| m.communication_disabled_until);
+    let new = now_secs() + secs.min(crate::commands::MAX_TIMEOUT_S);
+    until.is_some_and(|t| t.as_secs() >= new - 60 && t.as_secs() > now_secs())
+}
+
 /// Kicks or bans the member for a native rule. False when another part of Brim or staff removed
 /// them already: that has its own case and log.
 async fn remove(
     app: &App,
+    cfg: &GuildCfg,
     gid: Id<GuildMarker>,
     uid: Id<UserMarker>,
     action: BotAction,
@@ -530,6 +548,7 @@ async fn remove(
         return Err(crate::discord_health::Refusing.into());
     }
     if !ban {
+        tell(app, cfg, gid, uid, Told::Kick, TOLD_WHY).await;
         let kick = app.http.remove_guild_member(gid, uid);
         return match crate::discord_health::counted(app, gid.get(), needs, kick).await {
             Err(e) if crate::http_err::code(&e) == Some(10007) => Ok(false),
@@ -539,6 +558,7 @@ async fn remove(
     if crate::http_err::ban(&app.http, gid, uid).await?.is_some() {
         return Ok(false);
     }
+    tell(app, cfg, gid, uid, Told::Ban, TOLD_WHY).await;
     crate::bans::ban(app, gid, uid, WHY).await?;
     crate::scheduler::forget_jobs(app, gid, uid.get(), crate::scheduler::BANNED, None).await;
     Ok(true)
@@ -558,6 +578,8 @@ async fn log_hit(app: &App, e: &AutoModerationActionExecution, done: FilterActio
 
 /// The reason of a native rule's cases and bans.
 const WHY: &str = "discord automod rule";
+/// The reason the member reads.
+const TOLD_WHY: &str = "Message blocked by a Discord AutoMod rule";
 
 async fn native_action(
     app: &App,
@@ -596,6 +618,8 @@ async fn native_action(
             )
             .await?;
             crate::proof::verified(app, gid, case_no, &copy(e)).await;
+            // Before the warn points: they can kick or ban the member.
+            tell(app, cfg, gid, uid, Told::Warn, TOLD_WHY).await;
             let acted = warn_actions(app, cfg, gid, uid).await;
             log_hit(app, e, FilterAction::Warn).await?;
             acted?;
@@ -612,16 +636,27 @@ async fn native_action(
                 _ => ("ban", FilterAction::Ban, None),
             };
             if action == BotAction::Timeout {
+                // Several blocked messages of one burst: the first timeout is the punishment.
+                if timed_out_just_now(app, gid, uid, secs).await {
+                    return Ok(());
+                }
                 timeout(app, gid, uid, secs, "Automod").await?;
-                crate::automod::tell_timeout(app, cfg, gid, uid, WHY, secs).await;
-            } else if !remove(app, gid, uid, action).await? {
+            } else if !remove(app, cfg, gid, uid, action).await? {
                 return Ok(());
             }
-            let case_no =
-                crate::automod::auto_case(app, gid, uid, kind, WHY, timed, "discord_automod")
-                    .await?;
-            crate::proof::verified(app, gid, case_no, &copy(e)).await;
-            log_hit(app, e, done).await?;
+            let case =
+                crate::automod::auto_case(app, gid, uid, kind, WHY, timed, "discord_automod").await;
+            if let Ok(case_no) = &case {
+                crate::proof::verified(app, gid, *case_no, &copy(e)).await;
+            }
+            let told = async {
+                if action == BotAction::Timeout {
+                    tell(app, cfg, gid, uid, Told::Timeout(secs), TOLD_WHY).await;
+                }
+            };
+            // A failed case must not cost the member the DM or staff the log.
+            let (logged, ()) = tokio::join!(log_hit(app, e, done), told);
+            case.and(logged)?;
         }
         BotAction::Lock => {
             let sub = cfg

@@ -115,6 +115,7 @@ async fn flood() {
             nsfw: Default::default(),
             voice: Default::default(),
             bot_top: 10,
+            bot_perms: 1 << 3,
             fetched: Instant::now(),
         };
         t.app.guilds.lock().unwrap().insert(t.g(i), Arc::new(info));

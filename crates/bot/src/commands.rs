@@ -1103,7 +1103,7 @@ fn shortened_log(case: i32, (staff, member): (u64, u64), was: i64, now: i64) -> 
 }
 
 /// Discord rejects timeouts longer than 28 days.
-const MAX_TIMEOUT_S: i64 = 28 * 86_400;
+pub(crate) const MAX_TIMEOUT_S: i64 = 28 * 86_400;
 
 /// Seconds to apply now, and whether a renewal must follow.
 fn timeout_chunk(remaining: i64) -> (i64, bool) {

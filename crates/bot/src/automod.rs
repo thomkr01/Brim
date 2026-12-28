@@ -1073,11 +1073,15 @@ async fn punish_crowd(
         reply::purge_ids(app, &msgs).await;
     }
     let mut done = vec![m.author.id.get()];
+    let mut others = vec![];
     for p in posts {
-        if done.contains(&p.user) {
-            continue;
+        if !done.contains(&p.user) {
+            done.push(p.user);
+            others.push(p);
         }
-        done.push(p.user);
+    }
+    // Side by side: the DM to one member holds back no other member's punishment.
+    let punish = others.into_iter().map(|p| async move {
         let user = Id::new(p.user);
         // Not twice for one burst if their own heat tripped too.
         let fresh = app
@@ -1109,7 +1113,8 @@ async fn punish_crowd(
         if let Err(e) = res.await {
             tracing::warn!(?e, user = p.user, "punishing a crowd member failed");
         }
-    }
+    });
+    futures_util::future::join_all(punish).await;
     if !cfg.automod.test_mode {
         crate::raiders::spam_crowd(app, gid, &done, m.id).await;
     }
@@ -1195,8 +1200,6 @@ async fn strike_member(
             action_failed(app, gid, user.get(), "Timeout", &e).await;
             failed = Some(e);
         } else {
-            // Only after it worked: a failed timeout must not tell them they were timed out.
-            tell_timeout(app, cfg, gid, user, reason, act.timeout_ms / 1000).await;
             let secs = Some(act.timeout_ms / 1000);
             match auto_case(app, gid, user, "timeout", reason, secs, "automod_heat").await {
                 Ok(case_no) => {
@@ -1208,44 +1211,154 @@ async fn strike_member(
             }
         }
     }
-    // A failed timeout was logged as failed above, not as done.
-    if failed.is_none() {
-        let log = heat_log(
-            am.strike.enabled,
-            name,
-            reason,
-            (user.get(), ch.get()),
-            &act,
-        );
-        if let Err(e) = send_log(app, gid.get(), LogKind::AutoMod, log).await {
-            tracing::warn!(?e, "automod log failed");
+    let worked = failed.is_none();
+    let told = async {
+        // Only after it worked: a failed timeout must not tell them they were timed out.
+        if am.strike.enabled && worked && msg.is_none_or(|m| !m.author.bot) {
+            let kind = Told::Timeout(act.timeout_ms / 1000);
+            tell(app, cfg, gid, user, kind, reason).await;
         }
-    }
-    strike_cap_lock(app, cfg, gid, user, act.strike).await;
+    };
+    let rest = async {
+        // A failed timeout was logged as failed above, not as done.
+        if worked {
+            let log = heat_log(
+                am.strike.enabled,
+                name,
+                reason,
+                (user.get(), ch.get()),
+                &act,
+            );
+            if let Err(e) = send_log(app, gid.get(), LogKind::AutoMod, log).await {
+                tracing::warn!(?e, "automod log failed");
+            }
+        }
+        strike_cap_lock(app, cfg, gid, user, act.strike).await;
+    };
+    // At the same time: neither waits for the other.
+    tokio::join!(told, rest);
     // The strike is saved: whatever failed since, this pass punished.
     failed.map_or(Ok(()), |e| Err(punished(e)))
 }
 
-/// The DM about an automatic timeout: the reason when the server shows it, and how to appeal when
-/// it is longer than 5 minutes.
-pub(crate) async fn tell_timeout(
+/// The punishment that [`tell`] tells a member about.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Told {
+    Warn,
+    /// For this many seconds.
+    Timeout(i64),
+    Kick,
+    Ban,
+}
+
+impl Told {
+    /// Whether the member can appeal it. A short timeout ends before anyone reads an appeal.
+    fn appeals(self) -> bool {
+        match self {
+            Told::Ban => true,
+            Told::Timeout(secs) => secs > 300,
+            Told::Warn | Told::Kick => false,
+        }
+    }
+}
+
+/// How long an automatic punishment waits for its DM. Shorter than [`reply::DM_WAIT`]: a spammer
+/// writes on until the kick or ban.
+const AUTO_DM_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The DM about an automatic punishment, when the server tells punished members (`always_dm`): the
+/// reason when the server shows it, and how to appeal. Before a kick or ban, which end the way to
+/// reach the member; after a warn or timeout that worked.
+pub(crate) async fn tell(
     app: &App,
     cfg: &GuildCfg,
     gid: Id<GuildMarker>,
     user: Id<UserMarker>,
+    done: Told,
     reason: &str,
-    secs: i64,
 ) {
-    let why = if cfg.misc.show_reason_on_auto {
-        format!(": {reason}")
-    } else {
-        String::new()
+    use brim_automod::join::Action as Punish;
+    // Near Discord's limit of refused calls a DM can wait: a closed DM counts as one.
+    if !reply::wants_dm(false, &cfg.misc) || crate::discord_health::busy() {
+        return;
+    }
+    let appeal = crate::appeals::note(&cfg.appeals, &cfg.misc.ban_appeal_message, gid)
+        .filter(|_| done.appeals());
+    let shown = cfg.misc.show_reason_on_auto;
+    let send = async {
+        let coming = match done {
+            Told::Kick => may_remove(app, gid, user, Punish::Kick).await,
+            Told::Ban => may_remove(app, gid, user, Punish::Ban).await,
+            _ => true,
+        };
+        if !coming {
+            return false;
+        }
+        let kind = match done {
+            Told::Timeout(_) => {
+                let why = if shown {
+                    format!(": {reason}")
+                } else {
+                    String::new()
+                };
+                let keep = appeal.unwrap_or_default();
+                let note = match keep.as_str() {
+                    "" => String::new(),
+                    n => format!("\n{n}"),
+                };
+                let vars = [("why", why.as_str()), ("note", note.as_str())];
+                // The appeal note goes out also with a server's own text that does not show it.
+                let key = "dm.automod_timeout";
+                return reply::dm_msg_with(app, Some(gid), user, key, &vars, &keep, &[]).await;
+            }
+            Told::Warn => "warn",
+            Told::Kick => "kick",
+            Told::Ban => "ban",
+        };
+        let notice = reply::Notice {
+            kind,
+            // Empty leaves the line out.
+            reason: Some(if shown { reason } else { "" }),
+            duration_s: None,
+            moderator: None,
+            appeal,
+        };
+        reply::tell(app, gid, user, notice).await
     };
-    let note = crate::appeals::note(&cfg.appeals, &cfg.misc.ban_appeal_message, gid)
-        .filter(|_| secs > 300)
-        .map_or(String::new(), |n| format!("\n{n}"));
-    let vars = [("why", why.as_str()), ("note", note.as_str())];
-    reply::dm_msg(app, Some(gid), user, "dm.automod_timeout", &vars, &[]).await;
+    // A timeout has landed already, so its DM holds nothing back.
+    let wait = match done {
+        Told::Timeout(_) => reply::DM_WAIT,
+        _ => AUTO_DM_WAIT,
+    };
+    if tokio::time::timeout(wait, send).await.is_err() {
+        tracing::warn!(user = user.get(), "automod DM gave up after {wait:?}");
+    }
+}
+
+/// Whether a kick or ban of this member can work: no DM may tell of one that Discord refuses. What
+/// Brim cannot read counts as yes, because the punishment is tried too.
+async fn may_remove(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    action: brim_automod::join::Action,
+) -> bool {
+    use crate::discord_health::{permitted, refusing};
+    if refusing(gid.get(), action) {
+        return false;
+    }
+    let Ok(info) = app.guild_info(gid).await else {
+        return true;
+    };
+    if !permitted(&info, action) {
+        return false;
+    }
+    match crate::http_err::member(&app.http, gid, user).await {
+        Ok(Some(m)) => !crate::commands::outranks(&info, user, Some(&m)),
+        // Gone already: there is no server they can be removed from.
+        Ok(None) => false,
+        Err(_) => true,
+    }
 }
 
 /// Test mode: the punishment of the member's next strike, in words. The strike is not saved; the
@@ -1549,6 +1662,8 @@ async fn filter_action(
     let uid = m.author.id;
     remove(app, &cfg.automod, m).await;
     let mut acted = Ok(());
+    // A timeout that worked: its DM goes out beside the log.
+    let mut landed = None;
     if action != FilterAction::Delete && cfg.automod.strike.reset_heat_on_timeout {
         if let Some((s, _)) = app.heat.lock().unwrap().get_mut(&(gid.get(), uid.get())) {
             s.value = 0.0;
@@ -1592,6 +1707,10 @@ async fn filter_action(
             )
             .await?;
             crate::proof::verified(app, gid, case_no, &crate::proof::copy_of(m)).await;
+            // Before the warn points: they can kick or ban the member.
+            if !m.author.bot {
+                tell(app, cfg, gid, uid, Told::Warn, factor).await;
+            }
             // The warn landed. The threshold's timeout is the punishment; the strikes only keep
             // count of it.
             let counted = async {
@@ -1615,6 +1734,15 @@ async fn filter_action(
             use crate::discord_health::counted;
             use brim_automod::join::Action as Punish;
             let g = gid.get();
+            let told = match action {
+                FilterAction::Timeout => Told::Timeout(secs),
+                FilterAction::Kick => Told::Kick,
+                _ => Told::Ban,
+            };
+            let first = !matches!(told, Told::Timeout(_));
+            if first && !m.author.bot {
+                tell(app, cfg, gid, uid, told, factor).await;
+            }
             let done = match action {
                 FilterAction::Timeout => {
                     let call = timeout(app, gid, uid, secs, "Automod");
@@ -1637,13 +1765,18 @@ async fn filter_action(
                 crate::scheduler::forget_jobs(app, gid, uid.get(), crate::scheduler::BANNED, None)
                     .await;
             }
-            let case_no = auto_case(app, gid, uid, kind, factor, timed, "automod")
-                .await
-                .map_err(punished)?;
-            crate::proof::verified(app, gid, case_no, &crate::proof::copy_of(m)).await;
+            let case = auto_case(app, gid, uid, kind, factor, timed, "automod").await;
+            if let Ok(case_no) = &case {
+                crate::proof::verified(app, gid, *case_no, &crate::proof::copy_of(m)).await;
+            }
+            if !first && !m.author.bot {
+                landed = Some(told);
+            }
+            // A failed case must not cost the member the DM or staff the log.
+            acted = case.map(drop);
         }
     }
-    send_log(
+    let log = send_log(
         app,
         gid.get(),
         LogKind::AutoMod,
@@ -1654,10 +1787,14 @@ async fn filter_action(
             (m.channel_id.get(), &m.content),
             uid.get(),
         ),
-    )
-    .await
-    .and(acted)
-    .map_err(punished)
+    );
+    let dm = async {
+        if let Some(done) = landed {
+            tell(app, cfg, gid, uid, done, factor).await;
+        }
+    };
+    let (logged, ()) = tokio::join!(log, dm);
+    logged.and(acted).map_err(punished)
 }
 
 /// The automod log for a filter's own action.

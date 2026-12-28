@@ -80,6 +80,7 @@ pub(crate) fn seed(t: &T) {
         nsfw: Default::default(),
         voice: Default::default(),
         bot_top: 10,
+        bot_perms: 1 << 3,
         fetched: Instant::now(),
     };
     t.app

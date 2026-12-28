@@ -20,8 +20,8 @@ use twilight_model::{
 use crate::{
     app::{App, GuildCfg},
     automod::{
-        action_failed, auto_case, enabled_weights, note_test_mode, now_ms, strike_cap_lock,
-        word_count, would, would_strike, Would,
+        action_failed, auto_case, enabled_weights, note_test_mode, now_ms, strike_cap_lock, tell,
+        word_count, would, would_strike, Told, Would,
     },
     commands::timeout,
     events::send_log,
@@ -152,7 +152,6 @@ async fn heat_up(
     match &timed {
         Err(e) => action_failed(app, gid, user.get(), "Timeout", e).await,
         Ok(()) => {
-            crate::automod::tell_timeout(app, cfg, gid, user, reason, secs).await;
             if let Err(e) = auto_case(
                 app,
                 gid,
@@ -176,7 +175,12 @@ async fn heat_up(
             }
         }
     }
-    strike_cap_lock(app, cfg, gid, user, act.strike).await;
+    let told = async {
+        if timed.is_ok() {
+            tell(app, cfg, gid, user, Told::Timeout(secs), reason).await;
+        }
+    };
+    tokio::join!(told, strike_cap_lock(app, cfg, gid, user, act.strike));
     timed
 }
 

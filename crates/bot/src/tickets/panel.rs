@@ -1108,6 +1108,7 @@ mod tests {
             nsfw: Default::default(),
             voice: Default::default(),
             bot_top: 10,
+            bot_perms: 1 << 3,
             fetched: std::time::Instant::now(),
         };
         t.app

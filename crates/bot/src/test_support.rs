@@ -1434,6 +1434,7 @@ impl T {
             nsfw: Default::default(),
             voice: Default::default(),
             bot_top: 10,
+            bot_perms: 1 << 3,
             fetched: std::time::Instant::now(),
         };
         let mut all = self.app.guilds.lock().unwrap();

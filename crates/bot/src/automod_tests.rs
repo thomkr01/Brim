@@ -510,6 +510,7 @@ async fn a_refused_native_kick_counts_towards_the_refusal_limit() {
             .insert(gid.get(), vec![native_rule(gid.get(), &["x"])]);
         let live = crate::test_support::Live::new(gid.get(), t.owner(), 0);
         m.live.insert(gid.get(), live);
+        m.members.insert((gid.get(), t.base + 5), vec![]);
     });
     crate::native::on_guild_create(&t.app, gid).await.unwrap();
     for _ in 0..SERVER_LIMIT - 1 {
@@ -2115,5 +2116,167 @@ async fn a_lift_in_discord_drops_the_older_job() {
         );
     }
     t.exec("DELETE FROM mod_actions WHERE guild_id = $1").await;
+    t.cleanup().await;
+}
+
+/// These members are in the server, below Brim, and Brim may do everything there.
+fn removable(t: &T, users: &[u64]) {
+    let g = t.g(0).get();
+    t.set(|m| m.members.extend(users.iter().map(|u| ((g, *u), vec![]))));
+    t.cache_channels(0, &[]);
+}
+
+/// What the member was told: the DMs of the mock, and where the first stands before the call `act`.
+fn told(t: &T, act: &str) -> (Vec<String>, bool) {
+    let m = t.mock.lock().unwrap();
+    let dm = |l: &&String| l.starts_with("POST /channels/77/messages");
+    let place = |f: &dyn Fn(&&String) -> bool| m.log.iter().position(|l| f(&l));
+    let first = match (place(&dm), place(&|l| l.starts_with(act))) {
+        (Some(d), Some(a)) => d < a,
+        _ => false,
+    };
+    (m.log.iter().filter(dm).cloned().collect(), first)
+}
+
+/// A filter's own punishment tells the member once, also in a burst: a kick or ban before it lands.
+/// The switch for punishment DMs and the one for the reason count here too.
+#[tokio::test]
+async fn a_filter_punishment_tells_the_member_once() {
+    for (n, action, first, says) in [
+        (129, "warn", false, "You got a warning in"),
+        (134, "timeout", false, "timed out by automod"),
+        (135, "kick", true, "You were removed from"),
+        (136, "ban", true, "You can no longer join"),
+    ] {
+        let Some(t) = scam_guild(n, Some(action), json!({})).await else {
+            return;
+        };
+        let (g, u) = (t.g(0).get(), t.base + 6);
+        removable(&t, &[u, u + 1, u + 2]);
+        let act = match action {
+            "ban" => format!("PUT /guilds/{g}/bans/{u}"),
+            "kick" => format!("DELETE /guilds/{g}/members/{u}"),
+            "timeout" => format!("PATCH /guilds/{g}/members/{u}"),
+            _ => "none".into(),
+        };
+        for id in ["100", "101", "102"] {
+            let _ = on_message(&t.app, &post(&t, id, u, SCAM), false).await;
+        }
+        let (dms, before) = told(&t, &act);
+        assert_eq!(dms.len(), 1, "{action}: {dms:?}");
+        assert!(dms[0].contains(says), "{dms:?}");
+        assert!(dms[0].contains("scam"), "the reason: {dms:?}");
+        assert!(!dms[0].contains("Moderator"), "{dms:?}");
+        assert_eq!(before, first, "{action}");
+        assert_eq!(t.calls(&act), usize::from(action != "warn"), "{action}");
+        let set = async |v: Value| {
+            sqlx::query("UPDATE guild_config SET config = config || $2 WHERE guild_id = $1")
+                .bind(g as i64)
+                .bind(json!({ "misc": v }))
+                .execute(&t.app.pool)
+                .await
+                .unwrap();
+            t.app.forget_cfg(g);
+        };
+        set(json!({"show_reason_on_auto": false})).await;
+        let _ = on_message(&t.app, &post(&t, "103", u + 1, SCAM), false).await;
+        let (dms, _) = told(&t, &act);
+        assert_eq!(dms.len(), 2, "{action}");
+        assert!(
+            dms[1].contains(says) && !dms[1].contains("eason"),
+            "{dms:?}"
+        );
+        set(json!({"always_dm": false})).await;
+        let _ = on_message(&t.app, &post(&t, "104", u + 2, SCAM), false).await;
+        assert_eq!(told(&t, &act).0.len(), 2, "{action}: switched off");
+        done(t).await;
+    }
+}
+
+/// A DM that hangs holds a ban back for [`AUTO_DM_WAIT`], not until Discord answers.
+#[tokio::test]
+async fn a_hanging_dm_does_not_hold_the_ban() {
+    let Some(t) = scam_guild(137, Some("ban"), json!({})).await else {
+        return;
+    };
+    removable(&t, &[t.base + 6]);
+    t.set(|m| m.slow = vec![("/users/@me/channels".into(), 20_000)]);
+    let start = std::time::Instant::now();
+    let _ = on_message(&t.app, &post(&t, "100", t.base + 6, SCAM), false).await;
+    assert_eq!(t.calls("/bans/"), 1);
+    let held = start.elapsed();
+    assert!(held >= AUTO_DM_WAIT && held < std::time::Duration::from_secs(10));
+    done(t).await;
+}
+
+/// Brim's own punishment for a Discord AutoMod rule tells the member too. Who left already gets no
+/// DM about a kick.
+#[tokio::test]
+async fn a_native_punishment_tells_the_member() {
+    for (n, action, first) in [
+        (138, "warn", false),
+        (139, "timeout", false),
+        (142, "kick", true),
+        (143, "ban", true),
+    ] {
+        let Some(t) = T::new(n).await else { return };
+        let (g, u) = (t.g(0).get(), t.base + 6);
+        let cfg = json!({"discord_automod": {"actions": {"77": [action]}}});
+        t.server_config(0, t.owner(), cfg).await;
+        t.set(|m| {
+            m.rules.insert(g, vec![native_rule(g, &["x"])]);
+        });
+        removable(&t, &[u]);
+        let native = crate::native::on_guild_create(&t.app, t.g(0)).await;
+        native.unwrap();
+        let _ = crate::native::on_native_hit(&t.app, &native_hit(g, 77, u)).await;
+        let act = match action {
+            "ban" => "PUT /guilds/",
+            "kick" => "DELETE /guilds/",
+            _ => "PATCH /guilds/",
+        };
+        let (dms, before) = told(&t, act);
+        assert_eq!(dms.len(), 1, "{action}: {dms:?}");
+        assert!(dms[0].contains("Discord AutoMod rule"), "{dms:?}");
+        assert_eq!(before, first, "{action}");
+        if action == "timeout" {
+            let _ = crate::native::on_native_hit(&t.app, &native_hit(g, 77, u)).await;
+            assert_eq!(told(&t, act).0.len(), 1, "one burst");
+            assert_eq!(t.calls(act), 1, "one burst");
+        }
+        if action == "kick" {
+            let _ = crate::native::on_native_hit(&t.app, &native_hit(g, 77, t.base + 9)).await;
+            assert_eq!(told(&t, act).0.len(), 1, "not in the server");
+        }
+        t.cleanup().await;
+    }
+}
+
+/// Only a ban and a timeout of more than 5 minutes can be appealed.
+#[test]
+fn what_a_member_can_appeal() {
+    let can = [Told::Ban, Told::Timeout(301)];
+    let not = [Told::Timeout(300), Told::Warn, Told::Kick];
+    assert!(can.iter().all(|t| t.appeals()) && !not.iter().any(|t| t.appeals()));
+}
+
+/// No DM tells of a kick or ban that Discord refuses: of the owner, of someone gone, or without
+/// Brim's permission.
+#[tokio::test]
+async fn a_punishment_that_cannot_work_is_not_told() {
+    use brim_automod::join::Action::{Ban, Kick};
+    let Some(t) = T::new(147).await else { return };
+    let (g, u) = (t.g(0), Id::new(t.base + 6));
+    removable(&t, &[u.get(), t.owner()]);
+    assert!(may_remove(&t.app, g, u, Kick).await);
+    assert!(!may_remove(&t.app, g, Id::new(t.owner()), Kick).await);
+    assert!(!may_remove(&t.app, g, Id::new(t.base + 9), Ban).await);
+    {
+        let mut all = t.app.guilds.lock().unwrap();
+        let info = std::sync::Arc::get_mut(all.get_mut(&g).unwrap()).unwrap();
+        info.bot_perms = 1 << 1;
+    }
+    assert!(may_remove(&t.app, g, u, Kick).await);
+    assert!(!may_remove(&t.app, g, u, Ban).await);
     t.cleanup().await;
 }

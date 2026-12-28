@@ -52,6 +52,7 @@ fn bot_on_top(t: &T, i: u64) {
         nsfw: Default::default(),
         voice: Default::default(),
         bot_top: 10,
+        bot_perms: 1 << 3,
         fetched: std::time::Instant::now(),
     };
     t.app.guilds.lock().unwrap().insert(t.g(i), Arc::new(info));
