@@ -1758,29 +1758,42 @@ fn action_color(action: FilterAction) -> u32 {
     }
 }
 
-/// The words and patterns of Brim's own Discord AutoMod rule. None in test mode, which turns the
-/// rule off: Discord would block the message, and Brim's word filter could not log it.
+/// The words and patterns of Brim's own Discord AutoMod rule. None while the server does not use it
+/// or Auto Mod is off, and in test mode (Discord would block the message, and Brim's word filter
+/// could not log it): with none the rule is off.
 fn rule_lists(am: &AutomodCfg) -> (Vec<String>, Vec<String>) {
-    if am.test_mode {
+    let f = &am.filters;
+    if am.test_mode || !am.enabled || !f.words.use_discord_automod {
         return Default::default();
     }
-    let f = &am.filters;
     (blacklist_words(f), f.words.regex.as_slice().to_vec())
 }
 
+/// Whether a rule that Brim's sync wrote is left from when the guild used it.
+async fn rule_left(app: &App, guild: u64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM automod_rule_approved WHERE guild_id = $1 AND approved_by = $2)",
+    )
+    .bind(guild as i64)
+    .bind(app.me.get() as i64)
+    .fetch_one(&app.pool)
+    .await
+}
+
 /// Keeps the native Discord AutoMod keyword rule in step with the saved word lists.
-/// Only runs while the guild opted in; turning it off is done from the rule list (`Api::set_rule_enabled`).
+/// Runs while the guild uses the rule, and once more after it stopped, to turn the rule off: the
+/// approval of Brim's last sync says that the rule can still be on.
 /// A failed sync alerts the mod log; the local filter reads every word anyway. `quiet`: a check no
 /// save or rule change asked for, whose failure would post again at each start, so only Brim's
 /// own log has it.
 pub async fn sync_discord_rule(app: &App, guild: u64, quiet: bool) {
     let run = async {
         let cfg = app.cfg(guild).await?;
-        let f = &cfg.automod.filters;
-        if f.words.use_discord_automod {
+        let used = cfg.automod.filters.words.use_discord_automod;
+        if used || rule_left(app, guild).await? {
             let roles = word_exempt_roles(app, guild).await?;
             // A quiet sync leaves the cut unreported, so the next save still reports it.
-            if let Some(cut) = (!quiet).then(|| newly_cut(guild, &roles)).flatten() {
+            if let Some(cut) = (used && !quiet).then(|| newly_cut(guild, &roles)).flatten() {
                 let log = cut_log(&cut);
                 if let Err(e) = send_log(app, guild, LogKind::AutoMod, log).await {
                     tracing::warn!(?e, guild, "could not log the cut exemptions");
@@ -1800,6 +1813,15 @@ pub async fn sync_discord_rule(app: &App, guild: u64, quiet: bool) {
                     &rule,
                     app.me.get() as i64,
                 )
+                .await?;
+            }
+            if !used {
+                sqlx::query(
+                    "DELETE FROM automod_rule_approved WHERE guild_id = $1 AND approved_by = $2",
+                )
+                .bind(guild as i64)
+                .bind(app.me.get() as i64)
+                .execute(&app.pool)
                 .await?;
             }
         }
@@ -1963,24 +1985,27 @@ fn rule_sync_gate(guild: u64, now: i64, force: bool) -> Option<i64> {
 /// Discord's rate limit at once.
 const RULE_SYNC_SPREAD_SECS: i64 = 300;
 
-/// Queues one `keyword_rule_sync` job per server that uses the keyword rule: a word list saved
-/// while Brim did not listen was never announced. The sync writes only a rule that differs, and
-/// is quiet.
-pub(crate) async fn queue_rule_syncs(pool: &sqlx::PgPool) -> Result<()> {
+/// Queues one `keyword_rule_sync` job per server that uses the keyword rule, or has one left on from
+/// before: a word list or a switch saved while Brim did not listen was never announced. The sync
+/// writes only a rule that differs, and is quiet.
+pub(crate) async fn queue_rule_syncs(app: &App) -> Result<()> {
     sqlx::query(
         "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
          SELECT c.guild_id, 'keyword_rule_sync', jsonb_build_object('quiet', true),
                 now() + make_interval(secs => ((c.guild_id >> 22) % $1)::float8)
          FROM (SELECT DISTINCT ON (guild_id) guild_id, config FROM guild_config
                ORDER BY guild_id, version DESC) c
-         WHERE c.config #>> '{automod,filters,words,use_discord_automod}' = 'true'
+         WHERE (c.config #>> '{automod,filters,words,use_discord_automod}' = 'true'
+                OR EXISTS (SELECT 1 FROM automod_rule_approved r
+                           WHERE r.guild_id = c.guild_id AND r.approved_by = $2))
            AND NOT EXISTS (SELECT 1 FROM guild_left l WHERE l.guild_id = c.guild_id)
            AND NOT EXISTS (SELECT 1 FROM scheduled_jobs j
                            WHERE j.guild_id = c.guild_id AND j.kind = 'keyword_rule_sync'
                              AND (j.waiting OR j.locked_until IS NULL OR j.locked_until < now()))",
     )
     .bind(RULE_SYNC_SPREAD_SECS)
-    .execute(pool)
+    .bind(app.me.get() as i64)
+    .execute(&app.pool)
     .await?;
     Ok(())
 }

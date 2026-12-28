@@ -1113,8 +1113,8 @@ async fn a_start_syncs_the_keyword_rule_only_when_it_differs() {
         .lock()
         .unwrap()
         .insert((t.g(0), Id::new(88)), (false, std::time::Instant::now()));
-    queue_rule_syncs(&t.app.pool).await.unwrap();
-    queue_rule_syncs(&t.app.pool).await.unwrap();
+    queue_rule_syncs(&t.app).await.unwrap();
+    queue_rule_syncs(&t.app).await.unwrap();
     let jobs: Vec<(i64, bool, Value)> = sqlx::query_as(
         "SELECT guild_id, run_at <= now() + interval '5 minutes', payload FROM scheduled_jobs
          WHERE kind = 'keyword_rule_sync' AND guild_id BETWEEN $1 AND $1 + 9",
@@ -1153,6 +1153,57 @@ async fn a_start_syncs_the_keyword_rule_only_when_it_differs() {
     assert_eq!(t.calls("POST /channels/88/messages"), 1);
     let later = t.take("keyword_rule_sync").await;
     assert!(later.len() == 1 && later[0].2 > 590, "{later:?}");
+    t.cleanup().await;
+}
+
+/// The option or Auto Mod itself goes off: Brim's rule goes off in Discord, once. A start does it
+/// for a server that switched off before.
+#[tokio::test]
+async fn the_keyword_rule_goes_off_with_its_switch() {
+    let Some(t) = T::new(830).await else { return };
+    let g = t.g(0).get();
+    let cfg = |am: bool, used: bool| {
+        json!({"automod": {"enabled": am, "filters": {"words": {
+            "strict": ["darn"], "use_discord_automod": used}}}})
+    };
+    t.server_config(0, t.owner(), cfg(true, true)).await;
+    t.app.invalidate_guild(t.g(0));
+    let save = async |am: bool, used: bool| {
+        sqlx::query("UPDATE guild_config SET config = $2 WHERE guild_id = $1")
+            .bind(g as i64)
+            .bind(cfg(am, used))
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        t.app.forget_cfg(g);
+    };
+    let set = async |am: bool, used: bool| {
+        save(am, used).await;
+        sync_discord_rule(&t.app, g, true).await;
+    };
+    t.set(|m| {
+        m.roles.insert(g, vec![(g, false, 0, 0)]);
+        m.members.insert((g, crate::test_support::ME), vec![]);
+    });
+    let on = || t.mock.lock().unwrap().rules[&g][0]["enabled"] == true;
+    set(true, true).await;
+    assert!(on());
+    set(false, true).await;
+    assert!(!on(), "Auto Mod is off");
+    set(true, true).await;
+    assert!(on());
+    queue_rule_syncs(&t.app).await.unwrap();
+    t.take("keyword_rule_sync").await;
+    save(true, false).await;
+    queue_rule_syncs(&t.app).await.unwrap();
+    assert_eq!(t.take("keyword_rule_sync").await.len(), 1, "one left on");
+    set(true, false).await;
+    assert!(!on(), "the option is off");
+    let reads = t.calls("GET /guilds/");
+    sync_discord_rule(&t.app, g, true).await;
+    queue_rule_syncs(&t.app).await.unwrap();
+    assert!(t.take("keyword_rule_sync").await.is_empty());
+    assert_eq!(t.calls("GET /guilds/"), reads, "no read after that");
     t.cleanup().await;
 }
 
@@ -1796,8 +1847,9 @@ async fn test_mode_only_logs_a_native_hit() {
 /// Brim's own Discord AutoMod rule gets no words in test mode, so Discord blocks nothing for it.
 #[test]
 fn test_mode_empties_the_keyword_rule() {
-    let mut am: AutomodCfg =
-        serde_json::from_value(json!({"filters": {"words": {"strict": ["scam"]}}})).unwrap();
+    let mut am: AutomodCfg = serde_json::from_value(json!({"enabled": true,
+        "filters": {"words": {"strict": ["scam"], "use_discord_automod": true}}}))
+    .unwrap();
     assert!(!rule_lists(&am).0.is_empty());
     am.test_mode = true;
     assert_eq!(rule_lists(&am), (vec![], vec![]));

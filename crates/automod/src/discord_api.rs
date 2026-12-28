@@ -517,13 +517,6 @@ impl Api {
         Ok(Some(rule))
     }
 
-    pub async fn set_rule_enabled(&self, guild: u64, rule: &str, enabled: bool) -> Result<()> {
-        let url = format!("{}/guilds/{guild}/auto-moderation/rules/{rule}", self.base);
-        self.send(self.http.patch(url), Some(json!({ "enabled": enabled })))
-            .await?;
-        Ok(())
-    }
-
     pub async fn delete_rule(&self, guild: u64, rule: &str) -> Result<()> {
         self.send(
             self.http.delete(format!(

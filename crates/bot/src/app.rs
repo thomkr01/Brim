@@ -823,7 +823,7 @@ impl App {
     /// again, and Discord's keyword rules are checked against the saved word lists.
     async fn catch_up_configs(&self) {
         self.cfgs.write().unwrap().forget(None);
-        if let Err(e) = crate::automod::queue_rule_syncs(&self.pool).await {
+        if let Err(e) = crate::automod::queue_rule_syncs(self).await {
             tracing::warn!(?e, "queueing the keyword rule checks failed");
         }
     }
