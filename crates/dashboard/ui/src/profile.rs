@@ -118,6 +118,17 @@ impl Page {
         self.kind.set(s(&pr["kind"]));
         self.text.set(s(&pr["text"]));
     }
+    /// Puts the stored value of one text field into its box. Safe after the page is gone.
+    fn show_stored(self, field: &str) {
+        let to = match field {
+            "nick" => self.nick,
+            "bio" => self.bio,
+            _ => return,
+        };
+        if !to.is_disposed() {
+            to.set(s(&self.get_untracked(field)));
+        }
+    }
     /// Drops a picked image (after its save, a reset, or a refused file). Safe after the page is gone.
     fn unpick(self, i: usize) {
         if let Some(Some(old)) = self.picked[i].try_get_untracked() {
@@ -174,13 +185,21 @@ impl Page {
         run_act(
             async move {
                 let mut saved: Vec<&str> = vec![];
+                // What the server no longer has: its box must not keep the old value.
+                let mut removed: Vec<&str> = vec![];
                 let mut res = Ok(Value::Null);
                 for (label, job) in jobs {
                     let r = match job {
                         Job::Text(f, Some(v)) => {
                             api("PUT", &format!("{base}/{f}"), Some(json!({ "value": v }))).await
                         }
-                        Job::Text(f, None) => api("DELETE", &format!("{base}/{f}"), None).await,
+                        Job::Text(f, None) => {
+                            let r = api("DELETE", &format!("{base}/{f}"), None).await;
+                            if r.is_ok() {
+                                removed.push(f);
+                            }
+                            r
+                        }
                         Job::Image(i, file) => {
                             let r =
                                 api_file("PUT", &format!("{base}/{}", IMAGES[i].0), file.into())
@@ -211,6 +230,10 @@ impl Page {
                 // A failed reload keeps the form; the toast shows the write's own answer.
                 if let Ok(fresh) = load(&base).await {
                     self.data.try_set(Some(Ok(fresh)));
+                    // A good answer reads every box again (below). A refused one keeps what was typed.
+                    if res.is_err() {
+                        removed.iter().for_each(|f| self.show_stored(f));
+                    }
                 }
                 self.sending.try_set(false);
                 res
