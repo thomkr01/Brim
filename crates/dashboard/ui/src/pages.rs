@@ -1335,40 +1335,12 @@ pub fn Logging(
             "essential"
         }
     });
-    let (msg, need) = (Msg::default(), step_up());
     // Bumped after a setup so the form below reloads the config the setup changed.
-    // A setup rebuilds the form from the server: edits not saved yet would be lost.
     let dirty = RwSignal::new(false);
     let fresh = RwSignal::new(0u32);
-    let g = guild.clone();
-    let busy = RwSignal::new(false);
     // Optional: private "Logs" and "Staff" categories with a channel per log type that has none yet.
-    let setup = move |_| {
-        let g = g.clone();
-        let call = guard(busy, async move {
-            let all: Vec<&str> = OPTIONAL_LOGS.iter().map(|(n, _)| *n).collect();
-            crate::common::post_fresh(
-                &g,
-                &format!("/api/guilds/{g}/logging/setup"),
-                json!({"logs": all}),
-            )
-            .await
-        });
-        run_act(
-            or_read(call, msg, move || {
-                // Not over edits typed while it ran.
-                if dirty.try_get_untracked() == Some(false) {
-                    fresh.update(|n| *n += 1)
-                }
-            }),
-            msg,
-            need,
-            move |_| {
-                msg.ok("Done");
-                fresh.update(|n| *n += 1)
-            },
-        );
-    };
+    let logs: Vec<&str> = OPTIONAL_LOGS.iter().map(|(n, _)| *n).collect();
+    let (g, logs) = (guild.clone(), json!({ "logs": logs }));
     // The button hides while every log type already has a channel: the setup would make nothing.
     // None: not known yet, and the page waits: the button came after the page showed and moved it down.
     let todo = RwSignal::new(None::<bool>);
@@ -1386,7 +1358,7 @@ pub fn Logging(
     });
     view! {
         {move || todo.with(Option::is_none).then(|| view! { <p class="loading wait-below"><Working /></p> })}
-        <div class="row"><Show when=move || todo.get() == Some(true)><button disabled=move || dirty.get() || busy.get() on:click=setup.clone()>{busy_label(move || busy.get(), "Create a channel per log type")}</button><Show when=move || dirty.get()><span class="chip orange">"Save your changes first"</span></Show></Show><Toast msg /></div>
+        <div class="row"><SetupButton guild=g part="logging" body=logs label="Create a channel per log type" show=Signal::derive(move || todo.get() == Some(true)) dirty fresh /></div>
         // Each row's links keep the other row's tab, so a row is built again only when the other row switches.
         {let g = guild.clone(); move || { let sub = sub.get(); view! { <PageTabs tabs=vec![Tab::link("brim", "brim", format!("#/{g}/logging/brim/{sub}")), Tab::link("discord", "discord", format!("#/{g}/logging/discord/{sub}"))] active=Signal::derive(move || tab.get().to_string()) /> } }}
         {let g = guild.clone(); move || { let tab = tab.get(); view! { <PageTabs tabs=vec![Tab::link("essential", "essential", format!("#/{g}/logging/{tab}/essential")), Tab::link("customize", "customize", format!("#/{g}/logging/{tab}/customize"))] active=Signal::derive(move || sub.get().to_string()) /> } }}
@@ -1427,29 +1399,30 @@ fn RouteNote(guild: String) -> impl IntoView {
     }
 }
 
-/// Golden channel: one click makes the honeypot channel and turns it on, then the settings form.
+/// The one-click setup of a page with settings (`part`/setup): it makes things in Discord and saves
+/// them, then the page builds the form anew (`fresh`). Off while the form has unsaved edits
+/// (`dirty`): the new form would drop them. `sure`: asked before it runs.
 #[component]
-pub fn Catch(guild: String) -> impl IntoView {
+fn SetupButton(
+    guild: String,
+    part: &'static str,
+    body: Value,
+    label: &'static str,
+    #[prop(optional)] sure: Option<&'static str>,
+    show: Signal<bool>,
+    dirty: RwSignal<bool>,
+    fresh: RwSignal<u32>,
+) -> impl IntoView {
     let (msg, need) = (Msg::default(), step_up());
-    // Bumped after a setup so the form below reloads the config the setup changed.
-    // A setup rebuilds the form from the server: edits not saved yet would be lost.
-    let dirty = RwSignal::new(false);
-    let fresh = RwSignal::new(0u32);
-    let g = guild.clone();
     let busy = RwSignal::new(false);
+    let (g, body) = (StoredValue::new(guild), StoredValue::new(body));
     let setup = move |_| {
-        let sure = "This creates #golden-channel at the top of the server and turns the golden channel on: anyone who writes there gets the action below, except the Owner, Extra Owners, Trusted Admins, whitelisted members and bots. Continue?";
-        if !web_sys::window()
-            .unwrap()
-            .confirm_with_message(sure)
-            .unwrap_or(false)
-        {
+        if sure.is_some_and(|sure| !web_sys::window().unwrap().confirm_with_message(sure).unwrap_or(false)) {
             return;
         }
-        let g = g.clone();
+        let (g, body) = (g.get_value(), body.get_value());
         let call = guard(busy, async move {
-            crate::common::post_fresh(&g, &format!("/api/guilds/{g}/catch/setup"), json!({}))
-                .await
+            crate::common::post_fresh(&g, &format!("/api/guilds/{g}/{part}/setup"), body).await
         });
         run_act(
             or_read(call, msg, move || {
@@ -1466,6 +1439,20 @@ pub fn Catch(guild: String) -> impl IntoView {
             },
         );
     };
+    view! {
+        <Show when=move || show.get()><button disabled=move || dirty.get() || busy.get() on:click=setup>{busy_label(move || busy.get(), label)}</button><Show when=move || dirty.get()><span class="chip orange">"Save your changes first"</span></Show></Show>
+        <Toast msg />
+    }
+}
+
+/// Golden channel: one click makes the honeypot channel and turns it on, then the settings form.
+#[component]
+pub fn Catch(guild: String) -> impl IntoView {
+    // Bumped after a setup so the form below reloads the config the setup changed.
+    let dirty = RwSignal::new(false);
+    let fresh = RwSignal::new(0u32);
+    let sure = "This creates #golden-channel at the top of the server and turns the golden channel on: anyone who writes there gets the action below, except the Owner, Extra Owners, Trusted Admins, whitelisted members and bots. Continue?";
+    let g = guild.clone();
     // The setup button hides once the golden channel is set and still exists in Discord. None: not
     // known yet, and the page waits: the button came after the page showed and moved it down.
     let set_up = RwSignal::new(None::<bool>);
@@ -1500,7 +1487,7 @@ pub fn Catch(guild: String) -> impl IntoView {
     });
     view! {
         {move || set_up.with(Option::is_none).then(|| view! { <p class="loading wait-below"><Working /></p> })}
-        <div class="row">{move || view! { <Stat label="Caught" value=caught.get() copy=false /> }}<Show when=move || set_up.get() == Some(false)><button disabled=move || dirty.get() || busy.get() on:click=setup.clone()>{busy_label(move || busy.get(), "Set up channel")}</button><Show when=move || dirty.get()><span class="chip orange">"Save your changes first"</span></Show></Show><Toast msg /></div>
+        <div class="row">{move || view! { <Stat label="Caught" value=caught.get() copy=false /> }}<SetupButton guild=g part="catch" body=json!({}) label="Set up channel" sure show=Signal::derive(move || set_up.get() == Some(false)) dirty fresh /></div>
         {move || { fresh.track(); view! { <Section guild=guild.clone() name="catch".to_string() dirty on_save=Callback::new(move |_| saved.update(|n| *n += 1)) /> } }}
     }
 }
@@ -1515,36 +1502,12 @@ async fn config_and_discord(g: &str) -> (Result<Value, String>, Result<Value, St
 /// Tickets settings with a one-click setup that creates the category and the ticket log.
 #[component]
 pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoView {
-    let (msg, need) = (Msg::default(), step_up());
     // Bumped after a setup so the form below reloads the config the setup changed.
-    // A setup rebuilds the form from the server: edits not saved yet would be lost.
     let dirty = RwSignal::new(false);
     let fresh = RwSignal::new(0u32);
     // Bumped after a save, so Panels lists the saved panels.
     let saved = RwSignal::new(0u32);
     let (g, g2) = (guild.clone(), guild.clone());
-    let busy = RwSignal::new(false);
-    let setup = move |_| {
-        let g = g.clone();
-        let call = guard(busy, async move {
-            crate::common::post_fresh(&g, &format!("/api/guilds/{g}/tickets/setup"), json!({}))
-                .await
-        });
-        run_act(
-            or_read(call, msg, move || {
-                // Not over edits typed while it ran.
-                if dirty.try_get_untracked() == Some(false) {
-                    fresh.update(|n| *n += 1)
-                }
-            }),
-            msg,
-            need,
-            move |_| {
-                msg.ok("Done");
-                fresh.update(|n| *n += 1)
-            },
-        );
-    };
     // The setup button hides once the ticket category and log channel are set and still exist in Discord.
     // None: not known yet, and the page waits: the button came after the page showed and moved it down.
     let set_up = RwSignal::new(None::<bool>);
@@ -1594,7 +1557,7 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
         <PageTabs tabs=tabs.map(|(k, t)| Tab::link(k, t, if k == "settings" { format!("#/{g4}/tickets") } else { format!("#/{g4}/tickets/{k}") })).to_vec() active=tab />
         <div class:hide=not("settings")>
         {move || set_up.with(Option::is_none).then(|| view! { <p class="loading wait-below"><Working /></p> })}
-        <div class="row"><Show when=move || set_up.get() == Some(false)><button disabled=move || dirty.get() || busy.get() on:click=setup.clone()>{busy_label(move || busy.get(), "Set up the ticket category and log")}</button><Show when=move || dirty.get()><span class="chip orange">"Save your changes first"</span></Show></Show><Toast msg /></div>
+        <div class="row"><SetupButton guild=g part="tickets" body=json!({}) label="Set up the ticket category and log" show=Signal::derive(move || set_up.get() == Some(false)) dirty fresh /></div>
         {move || { fresh.track(); view! { <Section guild=guild.clone() name="tickets".to_string() dirty on_save=Callback::new(move |_| saved.update(|n| *n += 1)) /> } }}
         </div>
         <div class:hide=not("publish")>
