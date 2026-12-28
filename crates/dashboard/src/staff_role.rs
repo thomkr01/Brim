@@ -49,6 +49,41 @@ fn each_list(config: &mut Value, mut f: impl FnMut(&mut Value)) {
     }
 }
 
+/// Puts `new` in place of `old` in every list of [`each_list`]. True when one named it.
+fn move_lists(config: &mut Value, old: i64, new: i64) -> bool {
+    let mut any = false;
+    each_list(config, |list| {
+        for v in list.as_array_mut().into_iter().flatten() {
+            if v.as_str() == Some(&old.to_string()) {
+                *v = json!(new.to_string());
+                any = true;
+            }
+        }
+    });
+    any
+}
+
+/// The forms, giveaways, triggers and saved texts that name a level role that was made again.
+/// The role is there already, so a failure is only logged.
+async fn move_rows(st: &AppState, guild: i64, old: i64, new: i64) {
+    let rows = brim_core::roles::move_in_rows(&st.db, guild, old as u64, new as u64).await;
+    if let Err(e) = rows {
+        tracing::warn!(
+            ?e,
+            guild,
+            "moving saved rows to a level role made again failed"
+        );
+    }
+    let r = brim_core::giveaways::relink_roles(&st.db, guild, old, new).await;
+    if let Err(e) = r {
+        tracing::warn!(
+            ?e,
+            guild,
+            "moving giveaways to a level role made again failed"
+        );
+    }
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/guilds/{guild}/staff-role", get(state).post(set))
 }
@@ -556,7 +591,7 @@ pub(crate) async fn levels_again(st: &AppState, s: &Sess, guild: i64, config: &V
         .into_iter()
         .filter(|(level, r)| level != STAFF && !roles.iter().any(|x| x.id == r.to_string()))
         .collect();
-    let mut made = vec![];
+    let (mut made, mut version) = (vec![], None);
     for (level, old) in gone {
         let Some(body) = crate::sections::level_role_body(&level) else {
             continue;
@@ -565,14 +600,20 @@ pub(crate) async fn levels_again(st: &AppState, s: &Sess, guild: i64, config: &V
             .await?
             .parse()
             .map_err(|_| ApiError::BadRequest("Discord gave a bad role id.".into()))?;
+        let mut tx = st.db.begin().await?;
+        let (cur, mut config) = store::locked(&mut tx, guild).await?;
         let moved = sqlx::query("update level_roles set role_id = $3, made = true where guild_id = $1 and level = $2 and role_id = $4")
             .bind(guild)
             .bind(&level)
             .bind(new)
             .bind(old)
-            .execute(&st.db)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
+        if moved > 0 && move_lists(&mut config, old, new) {
+            version = Some(store::commit(&mut tx, guild, cur, &config, s.user_id).await?);
+        }
+        tx.commit().await?;
         if moved == 0 {
             // Changed on the Permits page meanwhile: the new role is not needed.
             let at = format!("/guilds/{guild}/roles/{new}");
@@ -581,6 +622,7 @@ pub(crate) async fn levels_again(st: &AppState, s: &Sess, guild: i64, config: &V
             }
             continue;
         }
+        move_rows(st, guild, old, new).await;
         made.push(format!("<@&{new}>"));
     }
     if !made.is_empty() {
@@ -591,7 +633,7 @@ pub(crate) async fn levels_again(st: &AppState, s: &Sess, guild: i64, config: &V
             s,
             guild,
             config,
-            None,
+            version,
             &format!(
                 "made the level role {} again from the security score",
                 made.join(" and ")
@@ -643,15 +685,10 @@ pub(crate) async fn make_again(st: &AppState, s: &Sess, guild: i64, level: Level
         }
         return Err(ApiError::Conflict(cur));
     }
-    each_list(&mut config, |list| {
-        for v in list.as_array_mut().into_iter().flatten() {
-            if v.as_str() == Some(&old.to_string()) {
-                *v = json!(new.to_string());
-            }
-        }
-    });
+    move_lists(&mut config, old, new);
     let version = store::commit(&mut tx, guild, cur, &config, s.user_id).await?;
     tx.commit().await?;
+    move_rows(st, guild, old, new).await;
     log_by(
         st,
         s,
@@ -1017,9 +1054,24 @@ mod tests {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        // Rows outside the settings name the role too: here a saved message that mentions it.
+        sqlx::query(
+            "insert into embeds (guild_id, name, message, updated_by)
+             values ($1, 'a', '{\"content\": \"Ask <@&1000>\"}', 1)",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
         let _ = super::make_again(&st, &s, g, crate::access::Level::Owner)
             .await
             .unwrap();
+        let saved: Value = sqlx::query_scalar("select message from embeds where guild_id = $1")
+            .bind(g)
+            .fetch_one(&st.db)
+            .await
+            .unwrap();
+        assert_eq!(saved["content"], "Ask <@&1001>");
         let (_, config) = crate::store::current(&st.db, g).await.unwrap();
         brim_core::db::purge_guild(&st.db, g).await.unwrap();
         assert_eq!(config["panic"]["warned_roles"], json!(["1001"]));

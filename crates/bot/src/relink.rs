@@ -26,12 +26,7 @@ pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>, im
     if let Err(e) = crate::feeds::relink(app, gid, &map).await {
         tracing::warn!(?e, %gid, "moving feeds to recreated channels failed");
     }
-    if let Err(e) = given_roles(app, gid, &map).await {
-        tracing::warn!(?e, %gid, "moving given roles to recreated roles failed");
-    }
-    if let Err(e) = texts(app, gid, &map).await {
-        tracing::warn!(?e, %gid, "moving the mentions in saved messages failed");
-    }
+    given_roles(app, gid, &map).await;
     match run(app, gid, &map, &channels(&map, image)).await {
         Ok(0) => {}
         Ok(n) => tracing::info!(%gid, n, "config ids moved to recreated objects"),
@@ -121,28 +116,14 @@ async fn run(
 
 /// The roles Brim gives or gives back name the new ids: reaction role menus, the roles of forms,
 /// quarantine's saved roles, the roles held for verification, sticky roles, the roles of a trigger and
-/// roles that wait in a job. A saved id is a quoted string in the JSON rows, so a text swap
-/// cannot hit another number. A job's payload holds numbers, so it is rebuilt.
-async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -> Result<()> {
+/// roles that wait in a job, and the texts that mention them. A job's payload holds numbers, so it
+/// is rebuilt.
+async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) {
     let g = gid.get() as i64;
     for (old, new) in map {
         let (o, n) = (*old as i64, *new as i64);
-        let (os, ns) = (format!("\"{old}\""), format!("\"{new}\""));
-        for q in [
-            "UPDATE reaction_posts SET menus = replace(menus::text, $2, $3)::jsonb
-             WHERE guild_id = $1 AND strpos(menus::text, $2) > 0",
-            "UPDATE forms SET body = replace(body::text, $2, $3)::jsonb
-             WHERE guild_id = $1 AND strpos(body::text, $2) > 0",
-            // The roles that may use a trigger, or not.
-            "UPDATE message_rules SET spec = replace(spec::text, $2, $3)::jsonb
-             WHERE guild_id = $1 AND strpos(spec::text, $2) > 0",
-        ] {
-            sqlx::query(q)
-                .bind(g)
-                .bind(&os)
-                .bind(&ns)
-                .execute(&app.pool)
-                .await?;
+        if let Err(e) = brim_core::roles::move_in_rows(&app.pool, g, *old, *new).await {
+            tracing::warn!(?e, %gid, "moving the ids in saved rows and texts failed");
         }
         // Each move alone: one failed move must not keep the others from running.
         for q in [
@@ -178,28 +159,6 @@ async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -
             }
         }
     }
-    Ok(())
-}
-
-/// The saved texts mention the new ids (`<#id>`, `<@&id>`, a link to the channel).
-async fn texts(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -> Result<()> {
-    // The first channel of an old server has the id of the server, which stands in links too.
-    for (old, new) in map.iter().filter(|(old, _)| **old != gid.get()) {
-        for q in [
-            "UPDATE embeds SET message = replace(message::text, $2, $3)::jsonb
-             WHERE guild_id = $1 AND strpos(message::text, $2) > 0",
-            "UPDATE bot_messages SET message = replace(message::text, $2, $3)::jsonb
-             WHERE guild_id = $1 AND strpos(message::text, $2) > 0",
-        ] {
-            sqlx::query(q)
-                .bind(gid.get() as i64)
-                .bind(old.to_string())
-                .bind(new.to_string())
-                .execute(&app.pool)
-                .await?;
-        }
-    }
-    Ok(())
 }
 
 /// The old ids in `map` that were channels in the image.

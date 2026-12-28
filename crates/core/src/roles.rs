@@ -124,6 +124,43 @@ pub fn weave(base: &[u64], other: &[u64]) -> Vec<u64> {
     out
 }
 
+/// A role (or channel) that was made again: the rows that hold its id in JSON or in a saved text
+/// name the new one. The bot calls it after a restore, the dashboard after a Fix that makes a level
+/// role again. A failed step keeps no other from running.
+pub async fn move_in_rows(pool: &sqlx::PgPool, guild: i64, old: u64, new: u64) -> sqlx::Result<()> {
+    // A saved id is a quoted string, so a text swap cannot hit another number.
+    let (quoted, plain) = (
+        [format!("\"{old}\""), format!("\"{new}\"")],
+        [old.to_string(), new.to_string()],
+    );
+    let mut res = Ok(());
+    for (table, column, ids) in [
+        ("reaction_posts", "menus", &quoted),
+        ("forms", "body", &quoted),
+        // The roles that may use a trigger, or not.
+        ("message_rules", "spec", &quoted),
+        // Mentions in texts (`<#id>`, `<@&id>`, a link to the channel).
+        ("embeds", "message", &plain),
+        ("bot_messages", "message", &plain),
+    ] {
+        // The first channel of an old server has the id of the server, which stands in links too.
+        if ids == &plain && old as i64 == guild {
+            continue;
+        }
+        let r = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET {column} = replace({column}::text, $2, $3)::jsonb
+             WHERE guild_id = $1 AND strpos({column}::text, $2) > 0"
+        )))
+        .bind(guild)
+        .bind(&ids[0])
+        .bind(&ids[1])
+        .execute(pool)
+        .await;
+        res = res.and(r.map(drop));
+    }
+    res
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

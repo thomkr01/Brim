@@ -48,13 +48,13 @@ Discord takes a deleted role out of every channel and sends no event for the cha
 *Avoid:* `backup::give_back` puts the overwrites of a role that was made again on the channels that are still there. It gives no more than the role had when it was deleted (`live::Servers::had`), so a channel that staff closed since the backup stays closed. What a lock holds moves to the new role in `lockdown::relink_roles`, locked.
 *Check:* `a_role_made_again_gets_its_channels_back` (an older backup, a channel lock, a hidden server).
 
+### A Staff role made again dropped out of the ticket ping lists
+
+The Fix moved the alert lists to the new id but not `tickets.ping_roles` and the panels' lists, so new tickets pinged nobody for it. Forms, giveaways, triggers and saved messages kept the old id too, and the Fix of an Owner or Trusted Admin role moved nothing. *Avoid:* one walk over every list that may name the role (`each_list`, staff_role.rs) and one move of the saved rows (`brim_core::roles::move_in_rows`), which the bot uses after a restore. *Check:* `a_new_staff_role_takes_the_place_of_the_old_in_every_list`.
+
 ### An ended giveaway kept its old winner role and channel
 
 Only running giveaways moved to the new ids. A redraw, or a draw that waited, gave the deleted role and posted in the deleted channel. *Avoid:* an ended row is still used: move it too (`relink_roles`, `move_ended`). *Check:* the test of `relink_roles` on the extras in crates/core/src/giveaways.rs.
-
-### A Staff role made again dropped out of the ticket ping lists
-
-The Fix moved the alert lists to the new id but not `tickets.ping_roles` and the panels' lists, so new tickets pinged nobody for it. *Avoid:* one walk over every list that may name the role (`each_list`, staff_role.rs), used by the Fix and by the check of a picked role. *Check:* `a_new_staff_role_takes_the_place_of_the_old_in_every_list`.
 
 ### Sticky roles and waiting main role restores kept the old role id.
 
