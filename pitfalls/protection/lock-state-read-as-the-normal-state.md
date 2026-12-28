@@ -32,6 +32,10 @@ Setup looked for locked channels only before its first change. Its wait for the 
 
 A role lock strips permissions from roles, so a saved Administrator role looked harmless and `t!verify` could free it. *Avoid:* judge a role by its unlocked permissions (`lockdown::unlocked_role_perms`, the oldest lock snapshot wins over the live role). The rejoin grace for an autorole bot covers any number of bot changes in its 60 s, but only roles with no dangerous permission and no permit, read live (a failed lookup or a role Discord does not list counts as not plain; the cached guild info missed a role created a moment before); anything else quarantines the bot as before. A single-use grace brought back the false positive for a second autorole or level bot.
 
+### A layout export kept the denies of a lock and the slowmode of a flood
+
+The export read the live server raw, so a file taken during a lock or an automatic slowmode made both permanent at a later load. The backup had the right step already. *Avoid:* everything that saves the live server for a later write runs `push::live::backup_image` and refuses on `false`. Test `layout_file::tests::an_export_has_no_lock_and_no_automatic_slowmode`.
+
 ### A lock could run for years.
 
 No upper bound on lock duration (`999999d`). *Avoid:* `lock_marked` caps the duration at 30 days (`MAX_LOCK_SECS`).

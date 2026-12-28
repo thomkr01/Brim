@@ -56,12 +56,27 @@ async fn export(
         channels: normalized(l.image.channels.clone()),
         ..l.image.clone()
     };
+    let short = brim_core::push::layout::short_lived(&st.db, guild).await?;
+    // Counted now: the step below takes the temporary voice channels out itself.
+    let short_here = image
+        .channels
+        .iter()
+        .filter(|c| short.contains(&c.id))
+        .count();
+    // Never the state of a lock or of Auto Mod's slowmode: a load would make it permanent.
+    if !brim_core::push::live::backup_image(&st.db, guild, &mut image).await? {
+        let why = brim_core::protect::why(&st.db, guild).await?;
+        return Err(ApiError::BadRequest(why.map_or_else(
+            || "Brim could not export the layout. Try again.".into(),
+            brim_core::protect::refusal,
+        )));
+    }
     // The server icon goes in as a picture, not as a hash of this server.
     if let Some(s) = image.settings.as_mut() {
         s.icon = None;
     }
-    let short = brim_core::push::layout::short_lived(&st.db, guild).await?;
     let mut file = layout_file::shape(image, &short, !brim_is_admin(&l.roles, guild, l.setup.bot));
+    file.left_out.short_lived_channels = short_here;
     file.pictures = pictures(&st, guild, &l.guild, &l.roles, &file).await;
     file.extras = extras(&st, guild, &l.guild, &p, &layout_file::ids(&file.image)).await?;
     if p.settings {
@@ -518,6 +533,106 @@ mod tests {
         assert!(brim_is_admin(&roles(0, 8, 0), 1, 9));
         // Another bot's Administrator does not count.
         assert!(!brim_is_admin(&roles(1024, 0, 8), 1, 9));
+    }
+
+    /// The export never holds what a lock or Auto Mod's slowmode set for a time, and there is
+    /// no file while Brim protects the server.
+    #[tokio::test]
+    async fn an_export_has_no_lock_and_no_automatic_slowmode() {
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_703_000_000).await else {
+            return;
+        };
+        // One channel, with an id no other server has (it is the key of `auto_slowmode`).
+        let ch = g + 1;
+        let app = Router::new().fallback(move |uri: axum::http::Uri| async move {
+            let body = match uri.path().rsplit('/').next() {
+                Some("roles") => json!([{"id": g.to_string(), "name": "@everyone",
+                    "permissions": "0", "position": 0}]),
+                Some("channels") => {
+                    json!([{"id": ch.to_string(), "type": 0, "name": "a", "position": 0,
+                    "rate_limit_per_user": 30, "permission_overwrites": [
+                        {"id": g.to_string(), "type": 0, "allow": "0", "deny": "2048"}]},
+                    {"id": (ch + 1).to_string(), "type": 2, "name": "temp", "position": 1}])
+                }
+                Some("@me") => json!({"id": "1"}),
+                Some("1") => json!({"roles": []}),
+                _ => json!({"id": g.to_string(), "owner_id": "7", "name": "T"}),
+            };
+            body.to_string()
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let clean = [
+            "DELETE FROM lock_snapshots WHERE guild_id = $1",
+            "DELETE FROM auto_slowmode WHERE guild_id = $1",
+            "DELETE FROM temp_voice_channels WHERE guild_id = $1",
+        ];
+        for sql in clean {
+            sqlx::query(sql).bind(g).execute(&st.db).await.unwrap();
+        }
+        let lock = |kind: Value| {
+            json!({"kind": kind, "role_perms": [], "channel_denies": [[ch, g]],
+                "join_lock": false, "invites_paused": false, "prior": []})
+        };
+        let add = "INSERT INTO lock_snapshots (guild_id, kind, snapshot, state)
+             VALUES ($1, $2, $3::jsonb, 'locked')";
+        sqlx::query(add)
+            .bind(g)
+            .bind("channel")
+            .bind(lock(json!({"Channel": ch})).to_string())
+            .execute(&st.db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO auto_slowmode (channel_id, guild_id, prior_secs, set_secs, state)
+             VALUES ($1, $2, 5, 30, 'on')",
+        )
+        .bind(ch)
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO temp_voice_channels (channel_id, guild_id, creator_id, owner_id)
+             VALUES ($1, $2, 1, 5)",
+        )
+        .bind(ch + 1)
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let ask = || {
+            let parts = Parts {
+                settings: false,
+                emojis: false,
+                stickers: false,
+                sounds: false,
+            };
+            export(State(st.clone()), s.clone(), Path(g), Query(parts))
+        };
+        let file = ask().await.unwrap().0;
+        let c = &file["image"]["channels"][0];
+        assert_eq!(c["more"]["rate_limit_per_user"], 5, "{file}");
+        assert_eq!(c["overwrites"], json!([]), "{file}");
+        assert_eq!(file["left_out"]["short_lived_channels"], 1, "{file}");
+
+        sqlx::query(add)
+            .bind(g)
+            .bind("server")
+            .bind(lock(json!("Server")).to_string())
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let refused = ask().await;
+        assert!(
+            matches!(&refused, Err(ApiError::BadRequest(t)) if t.contains("protecting")),
+            "{:?}",
+            refused.map(|j| j.0)
+        );
+        for sql in clean {
+            sqlx::query(sql).bind(g).execute(&st.db).await.unwrap();
+        }
     }
 
     /// A load whose job is gone (dropped, given up, undone) shows as failed, and the next file loads.
