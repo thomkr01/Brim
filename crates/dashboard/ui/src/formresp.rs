@@ -24,6 +24,15 @@ fn status_label(st: &str) -> &'static str {
     }
 }
 
+/// What the bot wrote about the ticket of a response.
+fn ticket_line(x: &Value) -> Option<String> {
+    match (x["ticket"].as_i64(), x["ticket_note"].as_str().unwrap_or("")) {
+        (Some(n), _) => Some(format!("Ticket #{n}")),
+        (None, n) if !n.is_empty() => Some(format!("Ticket not opened: {n}")),
+        _ => None,
+    }
+}
+
 #[component]
 pub fn Responses(
     guild: String,
@@ -139,8 +148,23 @@ pub fn Responses(
                 return;
             }
             match r {
-                Ok(_) => msg.done("Brim opens the ticket in a moment."),
-                Err(e) => msg.err(e),
+                Ok(_) => {
+                    msg.done("Brim opens the ticket in a moment.");
+                    // The bot writes the ticket, or why not, on the response a moment later.
+                    // replay: the ticket of a response
+                    set_timeout(
+                        move || {
+                            if !g.is_disposed() {
+                                load()
+                            }
+                        },
+                        std::time::Duration::from_secs(6),
+                    );
+                }
+                Err(e) => {
+                    msg.refused(e);
+                    load()
+                }
             }
         })
     };
@@ -173,10 +197,11 @@ pub fn Responses(
             .map(|q| (s(&q["title"]), show(q, &x["answers"][s(&q["id"])])))
             .collect();
         let tickets_on = data.with_untracked(|v| v.as_ref().is_some_and(|v| v["tickets"]["enabled"] == true)) && !s(&x["user"]).is_empty();
-        let ticket = match (x["ticket"].as_i64(), s(&x["ticket_note"])) {
-            (Some(n), _) => Some(format!("Ticket #{n}")),
-            (None, n) if !n.is_empty() => Some(format!("Ticket not opened: {n}")),
-            _ => None,
+        // From the newest read of its row: the bot writes it after the press, and the dialog stays.
+        let (opened, id) = (x.clone(), x["id"].clone());
+        let ticket = move || {
+            let row = data.with(|v| v.as_ref().and_then(|v| v["responses"].as_array()?.iter().find(|r| r["id"] == id).cloned()));
+            ticket_line(row.as_ref().unwrap_or(&opened)).map(|l| view! { <p class="muted small">{l}</p> })
         };
         view! {
             <crate::common::Modal label="Response" close=Callback::new(move |_| close())><div class="card">
@@ -185,7 +210,7 @@ pub fn Responses(
                     {format!(" · {} · {}", status_label(&st), crate::discord::relative(x["at"].as_i64().unwrap_or(0) - now()))}</p>
                 {rows.into_iter().map(|(q, a)| view! { <div class="fqw"><b>{q}</b><p class="ans">{if a.is_empty() { "No answer".to_string() } else { a }}</p></div> }).collect_view()}
                 {(!x["reason"].is_null()).then(|| view! { <p class="muted small">{format!("Reason: {}", s(&x["reason"]))}</p> })}
-                {ticket.map(|l| view! { <p class="muted small">{l}</p> })}
+                {ticket}
                 <div class="row">
                     <button class="ghost" disabled=move || busy.get() || !tickets_on
                         title=if tickets_on { "" } else { "Turn on Tickets, and use a response with a member." }

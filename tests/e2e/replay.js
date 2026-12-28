@@ -62,6 +62,14 @@ const READS = {
   'a save with a working sign on its button': { at: () => `embeds/${psql("insert into embeds (guild_id, name, updated_by, saved_at, message) values (100000000000000001, 'steady', 200000000000000001, now(), jsonb_build_object('content', 'Hello')) returning id")}`,
     path: '/tag', times: 1, before: async (p) => { await p.locator('.tabs button', { hasText: 'Automation' }).click(); await settle(p); await p.locator('#mbtag').fill('steady'); },
     act: (p) => press(p.locator('button', { hasText: 'Save tag' })) },
+  // The line of the ticket comes into the open response without drawing it again.
+  'the ticket of a response': { at: () => {
+      psql("with f as (insert into forms (guild_id, kind, name, body, created_by, next_number) values (100000000000000001, 'application', 'steady', '{}', 200000000000000001, 2) returning id) insert into form_responses (form_id, guild_id, number, user_id, status, answers, via) select id, 100000000000000001, 1, 900000000000000001, 'open', '{}', 'web' from f");
+      return 'forms';
+    }, path: '/responses', times: 1,
+    before: async (p) => { await press(p.locator('li.card', { hasText: 'steady' }).locator('button', { hasText: 'Responses' })); await settle(p); await press(p.locator('tr.click')); },
+    act: (p) => press(p.locator('button', { hasText: 'Open ticket' })),
+    answer: (j, n) => ({ ...j, tickets: { enabled: true }, responses: (j.responses || []).map((r) => (n > 1 ? { ...r, ticket: 1 } : r)) }) },
   'the Refresh button': { at: 'overview', path: '/score', times: 1, act: (p) => press(p.locator('button.refresh:visible')) },
 };
 
@@ -170,6 +178,7 @@ const follow = async (ctx, guild, name, { at, path, times, answer, before, act }
     for (let next = left.shift(); next; next = left.shift()) failed.push(...await follow(ctx, guild, ...next).catch((e) => [`replay: ${next[0]}: ${e.message.split('\n')[0]}`]));
   }));
   psql("delete from embeds where name = 'steady'");
+  psql("delete from forms where name = 'steady'");
   await browser.close();
   if (failed.length) { console.log('replay.js FAILED:\n' + failed.join('\n')); process.exit(1); }
   console.log('replay.js ok');
