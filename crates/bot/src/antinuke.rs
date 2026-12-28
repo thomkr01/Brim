@@ -18,7 +18,7 @@ pub(crate) use hold::held_staff;
 pub(crate) use permit_roles::permit_fight_stopped;
 pub(crate) use quarantine::{
     is_bot, quarantine_actor, quarantine_as, quarantine_kind, quarantined, requarantine_rejoin,
-    Kind, Rejoin,
+    role_list, Kind, Rejoin,
 };
 pub(crate) use rank::{role_moved, seed_rank};
 pub(crate) use report::{capped, report_log, NUKE_GAP};

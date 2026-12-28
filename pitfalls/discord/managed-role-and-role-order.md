@@ -25,7 +25,7 @@ Roles Discord hands out were dropped only in `App::level`, so `permits::resolve`
 ### A role list without the member's managed roles is refused.
 
 Discord refuses a role list that leaves out a managed role (Server Booster, an integration's role), and refuses to remove one. The quarantine hold set a held member to `[quarantine]` and verification replaced roles with the verification roles, so both failed for a booster; because the hold used `?`, the actor who touched the member was then never quarantined. "Enforce permits" tried to remove a dangerous managed role and stopped at the error, so no log was sent.
-*Avoid:* build every full role list with `antinuke::quarantine_roles` (it keeps the managed roles) or add the member's managed roles yourself, and never remove a managed role on purpose: skip `GuildInfo::managed`. Covered: `hold` (now `back_to_quarantine`), `verify::grant`, `enforce_permits`. `Inverse::RestoreRoles` and Unquarantine restore saved lists, which held the managed roles when they were saved.
+*Avoid:* build every full role list with `antinuke::role_list` (the managed roles the member holds now, and no other), and never remove a managed role on purpose: skip `GuildInfo::managed`. Covered: `hold` (now `back_to_quarantine`), `verify::grant`, `enforce_permits`. A saved list is no proof: Unquarantine sent the managed roles as they were saved, so a member whose boost ended or began during the quarantine could not be released (`a_release_sends_the_managed_roles_the_member_holds_now`).
 
 ### A saved role id must be one the bot can use.
 

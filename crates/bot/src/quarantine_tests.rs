@@ -4695,6 +4695,30 @@ async fn main_roles_of_a_timeout_stay_saved_when_the_member_leaves() {
 }
 
 /// A release of a member who left ends the quarantine too: else a rejoin quarantines them again.
+/// Discord refuses a list that adds or drops a managed role: the one that is gone since is not sent,
+/// and the one the member got during the quarantine stays.
+#[tokio::test]
+async fn a_release_sends_the_managed_roles_the_member_holds_now() {
+    const NEW_BOOST: u64 = 506;
+    let Some(t) = T::new(810).await else { return };
+    let an = json!({"antinuke": {"quarantine_role": Q.to_string()}});
+    server(&t, 0, an).await;
+    let u = t.base * 10 + 1;
+    row(&t, 0, u, &[ROLE as i64, BOOST as i64]).await;
+    t.set(|m| {
+        let g = t.g(0).get();
+        m.roles.get_mut(&g).unwrap().push((NEW_BOOST, true, 0, 6));
+        m.members.insert((g, u), vec![Q, NEW_BOOST]);
+    });
+    let op = brim_antinuke::Inverse::Unquarantine { user: u };
+    assert!(crate::antinuke::apply_inverse(&t.app, t.g(0), &op)
+        .await
+        .unwrap());
+    assert_eq!(roles(&t, 0, u), Some(vec![ROLE, NEW_BOOST]));
+    assert_eq!(saved(&t, 0, u).await, None);
+    t.cleanup().await;
+}
+
 #[tokio::test]
 async fn a_member_who_left_is_released() {
     let Some(t) = T::new(753).await else { return };

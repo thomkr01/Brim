@@ -857,23 +857,26 @@ pub(crate) async fn apply_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse)
             .fetch_optional(&app.pool)
             .await?;
             if let Some((saved,)) = saved {
-                // A saved role deleted since would make Discord refuse the whole list.
-                let info = app.guild_info(gid).await?;
-                let roles: Vec<Id<RoleMarker>> = saved
-                    .iter()
-                    .filter_map(|r| Id::new_checked(*r as u64))
-                    .filter(|r| info.roles.contains_key(r))
-                    .collect();
                 let _releasing = Releasing::begin(gid, *user);
-                let given = app
-                    .http
-                    .update_guild_member(gid, Id::new(*user))
-                    .roles(&roles)
-                    .await;
                 // A member who left holds no role: they are released.
-                if let Err(e) = given {
-                    if crate::http_err::api_code(&e) != Some(10007) {
-                        return Err(e.into());
+                if let Some(m) = crate::http_err::member(&app.http, gid, Id::new(*user)).await? {
+                    // A saved role deleted since would make Discord refuse the whole list.
+                    let info = app.guild_info(gid).await?;
+                    let saved = saved
+                        .iter()
+                        .filter_map(|r| Id::new_checked(*r as u64))
+                        .filter(|r| info.roles.contains_key(r));
+                    let roles = super::role_list(saved, &m.roles, |r| info.managed.contains(r));
+                    let given = app
+                        .http
+                        .update_guild_member(gid, Id::new(*user))
+                        .roles(&roles)
+                        .await;
+                    if let Err(e) = given {
+                        // Left since the read.
+                        if crate::http_err::api_code(&e) != Some(10007) {
+                            return Err(e.into());
+                        }
                     }
                 }
                 // Nobody can verify out of it: the time limit starts now.

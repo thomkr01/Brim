@@ -9,9 +9,7 @@ use super::{
         fight_count, fight_held, owner_dm_due, owner_only_roles, permit_roles_in,
         take_back_log_due, Fights, OwnerDms, TakeBacks, FIGHT_MAX, TAKE_BACK_LOG_EVERY,
     },
-    quarantine::{
-        held, quarantine_roles, record_quarantine, restore_row, row_flags, save_row, Kind,
-    },
+    quarantine::{held, record_quarantine, restore_row, role_list, row_flags, save_row, Kind},
     rank::{newly_above, seed_rank, ABOVE},
     replay_age,
     report::{
@@ -210,9 +208,11 @@ fn one_nuke_run_per_actor_and_late_actions_rerun_it() {
 #[test]
 fn quarantine_keeps_only_the_quarantine_role_and_managed_roles() {
     let id = |n| Id::<RoleMarker>::new(n);
-    let got = quarantine_roles(Some(id(9)), &[id(1), id(2), id(3)], &[id(2), id(7)]);
+    let got = role_list(Some(id(9)), &[id(1), id(2), id(3)], |r| {
+        [id(2), id(7)].contains(r)
+    });
     assert_eq!(got, vec![id(9), id(2)]);
-    assert!(quarantine_roles(None, &[id(1)], &[]).is_empty());
+    assert!(role_list(None, &[id(1)], |_| false).is_empty());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Nobody but staff ends a quarantine by hand: role and overwrite changes of a held member are undone.
 use super::{
     contain::deny_member,
-    quarantine::{is_bot, quarantine_kind, quarantine_parts, quarantine_roles},
+    quarantine::{is_bot, quarantine_kind, quarantine_parts, role_list},
     report::{undone_log, unsure_log, OFF},
     revert::quarantine_and_revert,
 };
@@ -415,7 +415,7 @@ async fn hold_role_overwrite(
     Ok(())
 }
 
-/// Sets a quarantined member's roles back to what [`quarantine_roles`] leaves.
+/// Sets a quarantined member's roles back to what [`role_list`] leaves.
 async fn back_to_quarantine(
     app: &App,
     cfg: &GuildCfg,
@@ -424,7 +424,7 @@ async fn back_to_quarantine(
 ) -> Result<()> {
     let member = app.http.guild_member(gid, user).await?.model().await?;
     let (q, managed) = quarantine_parts(app, gid, cfg).await?;
-    let roles = quarantine_roles(q, &member.roles, &managed);
+    let roles = role_list(q, &member.roles, |r| managed.contains(r));
     app.http
         .update_guild_member(gid, user)
         .roles(&roles)

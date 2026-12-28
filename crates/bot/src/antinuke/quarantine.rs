@@ -75,7 +75,7 @@ pub(crate) async fn quarantine_as(
     if q.is_none() && cfg.antinuke.quarantine_role.is_some() {
         quarantine_role_missing(app, gid).await;
     }
-    let roles = quarantine_roles(q, &member.roles, &managed);
+    let roles = role_list(q, &member.roles, |r| managed.contains(r));
     let saved: Vec<i64> = member.roles.iter().map(|r| r.get() as i64).collect();
     let (on_join, released) = row_flags(kind, cfg_ok, other_roles(&member.roles, q, &managed));
     // Saved before the roles go, so a crash between the two never loses them. A second
@@ -278,20 +278,22 @@ async fn quarantine_role_missing(app: &App, gid: Id<GuildMarker>) {
     }
 }
 
-/// The role list a quarantined member keeps: the quarantine role, plus the managed (bot or
-/// integration) roles they hold, as Discord refuses a list that drops one.
-pub(super) fn quarantine_roles(
-    quarantine: Option<Id<RoleMarker>>,
+/// The whole role list a member (who holds `member` now) gets when Brim sets it to `wanted`:
+/// Discord refuses a list that adds or drops a managed (bot, booster or integration) role, so
+/// those they hold stay and no other is sent.
+pub(crate) fn role_list(
+    wanted: impl IntoIterator<Item = Id<RoleMarker>>,
     member: &[Id<RoleMarker>],
-    managed: &[Id<RoleMarker>],
+    managed: impl Fn(&Id<RoleMarker>) -> bool,
 ) -> Vec<Id<RoleMarker>> {
-    quarantine
+    wanted
         .into_iter()
-        .chain(member.iter().copied().filter(|r| managed.contains(r)))
+        .filter(|r| !managed(r))
+        .chain(member.iter().copied().filter(&managed))
         .collect()
 }
 
-/// The member holds only what [`quarantine_roles`] leaves: they are still held in Discord.
+/// The member holds only what [`role_list`] leaves: they are still held in Discord.
 pub(super) fn held(
     member: &[Id<RoleMarker>],
     quarantine: Option<Id<RoleMarker>>,
@@ -314,7 +316,7 @@ pub(super) fn row_flags(kind: Kind, cfg_ok: bool, other: bool) -> (bool, bool) {
     (on_join, cfg_ok && kind == Kind::Real && other)
 }
 
-/// The member holds a role [`quarantine_roles`] would take.
+/// The member holds a role [`role_list`] would take.
 fn other_roles(
     member: &[Id<RoleMarker>],
     quarantine: Option<Id<RoleMarker>>,

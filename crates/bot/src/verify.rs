@@ -2058,16 +2058,8 @@ pub(crate) async fn grant(
     // off since they joined.
     let join = crate::antinuke::quarantine_kind(app, gid, user).await? == Some(true);
     if v.verify.replace_roles || join {
-        // Discord refuses a role list that drops a managed (booster, integration) role.
         let member = app.http.guild_member(gid, user).await?.model().await?;
-        let mut roles = roles;
-        let managed: Vec<_> = member
-            .roles
-            .iter()
-            .copied()
-            .filter(|r| info.managed.contains(r) && !roles.contains(r))
-            .collect();
-        roles.extend(managed);
+        let roles = crate::antinuke::role_list(roles, &member.roles, |r| info.managed.contains(r));
         app.http
             .update_guild_member(gid, user)
             .roles(&roles)
