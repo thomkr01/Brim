@@ -30,6 +30,10 @@ Default messages can carry buttons that code adds (`giveaway.running`, `ticket.c
 Form replies had the same gap: `form.sent`, `form.updated` and `form.page_saved` carry Withdraw or page buttons but had no rows in the table (found when the DM way added `form.dm_question` and `form.dm_summary`).
 *Avoid:* a new button under a default message is added to that table in the same change. The preview must never show an example that the bot cannot post (a running giveaway shows a count of winners).
 
+### The test DM of a giveaway message ignored the server's pictures
+
+The list and the preview took the banner and the sponsor picture from the server's settings, and the test DM took the fixed examples, so it showed pictures that the server had turned off. *Avoid:* one function, `examples` in `botmsgs.rs`, takes the settings. *Test:* `a_test_dm_follows_the_server_giveaway_pictures`.
+
 ### The test send of a default message posted raw emoji tags
 
 "Send test to me" posted `{e:trophy}` and the CONGRATS tags as text in winners, reroll and every other message whose text sits above the embeds, because `fill_emoji` fills only the title, description, footer and fields of embeds. *Avoid:* the test send fills every text of the message with `fill_all` (all strings, like the bot's own `fill_tags`), so it matches the real post.

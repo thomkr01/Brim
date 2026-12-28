@@ -114,9 +114,8 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
                     let (label, example) = botmsg::var_info(&d.key, v);
                     let example = if is_log_type(d, v) { &d.name } else { example };
                     let example = if d.key == "ticket.panel" && *v == "panels" && !panel_text.is_empty() { panel_text.as_str() } else { example };
-                    let banner = banner_example(&cfg, &site, &d.key);
-                    let example = if *v == "banner" { banner.as_str() } else { example };
-                    let example = if *v == "sponsor_picture" && cfg["giveaways"]["sponsor_picture"] != true { "" } else { example };
+                    let choice = server_choice(&cfg, &site, &d.key, v);
+                    let example = choice.as_deref().unwrap_or(example);
                     json!({"name": botmsg::public_name(&d.key, v), "label": label, "example": example})
                 })
                 .collect();
@@ -245,21 +244,7 @@ async fn shown(
         .flatten()
         .unwrap_or_default();
     let (_, cfg) = crate::store::current(&st.db, guild).await?;
-    let mut ex = examples(d, &server);
-    // The giveaway banner the server chose (none: no picture), as members see it.
-    if let Some(b) = ex.iter_mut().find(|(k, _)| *k == "banner") {
-        b.1 = banner_example(
-            &cfg,
-            &std::env::var("DASHBOARD_URL").unwrap_or_default(),
-            &key,
-        );
-    }
-    // The sponsor's picture is off until the server turns it on.
-    if let Some(b) = ex.iter_mut().find(|(k, _)| *k == "sponsor_picture") {
-        if cfg["giveaways"]["sponsor_picture"] != true {
-            b.1.clear();
-        }
-    }
+    let mut ex = examples(d, &server, &cfg);
     // A page that shows the message for its own facts (a form's question) gives them as `?name=value`.
     for (k, v) in &given {
         if let Some(slot) = ex.iter_mut().find(|(n, _)| n == k) {
@@ -803,24 +788,29 @@ fn banner_example(cfg: &Value, site: &str, key: &str) -> String {
     }
 }
 
-/// The examples for `key`'s variables; `guild.name` gets the real server name.
-fn examples(d: &botmsg::Def, server: &str) -> Vec<(&'static str, String)> {
+/// What the server chose for a giveaway picture, in place of the fixed example: its banner, and
+/// no sponsor picture until it turns that on.
+fn server_choice(cfg: &Value, site: &str, key: &str, var: &str) -> Option<String> {
+    match var {
+        // Discord needs the full link; the editor's own preview uses the short one.
+        "banner" => Some(banner_example(cfg, site, key)),
+        "sponsor_picture" if cfg["giveaways"]["sponsor_picture"] != true => Some(String::new()),
+        _ => None,
+    }
+}
+
+/// The examples for `key`'s variables as the server's members see them; `guild.name` gets the
+/// real server name.
+fn examples(d: &botmsg::Def, server: &str, cfg: &Value) -> Vec<(&'static str, String)> {
+    let site = std::env::var("DASHBOARD_URL").unwrap_or_default();
     d.vars
         .iter()
         .map(|v| {
-            let ex = match *v {
+            let ex = server_choice(cfg, &site, &d.key, v).unwrap_or_else(|| match *v {
                 "guild.name" => server.to_string(),
                 "title" if is_log_type(d, v) => d.name.clone(),
-                // Discord needs the full link; the editor's own preview uses the short one.
-                "banner" => format!(
-                    "{}{}",
-                    std::env::var("DASHBOARD_URL")
-                        .unwrap_or_default()
-                        .trim_end_matches('/'),
-                    botmsg::var_info(&d.key, v).1
-                ),
                 _ => botmsg::var_info(&d.key, v).1.replace("\\n", "\n"),
-            };
+            });
             (*v, ex)
         })
         .collect()
@@ -864,7 +854,8 @@ async fn test(
         map.insert(s.user_id, Instant::now());
     }
     let server = st.discord.guild_name(guild).await?.unwrap_or_default();
-    let ex = examples(d, &server);
+    let (_, cfg) = crate::store::current(&st.db, guild).await?;
+    let ex = examples(d, &server, &cfg);
     let vars: Vec<(&str, &str)> = ex.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let mut m = botmsg::render(&key, stored.as_ref(), &vars);
     botmsg::as_sent(&key, &mut m);
@@ -1301,6 +1292,58 @@ mod tests {
         )
         .is_err());
         assert!(kit_plan(&json!({"kit": "brim-messages", "version": 1}), &[]).is_err());
+    }
+
+    /// The test DM shows the giveaway banner and the sponsor picture as the server set them.
+    #[tokio::test]
+    async fn a_test_dm_follows_the_server_giveaway_pictures() {
+        use axum::routing::post;
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_967_500_000).await else {
+            return;
+        };
+        let sent = std::sync::Arc::new(Mutex::new(Value::Null));
+        let seen = sent.clone();
+        let mock = axum::Router::new()
+            .route(
+                "/users/@me/channels",
+                post(|| async { Json(json!({"id": "5"})) }),
+            )
+            .route(
+                "/channels/5/messages",
+                post(move |Json(b): Json<Value>| async move {
+                    *seen.lock().unwrap() = b;
+                    Json(json!({"id": "6"}))
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, mock).await });
+        let config = json!({"giveaways": {"banner": "none"}});
+        sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
+            .bind(g)
+            .bind(config)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let body = Json(Test { message: None });
+        let _ = test(
+            State(st.clone()),
+            s,
+            Path((g, "giveaway.running".into())),
+            body,
+        )
+        .await
+        .unwrap();
+        let dm = sent.lock().unwrap().to_string();
+        let sponsor = botmsg::var_info("giveaway.running", "sponsor_picture").1;
+        assert!(dm.contains("embeds"), "{dm}");
+        assert!(!dm.contains("giveaway-a.png"), "{dm}");
+        assert!(!dm.contains(sponsor), "{dm}");
+        sqlx::query("delete from guild_config where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
     }
 
     /// A preview reads the server's copy of an entry, and never that of a locked one.
