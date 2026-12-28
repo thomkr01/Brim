@@ -34,6 +34,12 @@ A refused delete in Discord was only a warning in the log. The row was gone, so 
 
 The grant job marked the server granted after Discord refused some role adds. The sweep then started the time limit of members who should have been let in, and `on_fail` could kick them. *Avoid:* the server counts as granted only when every add went through; a refusal is kept in the job (`failed`) and a new run starts in an hour.
 
+### A release with no case
+
+`verify` with no verification role to give ended a quarantine and returned before the case and the mod log, so nothing showed who ended it.
+*Avoid:* after a step that changed the member, no early return skips the case. The kind names the step that ran.
+*Check:* `verify_of_a_listed_member_keeps_the_list_off_them` (crates/bot/src/modcmds_tests.rs).
+
 ### A repair counted as the cure
 
 Another bot deleted the Verify button again and again. Each new post ended the note "nobody can verify", so staff got the same message every ten minutes, and each post started the time limits of all members again. Verification that was turned off left the note standing.

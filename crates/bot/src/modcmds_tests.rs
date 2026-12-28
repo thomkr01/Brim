@@ -372,8 +372,11 @@ async fn verify_of_a_listed_member_keeps_the_list_off_them() {
         (None, None),
         false,
     );
-    Box::pin(r).await.unwrap();
+    let text = Box::pin(r).await.unwrap().text;
+    assert!(text.contains("so no role was added"), "{text}");
     assert!(crate::raiders::allowed(&t.app, t.g(0), user).await.unwrap());
+    let case = "SELECT count(*) FROM cases WHERE guild_id = $1 AND kind = 'unquarantine'";
+    assert_eq!(t.count(case).await, 1, "the release is on record");
     t.cleanup().await;
 }
 

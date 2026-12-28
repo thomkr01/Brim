@@ -1347,14 +1347,16 @@ pub async fn run(
                         crate::raiders::lifted(app, gid, Id::new(user), actor_id).await;
                     }
                 }
-                if !crate::verify::has_safe_role(app, gid, &cfg.verification).await? {
-                    if held.is_some() {
-                        return plain(format!("Released <@{user}> from quarantine. No verification role Brim may give, so no role was added"));
-                    }
+                if crate::verify::has_safe_role(app, gid, &cfg.verification).await? {
+                    crate::verify::grant(app, gid, Id::new(user), &cfg.verification).await?;
+                    ("verify", user, None, None, format!("Verified <@{user}>"))
+                } else if held.is_some() {
+                    // The quarantine ended, so it goes on record as `unquarantine` does.
+                    let text = format!("Released <@{user}> from quarantine. No verification role Brim may give, so no role was added");
+                    ("unquarantine", user, None, None, text)
+                } else {
                     return plain("Set the verification roles on the dashboard first: none of them is a role Brim may give");
                 }
-                crate::verify::grant(app, gid, Id::new(user), &cfg.verification).await?;
-                ("verify", user, None, None, format!("Verified <@{user}>"))
             }
             ModCmd::Sanitize { user } => {
                 let m = app
