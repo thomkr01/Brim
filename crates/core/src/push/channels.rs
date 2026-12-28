@@ -484,7 +484,8 @@ fn limit(ows: &mut Vec<OverwriteImg>, limits: u64, ctx: &Ctx) {
 
 /// The row's badge and the custom roles it shows (owner decision 2026-11-18): the verification channel
 /// "Unverified", a limited one its custom roles or else "Staff", a members' channel where the
-/// main roles cannot send "Members read only" (Information), any other members' channel none.
+/// main roles cannot send "Members read only" (Information), any other members' channel none. A lock
+/// takes the sending everywhere, so while it is on no channel reads "Members read only".
 fn tag_of(c: &ChannelImg, a: &Access, ctx: &Ctx) -> (Option<&'static str>, Vec<String>) {
     if ctx.setup.verification_channel == Some(c.id) {
         return (Some("Unverified"), vec![]);
@@ -503,8 +504,7 @@ fn tag_of(c: &ChannelImg, a: &Access, ctx: &Ctx) -> (Option<&'static str>, Vec<S
             (false, _) => (None, custom),
         };
     }
-    let read_only = members_cannot_send(&c.overwrites, ctx);
-    (read_only.then_some("Members read only"), vec![])
+    (a.read_only.then_some("Members read only"), vec![])
 }
 
 /// Whether no main role (@everyone when there is none) can send with these overwrites.
@@ -2017,6 +2017,11 @@ pub(crate) mod tests {
         assert_eq!(tag("32"), (Some("Staff"), vec![]));
         assert_eq!(tag("33"), (None, vec!["6".to_string()]));
         assert_eq!(tag("34"), (Some("Unverified"), vec![]));
+        ctx.locked = true;
+        let n = desired(&live, &draft(json!({})), &ctx);
+        assert_eq!(node(&n, "31").tag, None, "a lock closed it");
+        assert_eq!(node(&n, "32").tag, Some("Staff"));
+        ctx.locked = false;
         // "Everyone" on the verification channel keeps it open to @everyone and the main role
         // out; on another channel the main role allow comes before @everyone's deny.
         let d = draft(
