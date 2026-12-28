@@ -1212,66 +1212,6 @@ def h_d20():
                  "h_d20: catch-up after a restart quarantined the attacker and reverted")
 
 
-def everyone_ow(chan):
-    c = call("GET", f"/channels/{chan}")
-    o = next((o for o in c["permission_overwrites"] if o["id"] == GUILD), None)
-    return (int(o["allow"]), int(o["deny"])) if o else None
-
-
-def h_panic_cat():
-    """Side note: during panic, can @everyone send in a channel inside a whitelisted category? Reports only."""
-    attacker, user, role, perms = attacker_setup()
-    old = {s: section(s) for s in ("backups", "panic", "antinuke")}
-    everyone_perms = lambda: int(next(r for r in call("GET", f"/guilds/{GUILD}/roles") if r["id"] == GUILD)["permissions"])
-    cat = call("POST", f"/guilds/{GUILD}/channels", body={"name": "h-cat", "type": 4})["id"]
-    child = call("POST", f"/guilds/{GUILD}/channels", body={"name": "h-cat-child", "parent_id": cat})["id"]
-    general = text_channel("general")
-    send = 1 << 11
-    def view(chan):
-        base = everyone_perms()
-        ow = everyone_ow(chan) or (0, 0)
-        return {"overwrite": ow, "can_send": bool(((base & ~ow[1]) | ow[0]) & send)}
-    before = {"cat": view(cat), "child": view(child), "general": view(general), "everyone": everyone_perms()}
-    antinuke_on()
-    set_config("backups", {"enabled": False})
-    set_config("panic", {"executors": 1, "window_secs": 600, "duration_secs": 60, "lock_on_trigger": True,
-                         "unlock_when_ending": True, "whitelisted_categories": [cat]})
-    since = snowflake_now()
-    during, after, ended, end = {}, {}, [], ""
-    try:
-        attack_channels(4, attacker)
-        for _ in range(60):
-            end = sql(f"select payload from scheduled_jobs where guild_id = {GUILD} and kind = 'panic_end'")
-            if end and '"exempt": [{' in end and int(sql(f"select count(*) from lock_snapshots where guild_id = {GUILD}")):
-                break
-            time.sleep(2)
-        time.sleep(5)
-        during = {"cat": view(cat), "child": view(child), "general": view(general), "everyone": everyone_perms()}
-        waited = 0
-        while not ended and waited < 150:
-            time.sleep(5)
-            waited += 5
-            ended = titled("panic", since, "Panic Mode Ended")
-        time.sleep(3)
-        after = {"cat": view(cat), "child": view(child), "general": view(general), "everyone": everyone_perms()}
-    finally:
-        if int(sql(f"select count(*) from lock_snapshots where guild_id = {GUILD}")):
-            sql(f"insert into scheduled_jobs (guild_id, kind, run_at) values ({GUILD}, 'unlock', now())")
-            wait_for(f"select count(*) from lock_snapshots where guild_id = {GUILD}", lambda n: n == 0)
-        for s_, v in old.items():
-            restore_section(s_, v)
-        for c in (child, cat):
-            call("DELETE", f"/channels/{c}", soft=True)
-        clean_nuke_channels()
-        free_attacker(user, perms)
-        print("cleaned: h-cat, h-cat-child, panic/backups/antinuke sections, attacker freed")
-    print(f"h_panic_cat: panic_end payload {end}")
-    print(f"h_panic_cat: before {before}")
-    print(f"h_panic_cat: during {during}")
-    print(f"h_panic_cat: after  {after} (ended={bool(ended)})")
-    return check(True, f"h_panic_cat: child channel can send during panic={during.get('child', {}).get('can_send')}, "
-                       f"category overwrite during={during.get('cat', {}).get('overwrite')}")
-
 def panic_write():
     """Panic stops all writing (live 13-11 follow-up): during panic every main role (or @everyone)
     cannot send in #general, a synced child of a whitelisted category still can, and after the end
@@ -1419,14 +1359,13 @@ SCENARIOS = {"spam": spam, "lock": lock, "mention_lock": mention_lock, "nuke": n
              "g2b_forward": g2b_forward,
              "g1_stale": g1_stale, "g1_verify_channel": g1_verify_channel, "g1_deleted_role": g1_deleted_role,
              "g2a_panic_lock": g2a_panic_lock, "g2a_timer": g2a_timer, "g2a_renew_404": g2a_renew_404,
-             "h_d58": h_d58, "h_d16": h_d16, "h_d20": h_d20, "h_panic_cat": h_panic_cat,
+             "h_d58": h_d58, "h_d16": h_d16, "h_d20": h_d20,
              "panic_write": panic_write, "public_log": public_log}
 
 if __name__ == "__main__":
     picked = sys.argv[1:] or ["all"]
-    # g2b_forward waits for the owner, and h_panic_cat only reports (it never fails), so "all"
-    # leaves both out.
-    names = [n for n in SCENARIOS if n not in ("g2b_forward", "h_panic_cat")] if picked == ["all"] else picked
+    # g2b_forward waits for the owner, so "all" leaves it out.
+    names = [n for n in SCENARIOS if n != "g2b_forward"] if picked == ["all"] else picked
     # The scenarios delete channels, restart the bot and edit config: never on a real server.
     members = call("GET", f"/guilds/{GUILD}?with_counts=true").get("approximate_member_count", 0)
     if members > 50:
