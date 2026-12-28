@@ -161,6 +161,8 @@ async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -
                  pass_roles = array_replace(pass_roles, $2, $3)
              WHERE guild_id = $1 AND ($2 = ANY(roles) OR $2 = ANY(pass_roles))",
             "UPDATE embeds SET channel_id = $3 WHERE guild_id = $1 AND channel_id = $2",
+            // The create channel of an open temporary channel: its buttons take the rights from it.
+            "UPDATE temp_voice_channels SET creator_id = $3 WHERE guild_id = $1 AND creator_id = $2",
             "WITH o AS (DELETE FROM rr_picks WHERE guild_id = $1 AND role_id = $2 RETURNING *)
              INSERT INTO rr_picks SELECT post_id, guild_id, user_id, $3 FROM o ON CONFLICT DO NOTHING",
             "WITH o AS (DELETE FROM rr_given WHERE guild_id = $1 AND role_id = $2 RETURNING *)
@@ -379,7 +381,7 @@ mod tests {
             permit_roles.role_id quarantines.saved_roles reaction_posts.menus rr_dropped_roles.role_id \
             rr_given.role_id rr_held_roles.roles rr_made_roles.role_id rr_picks.role_id \
             scheduled_jobs.payload sticky_msgs.channel_id sticky_runs.channel_id tickets.channel_id \
-            former_staff_roles.role_id verify_started.roles verify_started.pass_roles";
+            former_staff_roles.role_id verify_started.roles verify_started.pass_roles temp_voice_channels.creator_id";
         let stays = [
             ("the message in Discord went with its channel", "form_panels.channel_id forms.channel_id \
                 message_sends.channel_id message_sends.body message_webhooks.channel_id giveaways.thread_id \
@@ -417,16 +419,23 @@ mod tests {
             .chain([moved])
             .flat_map(str::split_whitespace)
             .collect();
+        // Column names that hold a server, a person, a message or a row of Brim in every table.
+        let never = "guild_id user_id actor_id mod_id author_id editor_id member_id owner_id reporter_id \
+            inviter_id host_id sponsor_id adder_id other_id audit_id entry_id last_id message_id \
+            log_message_id session_id token_id webhook_id permit_id rule_id embed_id form_id feed_id \
+            giveaway_id plan_id backup_id note_id short_id case_id row_id send_id";
         let live: Vec<String> = sqlx::query_scalar(
             "SELECT c.table_name || '.' || c.column_name FROM information_schema.columns c
              JOIN information_schema.tables t USING (table_schema, table_name)
              WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
                AND (c.udt_name IN ('jsonb', 'json', '_int8')
-                    OR c.column_name ~ 'role|channel|category|parent|target|thread|place|post')
+                    OR c.column_name ~ 'role|channel|category|parent|target|thread|place|post|creator|_ids?$')
+               AND c.column_name <> ALL(string_to_array($1, ' '))
                AND EXISTS (SELECT 1 FROM information_schema.columns g
                            WHERE g.table_schema = 'public' AND g.table_name = c.table_name
                              AND g.column_name = 'guild_id')",
         )
+        .bind(never.split_whitespace().collect::<Vec<_>>().join(" "))
         .fetch_all(&t.app.pool)
         .await
         .unwrap();
@@ -468,7 +477,19 @@ mod tests {
         brim_core::jobs::enqueue(&t.app.pool, id, kind, job, at)
             .await
             .unwrap();
+        t.exec(
+            "INSERT INTO temp_voice_channels (channel_id, guild_id, creator_id, owner_id)
+             VALUES ($1 * 100 + 9, $1, $1 * 100 + 1, 5)",
+        )
+        .await;
         relink(&t.app, g, &HashMap::from([(old, new)]), &img(&[old])).await;
+        let creator: i64 =
+            sqlx::query_scalar("SELECT creator_id FROM temp_voice_channels WHERE guild_id = $1")
+                .bind(id)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        assert_eq!(creator, new as i64, "the create channel made again");
         let (roles, text, channel): (Value, String, i64) = sqlx::query_as(
             "SELECT r.spec->'roles'->'ids', e.message->>'content', e.channel_id
              FROM message_rules r JOIN embeds e ON e.id = r.embed_id WHERE r.guild_id = $1",
@@ -489,6 +510,8 @@ mod tests {
         assert_eq!(kept, [new as i64]);
         t.exec("DELETE FROM embeds WHERE guild_id = $1").await;
         t.exec("DELETE FROM verify_started WHERE guild_id = $1")
+            .await;
+        t.exec("DELETE FROM temp_voice_channels WHERE guild_id = $1")
             .await;
         t.cleanup().await;
     }

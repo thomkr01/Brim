@@ -12,6 +12,10 @@ Seen: Channel Setup and Auto Setup, jobs, tickets.
 
 A restore makes a deleted channel again with a new id and the backup's overwrites. The channel lock still pointed at the old id, so the new channel was open and the unlock touched a channel that was gone. *Avoid:* after a restore or recreate, `lockdown::relink_channels` moves each channel lock and its timed unlock to the new id (`store::move_lock`) and locks the new channel; the prior state is the new channel's own overwrites.
 
+### A channel made again did not move the create channel of open temporary channels.
+
+`temp_voice_channels.creator_id` is a channel id. A restore made the create channel again, the row kept the old id, and Unlock or Show then built the rights from nothing: every role overwrite was lost. The test that lists the id columns did not match the name. *Avoid:* `relink` moves it, and `relink::tests::every_column_with_an_id_is_decided` now asks about every `_id` column that is not a known person, message or row name.
+
 ### A channel set up for an old main role kept current members out, and nothing saw it.
 
 Information was made while the saved main role was one deleted in Discord; the Member role came later. Information denied @everyone View and let in no current role, and `info_overwrites` returned nothing once @everyone was denied, so the Overview row, its Fix and Auto Setup all left it hidden. The verification channel had the gap the other way: made before the Member role existed, verified members kept seeing it, and the wizard's "Setup channel" reused it without its overwrites.
