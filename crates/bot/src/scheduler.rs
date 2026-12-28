@@ -236,6 +236,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
                 .context("job payload has no days")?;
             crate::proof::send_old_cases_log(app, gid.get(), count, days).await?;
         }
+        "feed_broken_log" => crate::feeds::broken_log(app, job.guild_id, &job.payload).await?,
         "timeout_end" => crate::timeout_end::run(app, gid, &job.payload).await?,
         "lock_update" => {
             let text = job.payload["text"]

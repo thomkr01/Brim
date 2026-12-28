@@ -96,6 +96,7 @@ pub const WORDS: &[Words] = &[
     one("appeal_log", "the log of an appeal", Do(NOTHING)),
     one("note_log", "the log of a note", Do(NOTHING)),
     one("case_log", "the log of a case", Do(NOTHING)),
+    one("feed_broken_log", "the log of a stopped feed", Do(NOTHING)),
     one("case_delete_log", "the log of a deleted case", Do(NOTHING)),
     one(
         "old_cases_log",
@@ -537,6 +538,7 @@ pub const DROPPED_ON_RETURN: &[&str] = &[
     "case_log",
     "case_delete_log",
     "old_cases_log",
+    "feed_broken_log",
     "load_log",
     "report_post",
     "lock_update",

@@ -235,14 +235,38 @@ async fn done(app: &App, r: &Row, res: Result<(), Fail>) -> Result<()> {
     .fetch_optional(&app.pool)
     .await?;
     if broken && was.as_deref() == Some("on") {
-        let log = Log::new("Feed Broken", RED)
-            .line("Feed", &feed_label(r))
-            .line("Channel", &format!("<#{}>", r.channel_id))
-            .line("Why", &error.unwrap_or_default())
-            .line("Effect", effect(r));
-        send_log(app, r.guild_id as u64, LogKind::Webhook, log).await?;
+        log_broken(app, r, &error.unwrap_or_default()).await?;
     }
     Ok(())
+}
+
+async fn log_broken(app: &App, r: &Row, why: &str) -> Result<()> {
+    let log = Log::new("Feed Broken", RED)
+        .line("Feed", &feed_label(r))
+        .line("Channel", &format!("<#{}>", r.channel_id))
+        .line("Why", why)
+        .line("Effect", effect(r));
+    send_log(app, r.guild_id as u64, LogKind::Webhook, log).await
+}
+
+/// The "Feed Broken" job: the dashboard reads followed repositories, so it queues the log of one
+/// that stopped. Nothing when the feed was deleted since.
+pub(crate) async fn broken_log(app: &App, guild: i64, job: &Value) -> Result<()> {
+    let id = job["feed"].as_i64().context("job payload has no feed")?;
+    let why = job["why"].as_str().context("job payload has no why")?;
+    let row: Option<Row> = sqlx::query_as(
+        "select id, guild_id, channel_id, kind, target, ping_role, name, picture, source_name,
+                source_picture, send_as_bot, message, primed, asked, fails from feeds
+         where id = $1 and guild_id = $2",
+    )
+    .bind(id)
+    .bind(guild)
+    .fetch_optional(&app.pool)
+    .await?;
+    match row {
+        Some(r) => log_broken(app, &r, why).await,
+        None => Ok(()),
+    }
 }
 
 /// What a stopped feed does, and the button that starts it again. A webhook feed stores no address
@@ -1224,6 +1248,35 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
+    }
+
+    /// The job the dashboard queues for a followed repository that stopped posts the same log.
+    #[tokio::test]
+    async fn a_stopped_followed_repository_is_logged() {
+        let Some(t) = crate::test_support::T::new(787).await else {
+            return;
+        };
+        let cfg = serde_json::json!({"logging": {"fallback": "700"}});
+        t.server_config(0, t.owner(), cfg).await;
+        let (g, id) = (t.g(0).get() as i64, t.base as i64);
+        t.set(|m| {
+            m.owners.insert(g as u64, t.owner());
+            m.text_channels.insert(700, (g as u64, false));
+        });
+        sqlx::query(
+            "insert into feeds (id, guild_id, channel_id, kind, target, created_by)
+             values ($1, $2, 7, 'github', 'a/b', 1)",
+        )
+        .bind(id)
+        .bind(g)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        let job = serde_json::json!({"feed": id, "why": "it is gone"});
+        super::broken_log(&t.app, g, &job).await.unwrap();
+        assert_eq!(t.calls("click Send latest"), 1);
+        t.exec("DELETE FROM feeds WHERE guild_id = $1").await;
+        t.cleanup().await;
     }
 
     fn row() -> Row {

@@ -16,6 +16,10 @@ Staff paste a site's normal address, and the add failed with "this is not an RSS
 
 A webhook feed stores no address (GitHub or GitLab calls Brim), and its repository name came only with the first event that posts, after the "Feed Connected" line was queued; `feed_label` printed the empty address in a code span. *Avoid:* take the name from every signed delivery, the ping too (`feedhooks::take`), and from the pasted link when the feed is added (`repo_of`, `gitlab_path`); `label_of` leaves out an empty address, and one equal to the name. The poster name of posts stays GitHub or GitLab. Test: `a_label_never_shows_an_empty_address`.
 
+### A followed GitHub repository that stopped wrote no "Feed Broken" log.
+
+The dashboard reads followed repositories and only marked the feed; the log was in the bot's RSS round, which never sees them. *Avoid:* each place that stops a feed also logs it; the dashboard queues `feed_broken_log` with the change. Tests: `a_followed_repository_that_stops_queues_its_log_once`, `a_stopped_followed_repository_is_logged`.
+
 ### Check now said nothing, and a new feed posted nothing to test with.
 
 The first check only remembers items, and Check now on a webhook feed did nothing. *Avoid:* Send latest posts the newest item (website, YouTube) or the newest event of a switched-on kind (GitHub, followed or webhook: the public events list, at most 5 events read), even one posted before, under a new delivery key. One at a time per feed (refused while one waits), not counted as a failed check. GitLab webhook feeds and private repositories say how to test instead (GitLab's Test button, GitHub's Recent Deliveries > Redeliver).

@@ -20,6 +20,7 @@ use crate::{feedhooks, AppState};
 use brim_automod::feed;
 use reqwest::{header, StatusCode};
 use serde_json::{json, Value};
+use sqlx::Connection;
 use std::{collections::HashMap, sync::OnceLock, time::Duration};
 
 const API: &str = "https://api.github.com/";
@@ -356,26 +357,48 @@ async fn round(st: &AppState, etags: &mut Etags) -> anyhow::Result<()> {
         // Nor does a failed Send latest: the timer's own checks decide.
         let count = !limit && r.asked.as_deref() != Some("test");
         let stop = error.is_some() && count && r.fails + 1 >= MAX_FAILS;
-        sqlx::query(
-            "update feeds set last_check = now(), last_error = $2,
-                    asked = case when asked is not distinct from $5 then null else asked end,
-                    fails = case when $2::text is null then 0 when $4 then fails else fails + 1 end,
-                    state = case when $3 and state = 'on' then 'broken'
-                                 when $2::text is null and state = 'broken' then 'on'
-                                 else state end
-             where id = $1",
-        )
-        .bind(r.id)
-        .bind(&error)
-        .bind(stop)
-        .bind(!count)
-        .bind(&r.asked)
-        .execute(&st.db)
-        .await?;
+        let mut db = st.db.acquire().await?;
+        record(&mut db, &r, error.as_deref(), stop, count).await?;
         if limit {
             break;
         }
     }
+    Ok(())
+}
+
+/// Saves the outcome of one check. A feed that stops now gets its "Feed Broken" log from the bot,
+/// queued in the same transaction.
+async fn record(
+    db: &mut sqlx::PgConnection,
+    r: &Due,
+    error: Option<&str>,
+    stop: bool,
+    count: bool,
+) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    let was: Option<(String, i64)> = sqlx::query_as(
+        "update feeds f set last_check = now(), last_error = $2,
+                asked = case when f.asked is not distinct from $5 then null else f.asked end,
+                fails = case when $2::text is null then 0 when $4 then f.fails else f.fails + 1 end,
+                state = case when $3 and f.state = 'on' then 'broken'
+                             when $2::text is null and f.state = 'broken' then 'on'
+                             else f.state end
+         from (select state from feeds where id = $1 for update) old where f.id = $1
+         returning old.state, f.guild_id",
+    )
+    .bind(r.id)
+    .bind(error)
+    .bind(stop)
+    .bind(!count)
+    .bind(&r.asked)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((_, guild)) = was.filter(|w| stop && w.0 == "on") {
+        let job = json!({"feed": r.id, "why": error});
+        let now = chrono::Utc::now().timestamp();
+        brim_core::jobs::enqueue(&mut *tx, guild, "feed_broken_log", job, now).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -832,6 +855,38 @@ mod tests {
         let due = due(&mut *tx, 60.0).await.unwrap();
         let ours: Vec<i64> = due.iter().map(|d| d.id).filter(|id| *id < 0).collect();
         assert_eq!(ours, [-2]);
+    }
+
+    /// A followed repository that stops queues its "Feed Broken" log, once.
+    #[tokio::test]
+    async fn a_followed_repository_that_stops_queues_its_log_once() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let db = brim_core::db::connect(&url).await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        sqlx::query(
+            "insert into feeds (id, guild_id, channel_id, kind, target, created_by, fails)
+             values (-12, 9710000012, 1, 'github', 'a/b', 1, 4)",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let feed = due(&mut *tx, 60.0).await.unwrap();
+        let feed = feed.iter().find(|d| d.id == -12).unwrap();
+        for _ in 0..2 {
+            record(&mut tx, feed, Some("gone"), true, true)
+                .await
+                .unwrap();
+        }
+        let jobs: Vec<Value> = sqlx::query_scalar(
+            "select payload from scheduled_jobs
+             where guild_id = 9710000012 and kind = 'feed_broken_log'",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(jobs, [json!({"feed": -12, "why": "gone"})]);
     }
 
     /// The commit of Send latest is remembered, but never as the first one of a feed.
