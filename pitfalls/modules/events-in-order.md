@@ -8,6 +8,10 @@ Seen: other modules.
 
 ## Cases
 
+### A channel update dropped a `voice remove` that a staff lock had not written yet.
+
+An update with no overwrite for a member deleted their temporary channel access row, also while the row waited for the unlock. The restore's own event can come before or after the unlock writes the row. *Avoid:* mark a row that is not on Discord yet and let no event drop it (`temp_voice_panel::apply`). Test: `a_staff_lock_on_the_channel_stays_until_the_unlock`.
+
 ### An invite diff per join picked a code by luck.
 
 `used_invite` fetched invites in each join's own task, so fetches could finish in either order and the older list overwrote the newer; it had no baseline after a restart, took the first grown code in HashMap order, guessed a vanished code as used and read a missing `uses` as 0. Root cause: a diff of shared state in parallel tasks, with a guess where data was unsure.

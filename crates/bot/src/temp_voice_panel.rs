@@ -224,8 +224,15 @@ pub(crate) async fn give(
 
 /// Brings the channel's rights in line with its record: one list, so any retry ends the same.
 /// Nothing while staff locked this channel: the unlock runs it ([`unlocked`]).
+///
+/// An access row with `added_at` = `infinity` is not on the channel yet, so a channel update
+/// does not take its missing overwrite for a removal ([`on_channel_update`]).
 pub(crate) async fn apply(app: &App, gid: Id<GuildMarker>, row: &Row) -> Result<()> {
     if brim_core::protect::channel_locked(&app.pool, row.channel_id as u64).await? {
+        sqlx::query("UPDATE temp_voice_access SET added_at = 'infinity' WHERE channel_id = $1")
+            .bind(row.channel_id)
+            .execute(&app.pool)
+            .await?;
         return Ok(());
     }
     let g = gid.get() as i64;
@@ -255,6 +262,13 @@ pub(crate) async fn apply(app: &App, gid: Id<GuildMarker>, row: &Row) -> Result<
         .update_channel(Id::new(row.channel_id as u64))
         .permission_overwrites(&ows)
         .await?;
+    sqlx::query(
+        "UPDATE temp_voice_access SET added_at = now()
+         WHERE channel_id = $1 AND added_at = 'infinity'",
+    )
+    .bind(row.channel_id)
+    .execute(&app.pool)
+    .await?;
     Ok(())
 }
 
@@ -1238,10 +1252,23 @@ mod tests {
         }
         say(&t, a, &["remove", &format!("<@{b}>")]).await;
         assert_eq!(t.calls(&path), 0, "the lock's overwrites stay");
+        // An update with no overwrite for `b`, more than 30 seconds later.
+        crate::temp_voice::own(first(&t), true);
+        let bare: twilight_model::channel::Channel =
+            serde_json::from_value(json!({"id": first(&t).to_string(), "type": 2})).unwrap();
+        let later = async || {
+            t.exec("UPDATE temp_voice_access SET added_at = added_at - interval '1 minute'")
+                .await;
+            on_channel_update(&t.app, &bare).await.unwrap();
+            t.count("SELECT count(*) FROM temp_voice_access WHERE channel_id = $1 + 1000")
+                .await
+        };
+        assert_eq!(later().await, 1, "during the lock");
         crate::lockdown::unlock(&t.app, t.g(0), Some(&lock))
             .await
             .unwrap();
         assert_eq!(written(&t)[&b], (0, Permissions::CONNECT.bits()));
+        assert_eq!(later().await, 0, "written, so a removal counts again");
         t.exec("DELETE FROM lock_snapshots WHERE guild_id = $1")
             .await;
         t.cleanup().await;

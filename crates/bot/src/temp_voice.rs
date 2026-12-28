@@ -60,7 +60,7 @@ pub(crate) fn is_own(channel: u64) -> bool {
         .contains(&channel)
 }
 
-fn own(channel: u64, on: bool) {
+pub(crate) fn own(channel: u64, on: bool) {
     let mut o = OWN.lock().unwrap_or_else(|e| e.into_inner());
     if on {
         if o.len() > 5_000 {
