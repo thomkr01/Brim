@@ -865,10 +865,17 @@ pub(crate) async fn apply_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse)
                     .filter(|r| info.roles.contains_key(r))
                     .collect();
                 let _releasing = Releasing::begin(gid, *user);
-                app.http
+                let given = app
+                    .http
                     .update_guild_member(gid, Id::new(*user))
                     .roles(&roles)
-                    .await?;
+                    .await;
+                // A member who left holds no role: they are released.
+                if let Err(e) = given {
+                    if crate::http_err::api_code(&e) != Some(10007) {
+                        return Err(e.into());
+                    }
+                }
                 // Nobody can verify out of it: the time limit starts now.
                 let g = gid.get() as i64;
                 let mut tx = app.pool.begin().await?;

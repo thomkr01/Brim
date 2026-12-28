@@ -8,6 +8,10 @@ Seen: Discord calls, Message Builder.
 
 ## Cases
 
+### A 404 for a member who left was read as done, or as failed
+
+An accepted timeout appeal read it as "already lifted", although Discord keeps the timeout for a rejoin. A quarantine release read it as a failure, so the account stayed quarantined. *Avoid:* say for each call what "Unknown Member" means for the state that Brim keeps. *Test:* `a_timeout_appeal_of_a_member_who_left_waits_for_them`, `a_member_who_left_is_released`.
+
 ### A 429 counted as a refusal.
 
 `http_err::refused` took every 4xx as "Discord says no", also 429, so a rate-limited call was dropped and not tried again. *Avoid:* `refused` leaves out 429; a 429 is Discord's pace and is tried again.

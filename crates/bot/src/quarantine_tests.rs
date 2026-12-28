@@ -4686,3 +4686,19 @@ async fn main_roles_of_a_timeout_stay_saved_when_the_member_leaves() {
     t.exec("DELETE FROM member_roles WHERE guild_id = $1").await;
     t.cleanup().await;
 }
+
+/// A release of a member who left ends the quarantine too: else a rejoin quarantines them again.
+#[tokio::test]
+async fn a_member_who_left_is_released() {
+    let Some(t) = T::new(753).await else { return };
+    let an = json!({"enabled": true, "quarantine_role": Q.to_string()});
+    t.server_config(0, t.owner(), json!({"antinuke": an})).await;
+    let gone = t.base * 10 + 4;
+    row(&t, 0, gone, &[]).await;
+    let release = brim_antinuke::Inverse::Unquarantine { user: gone };
+    crate::antinuke::run_inverse(&t.app, t.g(0), &release)
+        .await
+        .unwrap();
+    assert_eq!(saved(&t, 0, gone).await, None);
+    t.cleanup().await;
+}
