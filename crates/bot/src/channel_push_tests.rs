@@ -410,3 +410,96 @@ async fn a_push_does_not_write_over_the_lock_of_one_channel() {
         .await;
     t.cleanup().await;
 }
+
+/// The backup a push takes is a restore source like any other: no open temporary voice channel
+/// goes into it.
+#[tokio::test]
+async fn the_backup_of_a_push_leaves_temporary_channels_out() {
+    let Some((t, guild)) = server(47).await else {
+        return;
+    };
+    // A channel id of this test's own: the table keys on it alone.
+    let temp = t.base + 21;
+    t.set(|m| {
+        let all = m.channels.get_mut(&t.g(0).get()).unwrap();
+        all.as_array_mut()
+            .unwrap()
+            .push(json!({"id": temp.to_string(), "name": "temp", "type": 2,
+            "position": 2, "permission_overwrites": []}));
+    });
+    t.exec("DELETE FROM temp_voice_channels WHERE guild_id = $1")
+        .await;
+    let made = brim_core::temp_voice::insert(&t.app.pool, guild, temp as i64, 5, 5).await;
+    assert!(made.unwrap());
+    let j = job_of(&t, guild, now_secs()).await;
+    job(&t.app, t.g(0), &j).await.unwrap();
+    let image: sqlx::types::Json<brim_antinuke::Image> =
+        sqlx::query_scalar("SELECT image FROM backups WHERE guild_id = $1")
+            .bind(guild)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+    let ids: Vec<u64> = image.0.channels.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [20, 21]);
+    t.exec("DELETE FROM temp_voice_channels WHERE guild_id = $1")
+        .await;
+    t.cleanup().await;
+}
+
+/// A load of a backup must not lock a channel again, with nothing to lift it: the backup of a push
+/// holds a locked channel as it was before the lock.
+#[tokio::test]
+async fn the_backup_of_a_push_holds_a_locked_channel_as_it_was() {
+    let Some((t, guild)) = server(48).await else {
+        return;
+    };
+    // The lock denied writing for two roles: 7 had an overwrite before it, 8 had none.
+    let ow = |id: u64, deny: u64| json!({"id": id.to_string(), "type": 0, "allow": "0", "deny": deny.to_string()});
+    t.set(|m| {
+        let all = m.channels.get_mut(&t.g(0).get()).unwrap();
+        let locked = all
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|c| c["id"] == "20");
+        locked.unwrap()["permission_overwrites"] = json!([ow(7, 2048), ow(8, 2048)]);
+    });
+    sqlx::query(
+        "INSERT INTO lock_snapshots (guild_id, kind, state, snapshot)
+         VALUES ($1, 'Some(Channel(20))', 'locked', '{\"kind\": {\"Channel\": 20}, \"role_perms\": [],
+           \"channel_denies\": [[20, 7], [20, 8]], \"prior\": [[20, 7, 1024, 0]], \"join_lock\": false, \"invites_paused\": false}')",
+    )
+    .bind(guild)
+    .execute(&t.app.pool)
+    .await
+    .unwrap();
+    let mut d = Draft::default();
+    let news = json!({"kind": 0, "name": "news"});
+    d.items
+        .insert("new-0".into(), serde_json::from_value(news).unwrap());
+    sqlx::query("UPDATE channel_drafts SET draft = $2 WHERE guild_id = $1")
+        .bind(guild)
+        .bind(sqlx::types::Json(&d))
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    let j = job_of(&t, guild, now_secs()).await;
+    job(&t.app, t.g(0), &j).await.unwrap();
+    assert_eq!(state(&t, guild).await.1["phase"], "done");
+    let image: sqlx::types::Json<brim_antinuke::Image> =
+        sqlx::query_scalar("SELECT image FROM backups WHERE guild_id = $1")
+            .bind(guild)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+    let locked = image.0.channels.iter().find(|c| c.id == 20).unwrap();
+    let kept: Vec<_> = locked
+        .overwrites
+        .iter()
+        .map(|o| (o.target, o.allow, o.deny))
+        .collect();
+    assert_eq!(kept, [(7, 1024, 0)]);
+    t.exec("DELETE FROM lock_snapshots WHERE guild_id = $1")
+        .await;
+    t.cleanup().await;
+}

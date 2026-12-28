@@ -11,7 +11,7 @@ use brim_core::{
     push::{
         channels::{outline, what, world_of, Step},
         layout,
-        live::{live_from, live_image, no_backup_now, own_slowmode, slowed, Reads},
+        live::{backup_image, live_from, live_image, Reads},
         run,
     },
 };
@@ -502,11 +502,11 @@ async fn push(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
             // Taken once: a resume takes no second one.
             // The backup and "started" are one write, so a crash between them takes no second one.
             let mut image = live_image(guild, &w.raw.0, &w.raw.1);
-            own_slowmode(&mut image, &slowed(&app.pool, guild).await?);
+            let keep = backup_image(&app.pool, guild, &mut image).await?;
             let mut tx = app.pool.begin().await?;
-            let backup: Option<i64> = match no_backup_now(&app.pool, guild).await? {
-                true => None,
-                false => Some(
+            let backup: Option<i64> = match keep {
+                false => None,
+                true => Some(
                     sqlx::query_scalar(
                         "INSERT INTO backups (guild_id, image) VALUES ($1, $2) RETURNING id",
                     )

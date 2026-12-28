@@ -97,6 +97,11 @@ A Role lock saves each role's permissions and strips them, so sticky roles, veri
 
 During an active lock, deleting a locked overwrite, removing its deny or giving a stripped role its permissions back went unwatched (overwrite changes are not a watched action, a role's permission change counted only as a rename), and nothing reapplied the lock. *Avoid:* `antinuke::guard_lock` checks every role update and overwrite update or delete against the active locks' snapshots (`role_perms`, `channel_denies`, `prior`): the change is set back from the audit entry, logged, and counted on the Channel Updates or Role Updates card (when on). An Owner, Extra Owner or Trusted Admin is only logged. Every check in `on_audit` runs whatever an earlier one returned and the first error is returned at the end (`keep`): a `?` on `guard_perms` or `hold_overwrite` skipped the set-back, and one on the kick/ban hold skipped the count (D21).
 
+### The backup before a push or a Fix kept a one-channel lock and temporary voice channels.
+
+Both writers checked only the server-wide state, so a load would lock the channel again with no lock row, and make closed temporary channels again.
+*Avoid:* both save through `push::live::backup_image`, which puts a locked channel in as it was before its lock; tests `the_backup_of_a_push_holds_a_locked_channel_as_it_was`, `the_backup_of_a_push_leaves_temporary_channels_out`.
+
 ### The raid lock was a detached task with no end.
 
 The raid trigger called `lockdown::lock` in a spawned task, behind Auto Mod's "Auto lockdown" switch. A restart lost it, and nothing ended it with the raid. *Avoid:* the raid lock is the protection job `raid_lock`, with its own switch `joinraid.lock_on`, and `lock_for` ends it with the raid.

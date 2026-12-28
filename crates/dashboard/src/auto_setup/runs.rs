@@ -3626,7 +3626,8 @@ async fn no_fix_writes_to_a_locked_channel() {
         owner_edits(&w, "automod-logs", json!({"permission_overwrites": open})).await;
         sqlx::query("insert into lock_snapshots (guild_id, kind, snapshot, state) values ($1, 'c1', $2, 'locked')")
             .bind(w.g)
-            .bind(json!({"kind": {"Channel": c.parse::<u64>().unwrap()}}))
+            .bind(json!({"kind": {"Channel": c.parse::<u64>().unwrap()}, "role_perms": [],
+                "channel_denies": [], "join_lock": false, "invites_paused": false}))
             .execute(&w.st.db)
             .await
             .unwrap();

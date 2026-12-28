@@ -216,6 +216,44 @@ pub async fn no_backup_now(db: &PgPool, guild: i64) -> sqlx::Result<bool> {
     ))
 }
 
+/// Makes a live `image` fit to save as the backup before a push or a Fix. False: take none now,
+/// as [`no_backup_now`] says. A locked channel goes in as it was before its lock (a load would lock
+/// it again, with nothing to lift it), and open temporary voice channels stay out: they go by
+/// themselves.
+pub async fn backup_image(db: &PgPool, guild: i64, image: &mut Image) -> anyhow::Result<bool> {
+    if no_backup_now(db, guild).await? {
+        return Ok(false);
+    }
+    own_slowmode(image, &slowed(db, guild).await?);
+    without_locks(image, &brim_automod::store::locks(db, guild as u64).await?);
+    let temp = crate::temp_voice::of_guild(db, guild).await?;
+    image
+        .channels
+        .retain(|c| !temp.iter().any(|t| t.channel_id as u64 == c.id));
+    Ok(true)
+}
+
+/// Puts back what the locks (oldest first) changed in the overwrites of the image's channels. The
+/// oldest one goes last: only it saved an overwrite as it was with no lock on.
+fn without_locks(image: &mut Image, locks: &[brim_automod::lockdown::Snapshot]) {
+    for l in locks.iter().rev() {
+        for &(channel, role) in &l.channel_denies {
+            let Some(c) = image.channels.iter_mut().find(|c| c.id == channel) else {
+                continue;
+            };
+            c.overwrites.retain(|o| o.target != role);
+            let prior = l.prior.iter().find(|p| (p.0, p.1) == (channel, role));
+            c.overwrites
+                .extend(prior.map(|&(_, _, allow, deny)| OverwriteImg {
+                    target: role,
+                    is_role: true,
+                    allow,
+                    deny,
+                }));
+        }
+    }
+}
+
 /// The channels that Auto Mod slowed for a flood: (channel, the slowmode it goes back to, the one
 /// Auto Mod set).
 pub async fn slowed(db: &PgPool, guild: i64) -> sqlx::Result<Vec<(i64, i32, i32)>> {

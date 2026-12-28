@@ -1744,7 +1744,8 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
 /// A backup of the live roles and channels, so Backups can put a fix's changes back. None while
 /// the server is locked or in panic mode: that state must not become the newest backup.
 pub(crate) async fn backup(st: &AppState, guild: i64, l: &Live) -> Result<Option<i64>, ApiError> {
-    if crate::recovery::no_backup_now(&st.db, guild).await? {
+    let mut image = crate::recovery::live_image(guild, &l.roles, &l.channels);
+    if !brim_core::push::live::backup_image(&st.db, guild, &mut image).await? {
         return Ok(None);
     }
     // One Fix all run takes one backup (P17): each strip or move took its own, and the newest 10
@@ -1771,9 +1772,6 @@ pub(crate) async fn backup(st: &AppState, guild: i64, l: &Live) -> Result<Option
             }
         }
     }
-    let mut image = crate::recovery::live_image(guild, &l.roles, &l.channels);
-    let slowed = brim_core::push::live::slowed(&st.db, guild).await?;
-    brim_core::push::live::own_slowmode(&mut image, &slowed);
     let id: i64 =
         sqlx::query_scalar("INSERT INTO backups (guild_id, image) VALUES ($1, $2) RETURNING id")
             .bind(guild)
