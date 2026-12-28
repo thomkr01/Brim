@@ -800,17 +800,11 @@ pub async fn on_reaction_add(app: &Arc<App>, r: &ReactionAdd) -> Result<()> {
         }
         return Ok(());
     }
-    let at = post
-        .menus
-        .0
-        .iter()
-        .position(|m| m.items.iter().any(|i| i.role == item.role))
-        .unwrap_or(0);
     let job = Job {
         gid,
         user: r.user_id,
         post: post.id,
-        menu: at,
+        menu: 0,
         want: Want::Add(item.role),
         have: Some((
             member.roles.clone(),
@@ -857,17 +851,11 @@ pub async fn on_reaction_remove(app: &Arc<App>, r: &ReactionRemove) -> Result<()
         queue_catchup(app, gid.get() as i64, now_secs() + 600).await?;
         return Ok(());
     }
-    let at = post
-        .menus
-        .0
-        .iter()
-        .position(|m| m.items.iter().any(|i| i.role == item.role))
-        .unwrap_or(0);
     let job = Job {
         gid,
         user: r.user_id,
         post: post.id,
-        menu: at,
+        menu: 0,
         want: Want::Remove(item.role),
         have: Some((vec![item.role], None, None)),
         answer: Answer::Quiet,
