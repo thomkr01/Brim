@@ -282,7 +282,8 @@ impl ModCmd {
         })
     }
 
-    /// The member the permit/hierarchy check applies to.
+    /// The member the permit/hierarchy check applies to. A note has its own rule
+    /// (`permits::record_refusal`).
     pub(crate) fn target(&self) -> Option<u64> {
         match *self {
             Self::Unban { user }
@@ -295,16 +296,6 @@ impl ModCmd {
             // Verify can end a quarantine, so it gets the same checks as unquarantine.
             | Self::Verify { user }
             | Self::Sanitize { user }
-            | Self::NoteAdd { user, .. }
-            | Self::NoteList {
-                user: Some(user), ..
-            }
-            | Self::NoteRemove {
-                user: Some(user), ..
-            }
-            | Self::NoteSweep {
-                user: Some(user), ..
-            }
             // A member's messages: the same protection as ban (owner decision 11-17).
             | Self::Purge {
                 user: Some(user), ..
@@ -917,17 +908,11 @@ pub async fn run(
                 }
             }
         }
-        // Deleting messages needs no role order: a member above the bot can still be purged. Warnings,
-        // strikes and notes are Brim's own records, so they need none either.
+        // Deleting messages needs no role order: a member above the bot can still be purged. Warnings
+        // and strikes are Brim's own records, so they need none either.
         let no_order = matches!(
             cmd,
-            ModCmd::Purge { .. }
-                | ModCmd::ClearWarns { .. }
-                | ModCmd::ClearStrikes { .. }
-                | ModCmd::NoteAdd { .. }
-                | ModCmd::NoteList { .. }
-                | ModCmd::NoteRemove { .. }
-                | ModCmd::NoteSweep { .. }
+            ModCmd::Purge { .. } | ModCmd::ClearWarns { .. } | ModCmd::ClearStrikes { .. }
         );
         let above = !no_order && outranks(&*app.guild_info(gid).await?, target, member.as_ref());
         let actor_n = actor_id.get() as i64;
@@ -967,18 +952,30 @@ pub async fn run(
         ModCmd::NoteSweep { by: Some(b), .. } => {
             (Some(*b as i64), format!("remove the notes by <@{b}>"))
         }
+        ModCmd::NoteAdd { user, .. } => (Some(*user as i64), "add this note".into()),
+        ModCmd::NoteSweep { user: Some(u), .. } => {
+            (Some(*u as i64), format!("remove the notes of <@{u}>"))
+        }
         _ => (None, String::new()),
     };
     // A bare `proof CASE` only lists the proofs, as the case page does for anyone with `cases`.
     let listing =
         matches!(&cmd, ModCmd::ProofAdd { text, .. } if text.is_empty()) && proof.is_none();
     if let Some(m) = subject.filter(|m| *m > 0 && !listing) {
-        let own = !matches!(cmd, ModCmd::NoteSweep { .. });
-        if own && m as u64 == actor_id.get() {
-            return plain(format!("You cannot {what}: it is about you"));
-        }
-        if !actor.immune() && app.level(gid, owner, Id::new(m as u64)).await?.immune() {
-            return plain(format!("Cannot {what}: <@{m}> is immune"));
+        // A sweep by author names who wrote the notes, so your own notes about others may go.
+        let by = match cmd {
+            ModCmd::NoteSweep { by: Some(_), .. } => 0,
+            _ => actor_id.get() as i64,
+        };
+        let immune = !actor.immune() && app.level(gid, owner, Id::new(m as u64)).await?.immune();
+        match permits::record_refusal((by, actor.immune()), (m, immune)) {
+            Some(permits::RecordDenied::Own) => {
+                return plain(format!("You cannot {what}: it is about you"))
+            }
+            Some(permits::RecordDenied::Immune) => {
+                return plain(format!("Cannot {what}: <@{m}> is immune"))
+            }
+            None => {}
         }
     }
     if let Some(msg) = gated(app, gid, actor_id, actor, perm).await? {

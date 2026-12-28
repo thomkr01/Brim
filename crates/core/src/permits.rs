@@ -453,6 +453,31 @@ pub fn known(key: &str, flag: bool) -> bool {
             .any(|d| d.key == key && d.flag == flag && d.key != "owner")
 }
 
+/// Why [`record_refusal`] says no.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordDenied {
+    /// The record is about the person who wants to change it.
+    Own,
+    /// The record is about an owner, an Extra Owner or a Trusted Admin.
+    Immune,
+}
+
+/// The one rule for a case or a note, on the dashboard and in chat: nobody changes one about
+/// themselves, and only an owner, Extra Owner or Trusted Admin changes one about one of them. A
+/// record is Brim's own, so other permit holders are not protected and the role order does not count.
+pub fn record_refusal(
+    (actor, actor_immune): (UserId, bool),
+    (subject, subject_immune): (UserId, bool),
+) -> Option<RecordDenied> {
+    if actor == subject {
+        Some(RecordDenied::Own)
+    } else if subject_immune && !actor_immune {
+        Some(RecordDenied::Immune)
+    } else {
+        None
+    }
+}
+
 /// `target_above_bot`: target's top role is not below the bot's top role (Discord hierarchy).
 pub fn check(
     actor: &Level,

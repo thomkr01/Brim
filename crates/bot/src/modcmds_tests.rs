@@ -345,6 +345,78 @@ async fn records_of_a_member_above_brim_can_be_changed() {
     t.cleanup().await;
 }
 
+/// A note about a moderator: chat takes and refuses what the dashboard does.
+#[tokio::test]
+async fn a_note_follows_the_record_rule_and_not_the_permit_protection() {
+    let Some(t) = crate::test_support::T::new(795).await else {
+        return;
+    };
+    t.server_config(0, t.owner(), serde_json::json!({})).await;
+    t.cache_channels(0, &[]);
+    let (g, me, mate, admin) = (t.g(0).get(), t.base + 5, t.base + 6, t.base + 7);
+    t.set(|m| {
+        for u in [me, mate, admin] {
+            m.members.insert((g, u), vec![]);
+        }
+    });
+    t.exec("INSERT INTO permits (id, guild_id, name, perms) VALUES ($1 + 7, $1, 'Helpers', '{notes_manage,notes_view}')")
+        .await;
+    for sql in [
+        format!("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, {admin})"),
+        format!(
+            "INSERT INTO permit_members (permit_id, guild_id, user_id) VALUES ($1 + 7, $1, {mate})"
+        ),
+    ] {
+        t.exec(Box::leak(sql.into_boxed_str())).await;
+    }
+    let owner = Id::new(t.owner());
+    let level = t.app.level(t.g(0), owner, Id::new(mate)).await.unwrap();
+    assert!(!level.immune() && level.has("notes_manage"), "{level:?}");
+    let run_as = |cmd: ModCmd| {
+        let (t, level) = (&t, &level);
+        async move {
+            let by = (Id::new(me), level);
+            let r = run(
+                &t.app,
+                t.g(0),
+                owner,
+                by,
+                Id::new(88),
+                cmd,
+                (None, None),
+                false,
+            );
+            Box::pin(r).await.unwrap().text
+        }
+    };
+    let note = |user| ModCmd::NoteAdd {
+        user,
+        text: "a short note".into(),
+    };
+    let own = run_as(note(me)).await;
+    assert!(own.contains("about you"), "{own}");
+    let immune = run_as(note(admin)).await;
+    assert!(immune.contains("is immune"), "{immune}");
+    let notes = "SELECT count(*) FROM notes WHERE guild_id = $1";
+    assert_eq!(t.count(notes).await, 0);
+    run_as(note(mate)).await;
+    assert_eq!(t.count(notes).await, 1);
+    let sweep = |user| ModCmd::NoteSweep {
+        user: Some(user),
+        by: None,
+    };
+    assert!(run_as(sweep(me)).await.contains("about you"));
+    run_as(sweep(mate)).await;
+    assert_eq!(t.count(notes).await, 0);
+    for table in ["permit_members", "permits", "trusted_admins"] {
+        t.exec(Box::leak(
+            format!("DELETE FROM {table} WHERE guild_id = $1").into_boxed_str(),
+        ))
+        .await;
+    }
+    t.cleanup().await;
+}
+
 #[test]
 fn note_length_entry_names_the_limits() {
     let m = brim_logging::botmsg::render("reply.note.length", None, &[]);

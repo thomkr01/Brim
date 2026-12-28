@@ -828,8 +828,7 @@ async fn proof_remove(
     ok()
 }
 
-/// The bot's rule for a case or note (`modcmds::run`): nobody changes one about themselves, and
-/// only an owner, EO or TA changes one about an owner, EO or TA.
+/// [`brim_core::permits::record_refusal`] for a case or note, as in the bot (`modcmds::run`).
 async fn subject_guard(
     st: &AppState,
     s: &Sess,
@@ -840,28 +839,28 @@ async fn subject_guard(
     let Some(m) = member.filter(|m| *m > 0) else {
         return Ok(());
     };
-    if m == s.user_id {
-        return Err(ApiError::Forbidden(
+    let over = level >= crate::access::Level::Admin;
+    let immune = !over && m != s.user_id && {
+        let listed: bool = sqlx::query_scalar(
+            "select exists(select 1 from extra_owners where guild_id = $1 and user_id = $2)
+                 or exists(select 1 from trusted_admins where guild_id = $1 and user_id = $2)",
+        )
+        .bind(guild)
+        .bind(m)
+        .fetch_one(&st.db)
+        .await?;
+        listed || crate::api::bot_owner(st, guild, false).await? == Some(m)
+    };
+    use brim_core::permits::{record_refusal, RecordDenied};
+    match record_refusal((s.user_id, over), (m, immune)) {
+        Some(RecordDenied::Own) => Err(ApiError::Forbidden(
             "you cannot change a record about yourself",
-        ));
-    }
-    if level >= crate::access::Level::Admin {
-        return Ok(());
-    }
-    let listed: bool = sqlx::query_scalar(
-        "select exists(select 1 from extra_owners where guild_id = $1 and user_id = $2)
-             or exists(select 1 from trusted_admins where guild_id = $1 and user_id = $2)",
-    )
-    .bind(guild)
-    .bind(m)
-    .fetch_one(&st.db)
-    .await?;
-    if listed || crate::api::bot_owner(st, guild, false).await? == Some(m) {
-        return Err(ApiError::Forbidden(
+        )),
+        Some(RecordDenied::Immune) => Err(ApiError::Forbidden(
             "the member is immune: only an owner, extra owner or trusted admin can change this",
-        ));
+        )),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// A dashboard change to a case counts as an action of its editor, so cases cannot be quietly rewritten.

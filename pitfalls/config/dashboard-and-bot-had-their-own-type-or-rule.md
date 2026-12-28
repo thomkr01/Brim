@@ -16,6 +16,11 @@ Seen: dashboard server.
 
 The dashboard recorded a `report_dismiss` staff action and the button on the report log recorded nothing. *Avoid:* both ways into an action write the same record, only when the action took effect. Test: `a_dismiss_press_counts_for_the_moderator`.
 
+### A moderator could write a note about another moderator on the dashboard, but not in chat.
+
+The note commands went through `permits::check`, the rule for a ban or a timeout, which protects every permit holder. The dashboard had its own rule for a record.
+*Avoid:* whether a person may change a case or a note is asked of `permits::record_refusal`, on both sides. `permits::check` is for an action on the member. Test: `a_note_follows_the_record_rule_and_not_the_permit_protection`.
+
 ### A picker's filter is not validation.
 
 The UI left the quarantine and main roles out of the role picker, but the server took any role id, and the UI's own list still offered roles the server would refuse. *Avoid:* the server validates with the same rule (`Ctx::pickable`) and sends the allowed ids, and the UI offers only those.
