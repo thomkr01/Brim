@@ -499,11 +499,14 @@ pub async fn of_user(
 
 /// Ends panic mode early: moves the pending `panic_end` job to now and names who ended it. The bot
 /// ends it with the unlock settings it stored, and puts the timed end back if `by` may not end it
-/// then. A second call keeps the first one's `ends_at`. False: panic mode is not running. Used by
-/// the dashboard and the `/panic end` command.
+/// then. A job that waits for a retry after a failure runs at once too. A second call keeps the
+/// first one's `ends_at`. False: panic mode is not running. Used by the dashboard and the
+/// `/panic end` command.
 pub async fn end_panic_now(pool: &PgPool, guild: i64, by: u64) -> Result<bool> {
     let moved = sqlx::query(
-        "UPDATE scheduled_jobs SET run_at = now(), payload = payload || jsonb_build_object('ended_by', $2::text, 'ends_at', coalesce(payload->'ends_at', to_jsonb(extract(epoch from run_at)::bigint)))
+        "UPDATE scheduled_jobs SET run_at = now(), payload = payload || jsonb_build_object('ended_by', $2::text, 'ends_at', coalesce(payload->'ends_at', to_jsonb(extract(epoch from run_at)::bigint))),
+             locked_until = CASE WHEN waiting THEN NULL ELSE locked_until END,
+             attempts = CASE WHEN waiting THEN 0 ELSE attempts END, waiting = false
          WHERE guild_id = $1 AND kind = 'panic_end'",
     )
     .bind(guild)
@@ -1161,6 +1164,29 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(rows, [(1, false), (2, true), (3, true)]);
+        clean(&pool, gid).await;
+    }
+
+    /// An end job that failed before waits for its retry time; "End panic" does not wait for it.
+    #[tokio::test]
+    async fn end_panic_now_does_not_wait_for_a_retry() {
+        let Some((pool, gid)) = setup(77).await else {
+            return;
+        };
+        let id = enqueue(&pool, gid, "panic_end", serde_json::json!({}), now() + 3600)
+            .await
+            .unwrap();
+        retry(&pool, id, 900, false).await.unwrap();
+        assert!(end_panic_now(&pool, gid, 1).await.unwrap());
+        let due: bool = sqlx::query_scalar(
+            "SELECT run_at <= now() AND (locked_until IS NULL OR locked_until <= now()) AND NOT waiting
+             FROM scheduled_jobs WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(due);
         clean(&pool, gid).await;
     }
 }

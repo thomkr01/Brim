@@ -12,6 +12,10 @@ Seen: jobs.
 
 A failed try left the row leased (Light 60 s, Heavy and Urgent 15 minutes), so a Discord hiccup in a panic start, a nuke revert or a backup load cost 15 minutes, and five tries about 75 minutes. Fix: `jobs::retry_in` (Urgent 2, 10, 30 s; others 10 s, 1, 5, 15 minutes) sets `locked_until` to the retry time in `settle`, and the worker is woken when it is up. A look that is not a failure (the `nuke_revert` guard while its run lives) uses `retry(.., counted = false)`, so it does not use up a try. A new job path must end through `settle`, never leave a failed row to its lease.
 
+### A job moved to now still waited for its retry
+
+"End panic" set only `run_at` of the `panic_end` job. A job that had failed kept `locked_until` up to 15 minutes ahead. *Avoid:* a move of a job also clears `locked_until`, `waiting` and `attempts` of a row that waits, and leaves a leased row alone. *Test:* `end_panic_now_does_not_wait_for_a_retry`.
+
 ### A job that waited for its retry did not count as pending
 
 `locked_until` holds two things: the lease of a running job and the wait of a failed one. `enqueue_once` read both as "running" and made a second job, so the same work ran twice. A person who fixed the cause and saved also waited up to 15 minutes for the retry, or its saved place let it skip the members before that place.
