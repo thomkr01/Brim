@@ -307,7 +307,7 @@ pub fn MessagePreview(
     let failed = RwSignal::new(false);
     if message.is_none() {
         let g = guild.clone();
-        let turn = StoredValue::new(0u32);
+        let turn = crate::common::Newest::new();
         // A memo: the server is asked again only when a value in the address changes.
         let url = Memo::new(move |_| {
             let enc = |t: &str| js_sys::encode_uri_component(t).as_string().unwrap_or_default();
@@ -316,11 +316,10 @@ pub fn MessagePreview(
         });
         Effect::new(move |_| {
             let url = url.get();
-            let me = turn.get_value() + 1;
-            turn.set_value(me);
+            let me = turn.start();
             leptos::task::spawn_local(async move {
                 let r = crate::common::api("GET", &url, None).await;
-                if turn.try_get_value() == Some(me) {
+                if me() {
                     match r {
                         Ok(v) => _ = copy.try_set(v),
                         Err(_) => _ = failed.try_set(true),

@@ -150,14 +150,13 @@ pub fn Giveaways(guild: String) -> impl IntoView {
     // How many rows of "Show older" the page holds, or will hold once the read that runs is back.
     let want = StoredValue::new(0usize);
     // Only the newest read counts. `reading` keeps "Show older" off, as its place in the list can move.
-    let (turn, reading) = (StoredValue::new(0u32), RwSignal::new(false));
+    let (turn, reading) = (crate::common::Newest::new(), RwSignal::new(false));
     // Reads all that the page shows, the rows of "Show older" too: an action can change any of them.
     let load = move || {
         if g.is_disposed() {
             return;
         }
-        turn.update_value(|n| *n += 1);
-        let mine = turn.get_value();
+        let mine = turn.start();
         reading.set(true);
         spawn_local(async move {
             let r = async {
@@ -171,7 +170,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                 Ok((v, old, left))
             }
             .await;
-            if turn.try_get_value() != Some(mine) {
+            if !mine() {
                 return;
             }
             reading.set(false);
@@ -521,10 +520,13 @@ pub fn Giveaways(guild: String) -> impl IntoView {
             }
         })
     };
+    let asked = crate::common::Newest::new();
     let open_people = move |id: i64, page: i64| {
+        let mine = asked.start();
         spawn_local(async move {
             let r = api("GET", &format!("{}/{id}/entries?page={page}", base()), None).await;
-            if people.is_disposed() {
+            // Closed, or another page or giveaway was asked for.
+            if !mine() {
                 return;
             }
             match r {
@@ -538,7 +540,10 @@ pub fn Giveaways(guild: String) -> impl IntoView {
     });
     let people_view = move || {
         people_named.get().map(|(id, page, v)| {
-            let close = move || people.set(None);
+            let close = move || {
+                asked.drop_older();
+                people.set(None)
+            };
             let total = v["total"].as_i64().unwrap_or(0);
             let per = v["per_page"].as_i64().unwrap_or(50).max(1);
             let last = (total - 1).max(0) / per;
@@ -674,15 +679,14 @@ pub fn Giveaways(guild: String) -> impl IntoView {
     let show_older = move || {
         let mut shown = data.with_untracked(|v| v.as_ref().map(ended_of)).unwrap_or_default();
         shown.extend(older.get_untracked());
-        turn.update_value(|n| *n += 1);
-        let mine = turn.get_value();
+        let mine = turn.start();
         // A read that an action starts meanwhile brings these rows too.
         want.update_value(|n| *n += 1);
         reading.set(true);
         spawn_local(async move {
             let r = older_rows(&shown, 1, ended_page).await;
             learn(r.as_ref().map_or(&[], |(rows, _)| rows)).await;
-            if turn.try_get_value() != Some(mine) {
+            if !mine() {
                 return;
             }
             reading.set(false);

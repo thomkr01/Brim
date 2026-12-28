@@ -24,12 +24,11 @@ pub fn RollbackBox(
     let parts = RwSignal::new(None::<Result<Vec<(String, String)>, String>>);
     let chosen = RwSignal::new(Vec::<String>::new());
     // Counts the opens, so a slow answer to an earlier click cannot fill a later one.
-    let seq = StoredValue::new(0u32);
+    let seq = crate::common::Newest::new();
     let shown = Memo::new(move |prev: Option<&Option<i64>>| open.get().or(prev.cloned().flatten()));
     Effect::new(move |_| {
         let Some(v) = open.get() else { return };
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
+        let mine = seq.start();
         parts.set(None);
         let (g, cur) = (guild.get_value(), version.get_untracked());
         spawn_local(async move {
@@ -44,7 +43,7 @@ pub fn RollbackBox(
                 Ok::<_, String>(list)
             }
             .await;
-            if seq.is_disposed() || seq.get_value() != mine {
+            if !mine() {
                 return;
             }
             // Every part but the permits starts on.

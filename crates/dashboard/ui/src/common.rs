@@ -908,13 +908,19 @@ pub async fn api(method: &str, path: &str, body: Option<Value>) -> Result<Value,
     api_quiet(method, path, body).await
 }
 
-/// [`api`] for what is not part of the open page (the menu, the bell): no page waits for it.
+/// [`api`] for what is not part of the open page (the menu, the bell): no page waits for it. A double press and
+/// a late answer to the same address are handled here for every page (`inflight`).
 pub async fn api_quiet(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
     let make = || match &body {
         Some(v) => request(method, path).json(v),
         None => request(method, path).build(),
     };
-    send(|| make().map_err(|e| e.to_string())).await
+    let answer = send(|| make().map_err(|e| e.to_string()));
+    match (method, &body) {
+        ("GET", _) => crate::inflight::newest(path, answer).await,
+        (_, Some(b)) => crate::inflight::once(format!("{method} {path} {b}"), answer).await,
+        (_, None) => crate::inflight::once(format!("{method} {path}"), answer).await,
+    }
 }
 
 /// A one-click setup that changes nothing the person typed: posts `body` with the config version read
@@ -2333,6 +2339,27 @@ pub fn guard<T>(
         let r = fut.await;
         busy.try_set(false);
         r
+    }
+}
+
+/// For a read that can start again with another address (a page, a filter, an item): only the newest answer counts.
+/// Two reads of the same address need nothing, [`api`] does that.
+#[derive(Clone, Copy)]
+pub struct Newest(StoredValue<u32>);
+
+impl Newest {
+    pub fn new() -> Self {
+        Newest(StoredValue::new(0))
+    }
+    /// A read starts. After each await ask the result: false when a newer read started or the page is gone.
+    pub fn start(self) -> impl Fn() -> bool + Copy + Send + Sync + 'static {
+        self.drop_older();
+        let mine = self.0.try_get_value();
+        move || mine.is_some() && self.0.try_get_value() == mine
+    }
+    /// The answers on their way count no more: what they were asked for is closed.
+    pub fn drop_older(self) {
+        self.0.try_update_value(|n| *n += 1);
     }
 }
 

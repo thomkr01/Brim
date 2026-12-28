@@ -194,7 +194,7 @@ pub fn Cases(
             }
             match r {
                 Ok(v) => {
-                    msg.clear();
+                    msg.clear_error();
                     more.set(v["more"] == true);
                     rows.set(v["rows"].as_array().cloned().unwrap_or_default())
                 }

@@ -66,15 +66,17 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
     let running = move || state.with(|v| v["run"]["state"] == "running");
     // Open while a run runs, so its bar and Stop are in sight.
     let open = RwSignal::new(false);
-    // Each read has a number: an answer older than the last one shown is dropped.
-    let (asked, shown) = (StoredValue::new(0_u64), StoredValue::new(0_u64));
     let load = move || {
-        asked.update_value(|n| *n += 1);
-        let mine = asked.get_value();
         leptos::task::spawn_local(async move {
-            if let Ok(v) = api("GET", &path(), None).await {
-                if !state.is_disposed() && mine > shown.get_value() {
-                    shown.set_value(mine);
+            let r = api("GET", &path(), None).await;
+            if state.is_disposed() {
+                return;
+            }
+            match r {
+                // A read later on that fails is tried again in 2 seconds.
+                Err(e) if state.with_untracked(Value::is_null) => msg.err(e),
+                Err(_) => {}
+                Ok(v) => {
                     if v["run"]["state"] == "running" {
                         open.set(true)
                     }

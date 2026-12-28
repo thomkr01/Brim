@@ -337,13 +337,12 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
     let only = RwSignal::new(String::new());
 
     // Only the newest load counts: an older answer can hold another layout or another server.
-    let seq = StoredValue::new(0u32);
+    let seq = crate::common::Newest::new();
     let load = move || {
         if g.is_disposed() {
             return;
         }
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
+        let mine = seq.start();
         let one = only.get_untracked();
         spawn_local(async move {
             let base = if owner {
@@ -355,7 +354,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                 Ok(v) => Layout::from_json(&v),
                 Err(e) => return msg.err(e),
             };
-            if seq.try_get_value() != Some(mine) {
+            if !mine() {
                 return;
             }
             // One call for every card that could show: it also says which kinds were ever counted.
@@ -366,7 +365,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                 body["guild"] = one.parse::<i64>().map_or(Value::Null, |g| json!(g));
             }
             let answer = api("POST", &format!("{base}/batch"), Some(body)).await;
-            if seq.try_get_value() != Some(mine) {
+            if !mine() {
                 return;
             }
             match answer {

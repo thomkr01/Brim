@@ -3,7 +3,7 @@
 When: A button or an edit sends a request.
 Do: Wrap it in `common::guard(busy, fut)`. One request at a time; later edits wait. Each answer that sets page data checks that it is still the newest. A press never waits for a read of the page.
 Why: Two requests can run, and they can end in any order.
-Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Check: the tests in `crates/dashboard/ui/src/inflight.rs`: two equal requests that run together are one. The order of different edits has no check, because each page decides what waits.
 Seen: web app.
 
 ## Cases
@@ -22,6 +22,12 @@ A button whose handler starts a request (a queued job, a post, a key, a token) b
 
 Send and Edit message started a request on every click, so a quick double click posted two copies. A row without an id would also have turned "Edit message" into a Send, since 0 meant "new copy".
 *Avoid:* a button that posts to Discord waits while its request runs (a `busy` signal), and a missing id disables the action instead of falling back to a value with another meaning.
+
+### A double press on a page with no pending state ran the action twice
+
+Duplicate, Save as template, delete and some other buttons had no pending state, so a double press sent two requests.
+*Avoid:* every request goes through `common::api_quiet`, where `inflight::once` gives the second press the answer of the first. `inflight::newest` gives an older read of the same address the newer answer. A button still needs its pending state, so that the person sees that something runs.
+*Check:* the tests in `crates/dashboard/ui/src/inflight.rs`.
 
 ### A page did not see work that another tab started
 

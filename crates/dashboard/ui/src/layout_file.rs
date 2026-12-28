@@ -91,8 +91,13 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
     let read_state = move || {
         let g = guild.get_value();
         spawn_local(async move {
-            if let Ok(v) = api("GET", &format!("/api/guilds/{g}/layout-file/state"), None).await {
-                _ = last.try_set(v);
+            match api("GET", &format!("/api/guilds/{g}/layout-file/state"), None).await {
+                Ok(v) => _ = last.try_set(v),
+                // A read during the run is tried again in 3 seconds.
+                Err(e) if last.try_with_untracked(Value::is_null) == Some(true) => {
+                    msg.err(format!("Brim could not read if a layout file is loading now. Reload the page: {e}"))
+                }
+                Err(_) => {}
             }
         })
     };
@@ -116,11 +121,10 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
     });
     let body = move || json!({"file": file.get_untracked(), "mode": mode.get_untracked(), "settings": with_brim.get_untracked()});
     // Only the newest preview counts: an older answer could show less than Load would do.
-    let seq = StoredValue::new(0u32);
+    let seq = crate::common::Newest::new();
     let ask = move || {
         let (g, b) = (guild.get_value(), body());
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
+        let mine = seq.start();
         busy.set(true);
         spawn_local(async move {
             let got = api(
@@ -129,7 +133,7 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
                 Some(b),
             )
             .await;
-            if seq.try_get_value() != Some(mine) {
+            if !mine() {
                 return;
             }
             busy.set(false);
@@ -144,7 +148,7 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
     };
     // A preview still on its way must not open the box again.
     let close = move || {
-        seq.update_value(|n| *n += 1);
+        seq.drop_older();
         busy.set(false);
         preview.set(None);
     };
@@ -161,6 +165,9 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
                 .ok()
                 .and_then(|t| t.as_string())
                 .unwrap_or_default();
+            if file.is_disposed() {
+                return;
+            }
             match serde_json::from_str::<Value>(&text) {
                 Ok(v) if v["kind"] == "brim-layout" => {
                     with_brim.set(v["settings"].is_object());

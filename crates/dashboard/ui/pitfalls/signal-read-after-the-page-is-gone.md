@@ -3,7 +3,7 @@
 When: You read or set a signal after an `.await`, in a timer or in a loop.
 Do: Right after the await: `if x.is_disposed() { return; }`, or `try_set(..).is_some()` means gone. Make a dialog's signal in the component, not in the click.
 Why: The person can leave while the request runs, and a gone signal panics.
-Check: the browser sweep `tests/e2e/dashboard.js` fails on a panic; it sees only the pages it leaves in time.
+Check: `tools/ui-answers.mjs` fails on a read of a signal after an await with no question if the page is gone. The browser sweep `tests/e2e/dashboard.js` fails on a panic.
 Seen: web app.
 
 ## Cases

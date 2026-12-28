@@ -313,7 +313,7 @@ pub fn automate_tab(
     let next = RwSignal::new(json!({}));
     // The next runs of the rule being edited, asked again when its times or zone change.
     // `seq` drops an older answer that lands last; another rule starts with no times shown.
-    let seq = StoredValue::new(0u32);
+    let seq = crate::common::Newest::new();
     Effect::new(move |prev: Option<Option<RwSignal<Value>>>| {
         let open = editing.get();
         if prev.is_some_and(|p| p != open) {
@@ -322,11 +322,10 @@ pub fn automate_tab(
         let Some(r) = open else { return open };
         let spec = r.with(|r| r["spec"].clone());
         let Some(u) = url() else { return open };
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
+        let mine = seq.start();
         spawn_local(async move {
             let v = api("POST", &format!("{u}/preview"), Some(json!({"spec": spec}))).await;
-            if seq.try_get_value() == Some(mine) {
+            if mine() {
                 next.set(v.unwrap_or_else(|e| json!({"error": e})));
             }
         });

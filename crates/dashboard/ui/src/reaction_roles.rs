@@ -51,7 +51,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
     let parts = Parts::new(draft, g);
     let channel = RwSignal::new(String::new());
     let preview = RwSignal::new(Value::Null);
-    let turn = StoredValue::new(0u32);
+    let turn = crate::common::Newest::new();
     let load = move || {
         if g.is_disposed() {
             return;
@@ -71,13 +71,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
         })
     };
     load();
-    let load_roles = move || {
-        spawn_local(async move {
-            if let Ok(v) = api("GET", &format!("/api/guilds/{}/discord", g.get_value()), None).await {
-                dc.try_set(v);
-            }
-        })
-    };
+    let load_roles = move || crate::form::load_discord(g.get_value(), dc, move |e| msg.err(e));
     load_roles();
     let menus = move || {
         draft.with(|d| d["menus"].as_array().cloned().unwrap_or_default())
@@ -101,12 +95,11 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             preview.set(Value::Null);
             return;
         }
-        let me = turn.get_value() + 1;
-        turn.set_value(me);
+        let me = turn.start();
         spawn_local(async move {
             let url = format!("{}/preview", base());
             if let Ok(v) = api("POST", &url, Some(json!({"menus": m}))).await {
-                if turn.try_get_value() == Some(me) {
+                if me() {
                     // Discord draws a role mention as the role's name; so does this preview.
                     let mut text = v["message"].to_string();
                     for (id, name) in items(&dc.get_untracked(), "roles") {

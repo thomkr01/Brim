@@ -31,6 +31,7 @@ mod guard;
 mod help;
 mod histdiff;
 mod icons;
+mod inflight;
 mod landing;
 mod legal;
 mod layout;

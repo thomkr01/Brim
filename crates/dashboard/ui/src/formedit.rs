@@ -196,9 +196,10 @@ pub fn FormEditor(
         busy.set(true);
         spawn_local(async move {
             let r = api("POST", &url, Some(setup)).await;
-            if busy.try_set(false).is_some() {
+            if busy.is_disposed() {
                 return;
             }
+            busy.set(false);
             match r {
                 Ok(v) => {
                     if id.get_untracked().is_none() {
@@ -960,7 +961,7 @@ fn DmPreview(d: RwSignal<Value>, guild: String) -> impl IntoView {
     let at = RwSignal::new(0usize);
     // The server's own "Form question (DM)" message for this question, drawn by the server.
     let shown = RwSignal::new(Value::Null);
-    let turn = StoredValue::new(0u32);
+    let turn = crate::common::Newest::new();
     // A memo: the server is asked only when the address changes, and a moment after the last key.
     let url = Memo::new(move |_| {
         let (on, name, q, p, n) = d.with(|v| {
@@ -998,15 +999,14 @@ fn DmPreview(d: RwSignal<Value>, guild: String) -> impl IntoView {
     });
     Effect::new(move |_| {
         let Some(url) = url.get() else { return };
-        let me = turn.get_value() + 1;
-        turn.set_value(me);
+        let me = turn.start();
         crate::pageload::after_change(move || {
-            if turn.try_get_value() != Some(me) {
+            if !me() {
                 return;
             }
             leptos::task::spawn_local(async move {
                 if let Ok(v) = api("GET", &url, None).await {
-                    if turn.try_get_value() == Some(me) {
+                    if me() {
                         shown.try_set(v["message"].clone());
                     }
                 }

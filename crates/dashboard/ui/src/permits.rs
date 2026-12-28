@@ -54,8 +54,9 @@ pub fn Permits(guild: String) -> impl IntoView {
             }
             Err(e) => msg.err(format!("The permits could not be loaded, so this page shows none. Reload the page: {e}")),
         }
-        if let Ok(v) = api("GET", "/api/permit-catalog", None).await {
-            catalog.set(v);
+        match api("GET", "/api/permit-catalog", None).await {
+            Ok(v) => catalog.set(v),
+            Err(e) => msg.err(format!("The list of permits could not be loaded. Reload the page: {e}")),
         }
     });
     let access = expect_context::<Access>();
@@ -424,7 +425,11 @@ pub fn StaffRole(
                     }
                     Err(_) => {}
                 }
-                if let Ok(d) = api("GET", &format!("/api/guilds/{g}/discord"), None).await {
+                let r = api("GET", &format!("/api/guilds/{g}/discord"), None).await;
+                if let Err(e) = &r {
+                    msg.err(format!("{}: {e}", crate::form::NAMES_FAILED));
+                }
+                if let Ok(d) = r {
                     let list = d["roles"]
                         .as_array()
                         .into_iter()

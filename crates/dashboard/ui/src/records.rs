@@ -336,16 +336,25 @@ pub fn CaseList(guild: String) -> impl IntoView {
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let rows = named(g, rows, names, |rows: &Vec<Value>| rows.iter().flat_map(|r| [s(&r["user_id"]), s(&r["mod_id"])]).collect());
     // A picked member: their Auto Mod strikes that still count and their active warn points.
-    let standing = RwSignal::new(None::<Value>);
+    let (standing, newest) = (RwSignal::new(None::<Value>), crate::common::Newest::new());
     Effect::new(move || {
         let id = q.get().trim().to_string();
+        let mine = newest.start();
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
             standing.set(None);
             return;
         }
         let url = format!("/api/guilds/{}/members/{id}/standing", g.get_value());
         spawn_local(async move {
-            standing.try_set(api("GET", &url, None).await.ok());
+            let r = api("GET", &url, None).await;
+            // Another member was picked meanwhile.
+            if !mine() {
+                return;
+            }
+            if let Err(e) = &r {
+                msg.err(format!("The strikes and warn points could not be loaded: {e}"));
+            }
+            standing.set(r.ok());
         });
     });
     view! {
@@ -421,13 +430,15 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
     let back = StoredValue::new(format!("#/{}/cases", g.get_value()));
     let missing = RwSignal::new(false);
     // The newest request wins: an older answer that lands last would show the case before a change.
-    let seq = StoredValue::new(0u32);
+    let seq = crate::common::Newest::new();
     let load = move || {
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
+        if g.is_disposed() {
+            return;
+        }
+        let mine = seq.start();
         spawn_local(async move {
             let r = api("GET", &base.get_value(), None).await;
-            if case.is_disposed() || seq.get_value() != mine {
+            if !mine() {
                 return;
             }
             match r {
@@ -702,7 +713,7 @@ pub fn ModStats(guild: String) -> impl IntoView {
             }
             match r {
                 Ok(v) => {
-                    msg.clear();
+                    msg.clear_error();
                     data.set(v)
                 }
                 Err(e) => msg.err(e),
@@ -1111,6 +1122,9 @@ pub fn JoinGateLog(guild: String) -> impl IntoView {
     let (msg, loaded, page) = (Msg::default(), RwSignal::new(false), RwSignal::new(0i64));
     let g = StoredValue::new(guild);
     let load = move || {
+        if g.is_disposed() {
+            return;
+        }
         let list = format!("/api/guilds/{}/joingate_log?page=", g.get_value());
         fetch_page(list, page, set_rows, msg, loaded)
     };

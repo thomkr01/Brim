@@ -24,17 +24,16 @@ pub fn as_plan(mut v: Value) -> Value {
 pub fn When(d: RwSignal<Value>, url: String) -> impl IntoView {
     let next = RwSignal::new(json!({}));
     let url = StoredValue::new(url);
-    let seq = StoredValue::new(0u32);
+    let seq = crate::common::Newest::new();
     let spec = Memo::new(move |_| d.with(|v| v["spec"].clone()));
     // The next runs, asked again when a time or the zone changes; an older answer that lands last is dropped.
     Effect::new(move |_| {
         let spec = spec.get();
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
+        let mine = seq.start();
         let u = format!("{}/preview", url.get_value());
         spawn_local(async move {
             let v = api("POST", &u, Some(json!({"spec": spec}))).await;
-            if seq.try_get_value() == Some(mine) {
+            if mine() {
                 next.try_set(v.unwrap_or_else(|e| json!({"error": e})));
             }
         });

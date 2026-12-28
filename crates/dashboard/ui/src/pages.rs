@@ -281,12 +281,13 @@ pub fn Score(guild: String) -> impl IntoView {
     let all = RwSignal::new(None::<Value>);
     let g = guild.clone();
     spawn_local(async move {
-        if let Ok(d) = api("GET", &format!("/api/guilds/{g}/discord"), None).await {
-            dc.update(|v| {
+        match api("GET", &format!("/api/guilds/{g}/discord"), None).await {
+            Ok(d) => dc.update(|v| {
                 let found = v["members"].take();
                 *v = d;
                 v["found"] = found;
-            })
+            }),
+            Err(e) => msg.err(format!("{}: {e}", crate::form::NAMES_FAILED)),
         }
     });
     // The lock check rows mention roles and members as the Lockdown page shows them: by name.
@@ -804,14 +805,18 @@ pub fn Revert(guild: String) -> impl IntoView {
     let members = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let g = guild.clone();
     spawn_local(async move {
-        if let Ok(dc) = api("GET", &format!("/api/guilds/{g}/discord"), None).await {
-            let all = ["roles", "channels", "categories", "voices"]
-                .iter()
-                .flat_map(|k| crate::form::items(&dc, k));
-            names.set(all.collect());
+        match api("GET", &format!("/api/guilds/{g}/discord"), None).await {
+            Ok(dc) => {
+                let all = ["roles", "channels", "categories", "voices"]
+                    .iter()
+                    .flat_map(|k| crate::form::items(&dc, k));
+                names.set(all.collect());
+            }
+            Err(e) => msg.err(format!("{}: {e}", crate::form::NAMES_FAILED)),
         }
     });
     let g = guild.clone();
+    let newest = crate::common::Newest::new();
     let load = move |_| {
         let g = g.clone();
         spawn_local(async move {
@@ -820,9 +825,15 @@ pub fn Revert(guild: String) -> impl IntoView {
                 actor.get_untracked().trim(),
                 hours.get_untracked().trim()
             );
-            match api("GET", &q, None).await {
+            let mine = newest.start();
+            let r = api("GET", &q, None).await;
+            // An answer to an older choice of person or hours is dropped.
+            if !mine() {
+                return;
+            }
+            match r {
                 Ok(v) => {
-                    msg.clear();
+                    msg.clear_error();
                     picked.set(vec![]);
                     rows.set(v.as_array().cloned().unwrap_or_default());
                     loaded.set(true)
@@ -1357,10 +1368,13 @@ pub fn Logging(
 /// Note under Brim logs listing the types that have their own channel.
 #[component]
 fn RouteNote(guild: String) -> impl IntoView {
-    let moved = RwSignal::new(None::<Vec<String>>);
+    let (moved, failed) = (RwSignal::new(None::<Vec<String>>), RwSignal::new(None::<String>));
     spawn_local(async move {
-        if let Ok(v) = api("GET", &format!("/api/guilds/{guild}/config"), None).await {
-            let routes = v["config"]["logging"]["routes"]
+        let v = match api("GET", &format!("/api/guilds/{guild}/config"), None).await {
+            Ok(v) => v,
+            Err(e) => return failed.set(Some(e)),
+        };
+        let routes = v["config"]["logging"]["routes"]
                 .as_object()
                 .cloned()
                 .unwrap_or_default();
@@ -1369,11 +1383,11 @@ fn RouteNote(guild: String) -> impl IntoView {
                 .filter(|(k, r)| *k != "mod_command" && !r.is_null())
                 .map(|(k, _)| k.replace('_', " "))
                 .collect();
-            names.sort();
-            moved.set(Some(names));
-        }
+        names.sort();
+        moved.set(Some(names));
     });
     view! {
+        {move || failed.get().map(|e| view! { <p class="err">{format!("Brim could not read which log types have their own channel. Reload the page: {e}")}</p> })}
         {move || moved.get().filter(|n| !n.is_empty()).map(|n| view! { <details class="card" open=true><summary class="info">"Note"<crate::common::FoldArrow /></summary>
             <p>"These log types have their own channel, so they skip the Brim logs channel:"</p>
             <div class="chips">{n.into_iter().map(|t| view! { <span class="chip blue">{t}</span> }).collect_view()}</div>

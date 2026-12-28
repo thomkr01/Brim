@@ -209,8 +209,9 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
     let imported = Callback::new(move |_| {
         let g = g3.clone();
         spawn_local(async move {
-            if let Ok(c) = api("GET", &format!("/api/guilds/{g}/config"), None).await {
-                _ = cfg.try_set(c);
+            match api("GET", &format!("/api/guilds/{g}/config"), None).await {
+                Ok(c) => _ = cfg.try_set(c),
+                Err(e) => msg.err(format!("The settings were imported, but this page could not read them again. Reload the page: {e}")),
             }
         })
     });

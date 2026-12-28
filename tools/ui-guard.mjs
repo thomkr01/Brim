@@ -25,7 +25,6 @@ const PLAIN = {
   'embeds.rs': ['pop'], // the popups of the builder write into the message at once
   'feeds.rs': ['setup'], // the address to copy after a feed is made
   'formresp.rs': ['read'], // a response to read
-  'giveaways.rs': ['people'], // the list of entrants
   'lockdown.rs': ['hide', 'picking'], // a question, and a list of rule kinds: nothing is chosen yet
   'main.rs': ['diff'], // a comparison to read
   'pages.rs': ['open'], // delete server data: an action

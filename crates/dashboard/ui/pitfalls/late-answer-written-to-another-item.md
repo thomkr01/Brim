@@ -3,7 +3,7 @@
 When: A page writes state after an await.
 Do: Check that the same item is still open (an open counter) before the write.
 Why: The person went on while the request ran.
-Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Check: none for the whole kind, because a script cannot see which item an answer belongs to. `common::Newest` is the one counter to use.
 Seen: web app.
 
 ## Cases
@@ -27,3 +27,8 @@ Channel Setup read its data again while a switch was saved. The answer from befo
 ### An older preview or statistics answer replaced a newer one
 
 Each choice in the layout file box sent a new preview, and each pick on the statistics page a new load, with no request number. The list could show one choice while Load, or the picker, held another. *Avoid:* count the requests in a `StoredValue` and drop every answer that is not the newest.
+
+### The entrants of one giveaway showed under another
+
+Three reads wrote their answer with no question which item was open: the entrants window, the member standing on the case list, and the actions on Revert.
+*Avoid:* `let still = newest.start();` before the read and `if !still() { return; }` after it (`common::Newest`). It is also false when the page is gone.

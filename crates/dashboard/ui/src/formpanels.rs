@@ -26,7 +26,7 @@ pub fn Panels(
     let opened = RwSignal::new(None::<(Option<i64>, Value)>);
     let channel = RwSignal::new(String::new());
     let preview = RwSignal::new(Value::Null);
-    let turn = StoredValue::new(0u32);
+    let turn = crate::common::Newest::new();
     let load = move || {
         if g.is_disposed() {
             return;
@@ -76,12 +76,11 @@ pub fn Panels(
             preview.set(Value::Null);
             return;
         }
-        let me = turn.get_value() + 1;
-        turn.set_value(me);
+        let me = turn.start();
         spawn_local(async move {
             let url = format!("{}/preview", base());
             if let Ok(v) = api("POST", &url, Some(json!({"buttons": b}))).await {
-                if turn.try_get_value() == Some(me) {
+                if me() {
                     preview.try_set(v["message"].clone());
                 }
             }

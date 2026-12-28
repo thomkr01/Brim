@@ -17,7 +17,8 @@ const KINDS: &[(&str, &str, &str, &str)] = &[
 pub fn Automation(guild: String) -> impl IntoView {
     let rows = RwSignal::new(Vec::<Value>::new());
     let loaded = RwSignal::new(false);
-    let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    // None until the names are read: only then is a missing one a deleted channel.
+    let names = RwSignal::new(None::<std::collections::HashMap<String, String>>);
     let msg = Msg::default();
     let g = StoredValue::new(guild);
     spawn_local(async move {
@@ -31,17 +32,22 @@ pub fn Automation(guild: String) -> impl IntoView {
         }
     });
     spawn_local(async move {
-        if let Ok(v) = api("GET", &format!("/api/guilds/{}/discord", g.get_value()), None).await {
-            let m = v["channels"]
+        let v = match api("GET", &format!("/api/guilds/{}/discord", g.get_value()), None).await {
+            Ok(v) => v,
+            Err(e) => return msg.err(format!("{}: {e}", crate::form::NAMES_FAILED)),
+        };
+        let m = v["channels"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|c| Some((c["id"].as_str()?.to_string(), format!("#{}", c["name"].as_str()?))))
                 .collect();
-            names.try_set(m);
-        }
+        names.try_set(Some(m));
     });
-    let chan = move |id: &str| names.with(|n| n.get(id).cloned()).unwrap_or_else(|| "a deleted channel".into());
+    let chan = move |id: &str| names.with(|n| match n {
+        Some(n) => n.get(id).cloned().unwrap_or_else(|| "a deleted channel".into()),
+        None => format!("channel {id}"),
+    });
     let row = move |r: Value, icon: &'static str| {
         let on = r["enabled"] == true;
         let mut parts = vec![if on { "On".to_string() } else { "Off".to_string() }];

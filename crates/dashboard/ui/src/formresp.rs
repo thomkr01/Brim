@@ -107,9 +107,10 @@ pub fn Responses(
                     Some(json!({"accept": accept, "reason": reason})),
                 )
                 .await;
-                if busy.try_set(false).is_some() {
+                if busy.is_disposed() {
                     return;
                 }
+                busy.set(false);
                 match r {
                     Ok(_) => {
                         read.set(None);

@@ -205,8 +205,9 @@ pub fn AppealForm(guild: String) -> impl IntoView {
             return;
         }
         spawn_local(async move {
-            if let Ok(v) = api("GET", &format!("/api/appeal/{}/mine", g.get_value()), None).await {
-                mine.set(v.as_array().cloned().unwrap_or_default());
+            match api("GET", &format!("/api/appeal/{}/mine", g.get_value()), None).await {
+                Ok(v) => mine.set(v.as_array().cloned().unwrap_or_default()),
+                Err(e) => msg.err(format!("Your appeals could not be loaded. Reload the page: {e}")),
             }
         })
     };

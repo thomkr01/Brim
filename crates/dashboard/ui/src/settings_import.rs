@@ -32,7 +32,7 @@ pub fn ImportPanel(
     let preview = RwSignal::new(None::<Value>);
     let shown = Memo::new(move |prev: Option<&Option<Value>>| preview.get().or(prev.cloned().flatten()));
     // Counts the previews asked for, so a slow answer to an earlier switch cannot fill a later one.
-    let seq = StoredValue::new(0u32);
+    let seq = crate::common::Newest::new();
     // True from a switch until its preview arrives: Import waits, so it never applies more than the diff shows.
     let wait = RwSignal::new(false);
     let ask = move |apply: bool| {
@@ -43,15 +43,14 @@ pub fn ImportPanel(
     };
     // Nothing chosen is nothing to ask the server.
     let refresh = move || {
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
+        let mine = seq.start();
         if chosen.with_untracked(Vec::is_empty) {
             wait.set(false);
             return preview.set(Some(json!({"diff": [], "cleared": []})));
         }
         wait.set(true);
         run_resumable(move || ask(false), msg, need, move |p| {
-            if !seq.is_disposed() && seq.get_value() == mine {
+            if mine() {
                 preview.set(Some(p));
                 wait.set(false);
             }
@@ -144,7 +143,7 @@ pub fn ImportPanel(
     };
     // A preview still on its way must not open the box again.
     let abort = move || {
-        seq.update_value(|n| *n += 1);
+        seq.drop_older();
         preview.set(None);
     };
     let apply = move |_| {

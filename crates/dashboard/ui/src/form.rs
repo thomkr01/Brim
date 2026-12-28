@@ -398,6 +398,9 @@ fn is_category(dc: &Value, id: &str) -> bool {
     items(dc, "categories").iter().any(|(i, _)| i == id)
 }
 
+/// Said before the error when a page could not read the channel and role names.
+pub(crate) const NAMES_FAILED: &str = "The channel and role names could not be loaded. Reload the page";
+
 /// Reads the channel and role names into `dc`; `fail` says it when they cannot be read.
 pub(crate) fn load_discord(guild: String, dc: RwSignal<Value>, fail: impl FnOnce(String) + 'static) {
     spawn_local(async move {
@@ -405,7 +408,7 @@ pub(crate) fn load_discord(guild: String, dc: RwSignal<Value>, fail: impl FnOnce
             Ok(v) => {
                 dc.try_set(v);
             }
-            Err(e) => fail(format!("The channel and role names could not be loaded. Reload the page: {e}")),
+            Err(e) => fail(format!("{NAMES_FAILED}: {e}")),
         }
     });
 }
@@ -487,14 +490,13 @@ pub fn UserPick(
         // The search text is done with once a member is picked.
         query.set(String::new());
     };
-    let seq = StoredValue::new(0u32);
+    let seq = crate::common::Newest::new();
     let search = move |q: String| {
         let q = q.trim().to_string();
         if q.len() >= 17 && q.bytes().all(|b| b.is_ascii_digit()) {
             return add(q);
         }
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
+        let mine = seq.start();
         if q.is_empty() {
             return found.set(vec![]);
         }
@@ -511,7 +513,7 @@ pub fn UserPick(
             )
             .await;
             // An answer for an older search is dropped.
-            if let (Ok(v), Some(true)) = (r, seq.try_get_value().map(|n| n == mine)) {
+            if let (Ok(v), true) = (r, mine()) {
                 found.set(learn(&v));
             }
         });
@@ -1261,15 +1263,14 @@ fn raw_editor(val: RwSignal<Value>, name: String, msg: Msg) -> impl IntoView {
 #[component]
 fn CaptchaPreview(guild: String, val: RwSignal<Value>) -> impl IntoView {
     let png = RwSignal::new(None::<String>);
-    let seq = StoredValue::new(0u32);
+    let seq = crate::common::Newest::new();
     // A memo: a change of another setting draws no new picture.
     let captcha = Memo::new(move |_| val.with(|v| v["verification"]["captcha"].clone()));
     Effect::new(move |_| {
         let cfg = captcha.get();
-        seq.update_value(|n| *n += 1);
-        let (mine, guild) = (seq.get_value(), guild.clone());
+        let (mine, guild) = (seq.start(), guild.clone());
         crate::pageload::after_change(move || {
-            if seq.is_disposed() || seq.get_value() != mine {
+            if !mine() {
                 return;
             }
             let body = if cfg.is_object() { cfg } else { json!({}) };
@@ -1281,7 +1282,7 @@ fn CaptchaPreview(guild: String, val: RwSignal<Value>) -> impl IntoView {
                 )
                 .await;
                 if let (Ok(v), false) = (r, png.is_disposed()) {
-                    if seq.get_value() == mine {
+                    if mine() {
                         png.set(v["png"].as_str().map(String::from));
                     }
                 }
@@ -1316,16 +1317,15 @@ fn main_message(sec: &str) -> Option<&'static str> {
 #[component]
 pub fn TicketPreview(guild: String, val: RwSignal<Value>, greeting: bool) -> impl IntoView {
     let shown = RwSignal::new(Value::Null);
-    let seq = StoredValue::new(0u32);
+    let seq = crate::common::Newest::new();
     let g = guild.clone();
     // A memo: only a change of the ticket settings asks again.
     let tickets = Memo::new(move |_| val.with(|v| v["tickets"].clone()));
     Effect::new(move |_| {
         let t = tickets.get();
-        seq.update_value(|n| *n += 1);
-        let (mine, guild) = (seq.get_value(), g.clone());
+        let (mine, guild) = (seq.start(), g.clone());
         crate::pageload::after_change(move || {
-            if seq.is_disposed() || seq.get_value() != mine {
+            if !mine() {
                 return;
             }
             let body = json!({"panels": if t["panels"].is_array() { t["panels"].clone() } else { json!([]) },
@@ -1337,7 +1337,7 @@ pub fn TicketPreview(guild: String, val: RwSignal<Value>, greeting: bool) -> imp
                     Some(body),
                 )
                 .await;
-                if !shown.is_disposed() && seq.get_value() == mine {
+                if mine() {
                     shown.set(r.unwrap_or_else(|e| json!({"error": e})));
                 }
             });

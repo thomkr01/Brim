@@ -2114,14 +2114,15 @@ pub fn Embeds(
     };
     load();
     spawn_local(async move {
-        if let Ok(v) = api(
+        match api(
             "GET",
             &format!("/api/guilds/{}/discord", g.get_value()),
             None,
         )
         .await
         {
-            parts.roles.set(
+            Err(e) => msg.err(format!("{}: {e}", crate::form::NAMES_FAILED)),
+            Ok(v) => parts.roles.set(
                 v["roles"]
                     .as_array()
                     .into_iter()
@@ -2134,20 +2135,22 @@ pub fn Embeds(
                         )
                     })
                     .collect(),
-            );
+            ),
         }
     });
+    let no_buttons = "The ready-made buttons and their choices could not be loaded. Reload the page";
     // The ready-made buttons: one per ticket type that is on, and "I accept the rules" only while
     // verification gives its roles on a click (with a captcha on, the button is not offered).
     spawn_local(async move {
-        let Ok(c) = api(
+        let c = match api(
             "GET",
             &format!("/api/guilds/{}/config", g.get_value()),
             None,
         )
         .await
-        else {
-            return;
+        {
+            Ok(c) => c,
+            Err(e) => return msg.err(format!("{no_buttons}: {e}")),
         };
         if parts.ready.is_disposed() {
             return;
@@ -2170,8 +2173,9 @@ pub fn Embeds(
             }
         }
         parts.ready.set(list.clone());
-        let Ok(t) = api("GET", &targets, None).await else {
-            return;
+        let t = match api("GET", &targets, None).await {
+            Ok(t) => t,
+            Err(e) => return msg.err(format!("{no_buttons}: {e}")),
         };
         if parts.ready.is_disposed() {
             return;
@@ -2218,14 +2222,15 @@ pub fn Embeds(
         }
         spawn_local(async move {
             let v = match id.as_i64() {
-                Some(n) => api("GET", &format!("{}/{n}/sends", base()), None)
-                    .await
-                    .ok(),
-                None => None,
+                Some(n) => api("GET", &format!("{}/{n}/sends", base()), None).await,
+                None => Ok(Value::Null),
             };
             // Another message may be open by now.
             if cur.try_with_untracked(|c| c["id"] == id) == Some(true) {
-                sends.set(v.and_then(|v| v.as_array().cloned()).unwrap_or_default())
+                match v {
+                    Ok(v) => sends.set(v.as_array().cloned().unwrap_or_default()),
+                    Err(e) => msg.err(format!("The Sent log could not be loaded: {e}")),
+                }
             }
         })
     };
@@ -2719,7 +2724,7 @@ fn webhook_fields(cur: RwSignal<Value>, msg: Msg, guild: String) -> impl IntoVie
                 Ok(v) => cur.update(|c| c["webhook"]["avatar"] = v["url"].clone()),
                 Err(e) => msg.err(e),
             }
-            if let Some(i) = file.get_untracked() {
+            if let Some(i) = file.try_get_untracked().flatten() {
                 i.set_value("")
             }
         })

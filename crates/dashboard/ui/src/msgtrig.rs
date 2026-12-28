@@ -149,13 +149,12 @@ pub fn triggers(
             typed.set(String::new());
         };
         // Asked 300 ms after the last key; an answer for older text is dropped (like CaptchaPreview).
-        let seq = StoredValue::new(0u32);
+        let seq = crate::common::Newest::new();
         let run_try = move || {
-            seq.update_value(|n| *n += 1);
-            let mine = seq.get_value();
+            let mine = seq.start();
             set_timeout(
                 move || {
-                    if seq.try_get_value() != Some(mine) {
+                    if !mine() {
                         return;
                     }
                     let Some(u) = url() else { return };
@@ -168,7 +167,7 @@ pub fn triggers(
                             Some(json!({"spec": spec, "text": text})),
                         )
                         .await;
-                        if seq.try_get_value() == Some(mine) {
+                        if mine() {
                             tried.set(Some(v.map(|v| v["matched"].as_str().map(String::from))));
                         }
                     })

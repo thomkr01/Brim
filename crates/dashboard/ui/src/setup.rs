@@ -766,8 +766,9 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 return;
             }
         }
-        if let Ok(s) = api("GET", &format!("/api/guilds/{g}/schema"), None).await {
-            fields.try_set(s);
+        match api("GET", &format!("/api/guilds/{g}/schema"), None).await {
+            Ok(s) => _ = fields.try_set(s),
+            Err(e) => msg.err(format!("The optional settings of the steps could not be loaded. Reload the page: {e}")),
         }
         // A failed read leaves it unknown; the check before a start says it again.
         let url = format!("/api/guilds/{g}/wizard/discord-settings");
@@ -1276,15 +1277,14 @@ pub fn Wizard(guild: String) -> impl IntoView {
     // Asks what stands in the way: something does, so the block screen shows it; nothing does, so the
     // setup goes on. `quiet`: the page asks by itself, so a failed answer says nothing, and a press
     // does not wait for it: the answer to an older question (`look`) counts for nothing.
-    let (checking, look) = (StoredValue::new(false), StoredValue::new(0u32));
+    let (checking, look) = (StoredValue::new(false), crate::common::Newest::new());
     let g = guild.clone();
     let check = move |quiet: bool| {
         if quiet && checking.get_value() {
             return;
         }
         checking.set_value(true);
-        look.update_value(|n| *n += 1);
-        let this = look.get_value();
+        let this = look.start();
         if !quiet {
             starting.set(true);
         }
@@ -1292,7 +1292,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
         spawn_local(async move {
             let url = format!("/api/guilds/{g}/wizard/auto-setup/check");
             let r = api("POST", &url, Some(asked())).await;
-            if msg.text_disposed() || look.get_value() != this {
+            if !this() {
                 return;
             }
             checking.set_value(false);

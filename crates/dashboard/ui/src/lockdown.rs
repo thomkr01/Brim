@@ -615,7 +615,7 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
             }
             sending.try_set(false);
             if errs.is_empty() {
-                msg.clear()
+                msg.clear_error()
             } else {
                 msg.err(errs.join(" "))
             }

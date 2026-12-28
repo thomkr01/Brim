@@ -3,10 +3,16 @@
 When: A page draws before all its answers are there.
 Do: Show `Working` while the value is `Null`, and an error when the first answer fails. Hold the page closed in `pageload.rs` until every request has answered. "Not found" and "none" need an answer first.
 Why: Empty and unknown looked the same.
-Check: the jump detector in `tests/e2e/dashboard.js` for pages that move; none for a false state.
+Check: the jump detector in `tests/e2e/dashboard.js` for pages that move. `tools/ui-answers.mjs` fails on a read whose error nobody shows.
 Seen: web app.
 
 ## Cases
+
+### A failed read of the names said "a deleted channel"
+
+Automation, the Sent log, Permits and other pages dropped the error of a read. The page then showed an empty list or called each channel deleted.
+*Avoid:* write the error to the page message. Keep names in an `Option`, so that "not known" is not "gone". A read clears only an old error (`clear_error`), never the "Saved" of the press before it.
+*Check:* `tools/ui-answers.mjs`.
 
 ### A form drawn before `/discord` answered showed every set channel and role as "none"
 
