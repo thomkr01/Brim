@@ -157,6 +157,11 @@ pub const WORDS: &[Words] = &[
         "taking dangerous roles away",
         Again,
     ),
+    whole(
+        "quarantine_role_move",
+        "giving the members in quarantine the new Quarantine role",
+        Again,
+    ),
     // Protection.
     one(
         "lock",
@@ -590,6 +595,7 @@ pub const KEPT_ON_RETURN: &[&str] = &[
     "config_ranges",
     "permit_sync",
     "enforce_permits_sweep",
+    "quarantine_role_move",
     "raider_scan",
     "exempt_roles_move",
     "keyword_rule_sync",

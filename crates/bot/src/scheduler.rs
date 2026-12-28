@@ -301,6 +301,10 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         crate::antinuke::ENFORCE_SWEEP => {
             crate::antinuke::enforce_sweep(app, gid, &Walk::of(job)).await?
         }
+        crate::antinuke::ROLE_MOVE => {
+            let old = id_of(&job.payload, "old").and_then(Id::new_checked);
+            crate::antinuke::role_move(app, gid, &Walk::of(job), old).await?
+        }
         "staff_role_off" => {
             let role = need(&job.payload, "role")?;
             crate::permit_sync::staff_role_off(app, gid, role, &Walk::of(job)).await?

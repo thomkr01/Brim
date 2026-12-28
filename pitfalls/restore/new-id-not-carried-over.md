@@ -12,6 +12,10 @@ Seen: restore and undo.
 
 Only the other rewrites ran `after_rewrite` and the quarantine pass, so a layout load left settings on deleted ids and channels with no quarantine deny. *Avoid:* a server rewrite runs inside `as_rewrite` and ends with `after_rewrite`. *Test:* `a_layout_load_moves_settings_and_keeps_quarantine_out`.
 
+### A new Quarantine role did not reach the members who were held
+
+The Quarantine role was deleted and the Fix made a new one. Only the settings got it, so the members in quarantine held no role that closed the channels, and the list still showed them as held. *Avoid:* a save with another Quarantine role queues `quarantine_role_move` (`antinuke::role_saved`), which gives it to each row of `quarantines`. *Check:* `a_new_quarantine_role_reaches_the_members_held`.
+
 ### A restore overwrote what the lock had saved
 
 The id map of a restore also names each role that it found in its place, as an entry from the id to the same id. `relink_roles` took these for roles that were made again and saved their locked permissions over the ones from before the lock. After a nuke revert during a lock, the unlock gave @everyone and the main roles nothing back.

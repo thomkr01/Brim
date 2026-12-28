@@ -7,11 +7,12 @@ use super::{
     report::{action_text, open_case},
 };
 use crate::{
-    app::{App, GuildCfg},
+    app::{now_secs, App, GuildCfg},
     events::send_log,
 };
 use anyhow::Result;
 use brim_antinuke::{has_dangerous, Inverse};
+use brim_core::jobs;
 use brim_logging::{
     embed::{user as mention, NO},
     overlay::security_log,
@@ -24,6 +25,7 @@ use sqlx::{
 };
 use std::time::Duration;
 use twilight_http::request::AuditLogReason;
+use twilight_http_ratelimiting::pace;
 use twilight_model::id::{
     marker::{GuildMarker, RoleMarker, UserMarker},
     Id,
@@ -282,6 +284,144 @@ pub(super) async fn quarantine_parts(
         .map(|r| r.id)
         .collect();
     Ok((q, managed))
+}
+
+/// The job that gives the members in quarantine the Quarantine role saved since ([`role_saved`]).
+pub(crate) const ROLE_MOVE: &str = "quarantine_role_move";
+/// Members of one step of [`role_move`].
+const MOVE_STEP: i64 = 50;
+
+/// Queues [`ROLE_MOVE`] when the saved `version` (the newest when unknown) set another Quarantine
+/// role than the version before it and members are held: they have the old role, or none when it
+/// was deleted.
+pub(crate) async fn role_saved(
+    app: &App,
+    gid: Id<GuildMarker>,
+    version: Option<i32>,
+) -> Result<()> {
+    let g = gid.get() as i64;
+    let newest_first: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT config #>> '{antinuke,quarantine_role}' FROM guild_config
+         WHERE guild_id = $1 AND ($2::int IS NULL OR version <= $2)
+           AND EXISTS (SELECT 1 FROM quarantines WHERE guild_id = $1)
+         ORDER BY version DESC LIMIT 2",
+    )
+    .bind(g)
+    .bind(version)
+    .fetch_all(&app.pool)
+    .await?;
+    let old = newest_first.get(1).cloned().flatten();
+    if newest_first
+        .first()
+        .is_none_or(|new| new.is_none() || *new == old)
+    {
+        return Ok(());
+    }
+    jobs::enqueue(&app.pool, g, ROLE_MOVE, json!({ "old": old }), now_secs()).await?;
+    Ok(())
+}
+
+/// Job [`ROLE_MOVE`]: each member in quarantine gets the Quarantine role as it is saved now and loses
+/// `old`. It waits while Brim protects the server and goes on from its saved place. A refusal that
+/// would meet every member ends it.
+pub(crate) async fn role_move(
+    app: &App,
+    gid: Id<GuildMarker>,
+    walk: &crate::scheduler::Walk,
+    old: Option<Id<RoleMarker>>,
+) -> Result<()> {
+    crate::http_err::short_waits(move_walk(app, gid, walk, old)).await
+}
+
+async fn move_walk(
+    app: &App,
+    gid: Id<GuildMarker>,
+    walk: &crate::scheduler::Walk,
+    old: Option<Id<RoleMarker>>,
+) -> Result<()> {
+    let mut after = walk.after().map_or(0, |u| u.get() as i64);
+    loop {
+        if crate::protecting::now(app, gid).await?.is_some() {
+            return walk.wait(app).await;
+        }
+        let Some(role) = app.cfg(gid.get()).await?.antinuke.quarantine_role else {
+            return Ok(());
+        };
+        let info = app.guild_info(gid).await?;
+        let old = old.filter(|o| *o != role && info.roles.contains_key(o));
+        let held: Vec<i64> = sqlx::query_scalar(
+            "SELECT user_id FROM quarantines WHERE guild_id = $1 AND user_id > $2
+             ORDER BY user_id LIMIT $3",
+        )
+        .bind(gid.get() as i64)
+        .bind(after)
+        .bind(MOVE_STEP)
+        .fetch_all(&app.pool)
+        .await?;
+        let Some(last) = held.last().copied() else {
+            return Ok(());
+        };
+        let moved = move_step(app, gid, &held, role, old).await;
+        free_released(app, gid, &held, role).await?;
+        moved?;
+        after = last;
+        walk.done_to(app, Id::new(last as u64)).await?;
+    }
+}
+
+/// One step of [`move_walk`]. An error ends it; the next try reads the step again.
+async fn move_step(
+    app: &App,
+    gid: Id<GuildMarker>,
+    held: &[i64],
+    role: Id<RoleMarker>,
+    old: Option<Id<RoleMarker>>,
+) -> Result<()> {
+    const WHY: &str = "The server has a new Quarantine role";
+    for user in held.iter().filter_map(|u| Id::new_checked(*u as u64)) {
+        let give = app.http.add_guild_member_role(gid, user, role);
+        if let Err(e) = give.reason(WHY).await {
+            // They left: a rejoin quarantines them with the new role.
+            if crate::http_err::api_code(&e) == Some(10007) {
+                continue;
+            }
+            return Err(anyhow::Error::from(e).context("giving the new Quarantine role"));
+        }
+        if let Some(old) = old {
+            let take = app.http.remove_guild_member_role(gid, user, old);
+            if let Err(e) = take.reason(WHY).await {
+                tracing::warn!(?e, %gid, %user, "taking the old Quarantine role failed");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A release while the step ran did not see the role it gave: it goes again. The pause covers a
+/// release that has set the roles and has not dropped its row yet.
+async fn free_released(
+    app: &App,
+    gid: Id<GuildMarker>,
+    users: &[i64],
+    role: Id<RoleMarker>,
+) -> Result<()> {
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let free: Vec<i64> = sqlx::query_scalar(
+        "SELECT u FROM unnest($2::bigint[]) u WHERE NOT EXISTS (
+           SELECT 1 FROM quarantines WHERE guild_id = $1 AND user_id = u)",
+    )
+    .bind(gid.get() as i64)
+    .bind(users)
+    .fetch_all(&app.pool)
+    .await?;
+    for user in free.into_iter().filter_map(|u| Id::new_checked(u as u64)) {
+        let back = app.http.remove_guild_member_role(gid, user, role);
+        let back = back.reason("The member was released meanwhile");
+        if let Err(e) = pace::hand_back(Duration::MAX, async { back.await }).await {
+            tracing::warn!(?e, %gid, %user, "taking the Quarantine role from a released member failed");
+        }
+    }
+    Ok(())
 }
 
 /// A deleted Quarantine role: members are still stripped (to their managed roles), and staff

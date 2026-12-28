@@ -81,7 +81,7 @@ pub async fn enqueue_once<'e>(
 /// Jobs that fail this many times are dropped by the scheduler.
 pub const MAX_ATTEMPTS: i32 = 5;
 /// Kinds that can run for minutes; a separate worker takes them so they never delay unbans or unlocks.
-pub const HEAVY: [&str; 23] = [
+pub const HEAVY: [&str; 24] = [
     // Review posts, roles and tickets of form responses: Discord's rate limits slow them, so they
     // have their own worker and never hold back unbans or unlocks.
     "form_response",
@@ -122,6 +122,8 @@ pub const HEAVY: [&str; 23] = [
     "revert_rows",
     // Pages every member once "Remove dangerous roles" is turned on.
     "enforce_permits_sweep",
+    // Gives every member in quarantine a new Quarantine role.
+    "quarantine_role_move",
 ];
 /// Kinds that protect the server. They have their own worker, so a lock, a timed unlock, the end of
 /// panic mode or a raid punishment never waits behind the server's other jobs, also not behind the

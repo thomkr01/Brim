@@ -4719,6 +4719,74 @@ async fn a_release_sends_the_managed_roles_the_member_holds_now() {
     t.cleanup().await;
 }
 
+/// A new Quarantine role reaches the members who are held already, and the old one goes. Nothing is
+/// queued by a save that keeps the role, and a refusal of Discord ends the job.
+#[tokio::test]
+async fn a_new_quarantine_role_reaches_the_members_held() {
+    const NEW_Q: u64 = 507;
+    let Some(t) = T::new(811).await else { return };
+    let an = |q: u64| json!({"antinuke": {"quarantine_role": q.to_string()}});
+    server(&t, 0, an(Q)).await;
+    let (g, gid) = (t.g(0).get(), t.g(0));
+    let (a, b, left) = (t.base * 10 + 1, t.base * 10 + 2, t.base * 10 + 3);
+    for u in [a, b, left] {
+        row(&t, 0, u, &[ROLE as i64]).await;
+    }
+    t.set(|m| {
+        m.roles.get_mut(&g).unwrap().push((NEW_Q, false, 0, 6));
+        m.members.insert((g, a), vec![Q, BOOST]);
+        m.members.insert((g, b), vec![Q]);
+    });
+    crate::antinuke::role_saved(&t.app, gid, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        t.take(crate::antinuke::ROLE_MOVE).await.len(),
+        1,
+        "first save"
+    );
+    let mut next = an(NEW_Q);
+    next["logging"] = logging();
+    sqlx::query("INSERT INTO guild_config (guild_id, version, config) SELECT $1, max(version) + 1, $2 FROM guild_config WHERE guild_id = $1")
+        .bind(g as i64)
+        .bind(&next)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    t.app.forget_cfg(g);
+    crate::antinuke::role_saved(&t.app, gid, None)
+        .await
+        .unwrap();
+    let jobs = t.take(crate::antinuke::ROLE_MOVE).await;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].1["old"], Q.to_string());
+    let run = async || {
+        let walk = crate::scheduler::Walk::whole();
+        crate::antinuke::role_move(&t.app, gid, &walk, Id::new_checked(Q)).await
+    };
+    t.set(|m| m.fail_role_add = true);
+    let puts = || t.calls(&format!("PUT /guilds/{g}/members/"));
+    let e = run().await.unwrap_err();
+    assert!(crate::http_err::refused(&e), "given up, not tried again");
+    assert_eq!(puts(), 1, "no call for each member");
+    t.set(|m| m.fail_role_add = false);
+    run().await.unwrap();
+    assert_eq!(roles(&t, 0, a), Some(vec![BOOST, NEW_Q]));
+    assert_eq!(roles(&t, 0, b), Some(vec![NEW_Q]));
+    // The same role saved again queues nothing.
+    sqlx::query("INSERT INTO guild_config (guild_id, version, config) SELECT $1, max(version) + 1, $2 FROM guild_config WHERE guild_id = $1")
+        .bind(g as i64)
+        .bind(&next)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    crate::antinuke::role_saved(&t.app, gid, None)
+        .await
+        .unwrap();
+    assert!(t.take(crate::antinuke::ROLE_MOVE).await.is_empty());
+    t.cleanup().await;
+}
+
 /// The Staff role is turned off: a held member does not get it back at the release.
 #[tokio::test]
 async fn the_staff_role_leaves_the_saved_roles_of_a_held_member() {
