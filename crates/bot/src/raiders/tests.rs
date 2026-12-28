@@ -562,7 +562,7 @@ async fn expiry_and_removal_lift_only_what_the_list_did() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO raider_actions (guild_id, user_id, action) VALUES ($1, $2, 'quarantine')",
+        "INSERT INTO raider_actions (guild_id, user_id, action, case_no) VALUES ($1, $2, 'quarantine', 1)",
     )
     .bind(t.g(0).get() as i64)
     .bind(w.get() as i64)
@@ -586,7 +586,7 @@ async fn expiry_and_removal_lift_only_what_the_list_did() {
     t.exec("INSERT INTO permit_members (permit_id, guild_id, user_id) VALUES ($1 + 7, $1, $1 * 10 + 8)")
         .await;
     sqlx::query(
-        "INSERT INTO raider_actions (guild_id, user_id, action, created_at) VALUES ($1, $2, 'quarantine', now() - interval '1 hour')",
+        "INSERT INTO raider_actions (guild_id, user_id, action, created_at, case_no) VALUES ($1, $2, 'quarantine', now() - interval '1 hour', 1)",
     )
     .bind(t.g(0).get() as i64)
     .bind(s.get() as i64)
@@ -1044,5 +1044,101 @@ async fn allow_is_gated_like_the_other_buttons() {
     .unwrap();
     assert!(said.contains("is allowed"), "{said}");
     assert_eq!(t.count(allowed).await, 1);
+    t.forget().await;
+}
+
+/// A removal releases only a quarantine the list made: not one that staff made after the list's
+/// try was refused, but one that took over a verification hold (the button, a rejoin).
+#[tokio::test]
+async fn a_removal_releases_only_a_quarantine_the_list_made() {
+    let Some(t) = T::new(628).await else { return };
+    let o = t.owner();
+    t.raider_list(0, o, json!({"enabled": true, "action": "quarantine"}))
+        .await;
+    t.set(|m| {
+        let mut live = crate::test_support::Live::new(t.g(0).get(), o, 0);
+        live.role(5, json!({"permissions": "8"}));
+        m.live.insert(t.g(0).get(), live);
+        m.members.insert((t.g(0).get(), ME), vec![5]);
+    });
+    t.app.invalidate_guild(t.g(0));
+    let g = t.g(0).get() as i64;
+    let hold = |u: Id<UserMarker>| {
+        sqlx::query(
+            "INSERT INTO quarantines (guild_id, user_id, saved_roles, on_join, created_at)
+             VALUES ($1, $2, '{}', $3, now() - interval '1 day')",
+        )
+        .bind(g)
+        .bind(u.get() as i64)
+    };
+    let held = |u: Id<UserMarker>| {
+        let q = "SELECT count(*) FROM quarantines WHERE guild_id = $1 AND user_id = $2";
+        sqlx::query_scalar::<_, i64>(q)
+            .bind(g)
+            .bind(u.get() as i64)
+            .fetch_one(&t.app.pool)
+    };
+    let remove_and_lift = |u: Id<UserMarker>| {
+        let t = &t;
+        async move {
+            sqlx::query("UPDATE raiders SET status = 'removed' WHERE user_id = $1")
+                .bind(u.get() as i64)
+                .execute(&t.app.pool)
+                .await
+                .unwrap();
+            let p = json!({"user": u.get().to_string()});
+            lift_job(&t.app, t.g(0), &p).await.unwrap();
+        }
+    };
+
+    // The list's try is refused; staff quarantine the member later for their own reason.
+    let refused = t.u(1);
+    t.list(refused, "confirmed", "raid", None).await;
+    t.set(|m| m.fail_writes = Some((0, 100, 403)));
+    t.join(0, refused).await;
+    t.set(|m| m.fail_writes = None);
+    assert_eq!(t.acted(0, refused).await.as_deref(), Some("quarantine"));
+    assert_eq!(held(refused).await.unwrap(), 0, "Discord refused it");
+    sqlx::query("INSERT INTO quarantines (guild_id, user_id, saved_roles) VALUES ($1, $2, '{}')")
+        .bind(g)
+        .bind(refused.get() as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    remove_and_lift(refused).await;
+    assert_eq!(held(refused).await.unwrap(), 1, "staff's quarantine stays");
+
+    // A member on verification hold: the alert's button makes the hold the list's quarantine.
+    let button = t.u(2);
+    t.list(button, "confirmed", "raid", None).await;
+    t.set(|m| {
+        m.members.insert((t.g(0).get(), button.get()), vec![]);
+    });
+    hold(button).bind(true).execute(&t.app.pool).await.unwrap();
+    sqlx::query("INSERT INTO raider_actions (guild_id, user_id, action) VALUES ($1, $2, 'alert')")
+        .bind(g)
+        .bind(button.get() as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    let said = click(
+        &t.app,
+        (t.g(0), Id::new(88)),
+        Id::new(o),
+        "quarantine",
+        button,
+    )
+    .await
+    .unwrap();
+    remove_and_lift(button).await;
+    assert_eq!(held(button).await.unwrap(), 0, "released: {said}");
+
+    // A held member who joins again: the list's quarantine takes the hold over.
+    let rejoin = t.u(3);
+    t.list(rejoin, "confirmed", "raid", None).await;
+    hold(rejoin).bind(true).execute(&t.app.pool).await.unwrap();
+    t.join(0, rejoin).await;
+    remove_and_lift(rejoin).await;
+    assert_eq!(held(rejoin).await.unwrap(), 0, "released");
     t.forget().await;
 }

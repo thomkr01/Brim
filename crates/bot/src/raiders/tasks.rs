@@ -244,10 +244,12 @@ pub async fn lift_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> 
     let (result, unbanned) = match action.as_str() {
         "ban" if lift => unban(app, gid, user, unbanning).await?,
         "quarantine" if lift => {
-            // Only a quarantine made since the list acted is the list's to release.
+            // Only a quarantine made since the list acted is the list's to release, and only when
+            // its action worked (a case): staff may have made one after a refused try.
             let ours: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM quarantines q JOIN raider_actions a USING (guild_id, user_id)
-                                WHERE q.guild_id = $1 AND q.user_id = $2 AND q.created_at >= a.created_at)",
+                                WHERE q.guild_id = $1 AND q.user_id = $2 AND q.created_at >= a.created_at
+                                  AND a.case_no IS NOT NULL)",
             )
             .bind(g)
             .bind(u)

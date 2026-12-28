@@ -140,13 +140,18 @@ async fn enforce(
         return Ok(false);
     }
     let action = join_action(c, &entry);
-    // Written before the action, so a later lift finds every ban the list may have made; a
-    // quarantine older than this row is not the list's.
+    // Written before the action, so a later lift finds every ban the list may have made. A
+    // quarantine is the list's only when the row has a case (the action worked) and is not newer
+    // than it, so a list quarantine that takes over a verification hold gets the hold's time.
     sqlx::query(
-        "INSERT INTO raider_actions (guild_id, user_id, action) VALUES ($1, $2, $3)
-         ON CONFLICT (guild_id, user_id) DO UPDATE SET action = excluded.action, case_no = NULL,
-             created_at = CASE WHEN raider_actions.action = excluded.action
-                               THEN raider_actions.created_at ELSE now() END",
+        "INSERT INTO raider_actions AS a (guild_id, user_id, action, created_at)
+         VALUES ($1, $2, $3, COALESCE((SELECT created_at FROM quarantines
+             WHERE guild_id = $1 AND user_id = $2 AND on_join AND $3 = 'quarantine'), now()))
+         ON CONFLICT (guild_id, user_id) DO UPDATE SET action = excluded.action,
+             case_no = CASE WHEN a.action = excluded.action THEN a.case_no END,
+             created_at = CASE WHEN a.action = excluded.action
+                               THEN LEAST(a.created_at, excluded.created_at)
+                               ELSE excluded.created_at END",
     )
     .bind(gid.get() as i64)
     .bind(user.get() as i64)

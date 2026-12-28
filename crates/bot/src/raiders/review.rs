@@ -128,7 +128,11 @@ pub(super) async fn click(
     let (g, u) = (gid.get() as i64, user.get() as i64);
     // Claimed before acting, so two staff pressing at once cannot both ban (or ban and kick).
     let claimed = sqlx::query(
-        "UPDATE raider_actions SET action = $3 WHERE guild_id = $1 AND user_id = $2 AND action = 'alert'",
+        // A quarantine over a verification hold keeps the hold's time: take it, for the lift.
+        "UPDATE raider_actions SET action = $3, created_at = COALESCE((SELECT created_at
+             FROM quarantines WHERE guild_id = $1 AND user_id = $2 AND on_join
+             AND $3 = 'quarantine'), created_at)
+         WHERE guild_id = $1 AND user_id = $2 AND action = 'alert'",
     )
     .bind(g)
     .bind(u)
