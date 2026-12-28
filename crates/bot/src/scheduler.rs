@@ -185,7 +185,8 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
                 .context("job payload has no until_secs")?;
             let r =
                 commands::timeout_until(app, gid, user(&job.payload)?, until, "Timeout renewal");
-            match r.await {
+            let kind = brim_automod::join::Action::Timeout(0);
+            match crate::discord_health::counted(app, gid.get(), kind, r).await {
                 // Not in the server: Discord keeps a timeout for a rejoin, so try hourly until it ends.
                 Err(e) if http_err::code(&e) == Some(10007) && until > now_secs() => {
                     let p = job.payload.clone();

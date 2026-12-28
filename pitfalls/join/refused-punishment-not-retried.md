@@ -3,7 +3,7 @@
 When: A join, raid or gate step kicks, bans or holds a member.
 Do: Use `punish_or_retry` and take "removed" from its result. A retry acts only; it sends no second DM. Stop after the server refused all calls (`discord_health`).
 Why: The first refusal was logged and then forgotten.
-Check: none for the whole kind, because each test covers one case. The cases name their tests.
+Check: `every_punishment_call_is_listed` for a call that is not counted. For the retry, none for the whole kind: the cases name their tests.
 Seen: joins and verification.
 
 ## Cases
@@ -31,3 +31,5 @@ Discord blocks the bot's address in every server for about an hour after 10,000 
 ### Refused kicks of filters and Discord AutoMod did not count
 
 A new path sent the kick itself, so the server never reached its limit of refused calls. *Avoid:* an automatic punishment goes through `discord_health::counted`. *Test:* `a_refused_native_kick_counts_towards_the_refusal_limit`; for heat timeouts `a_refused_heat_timeout_counts_towards_the_refusal_limit`.
+
+The heat panic timeout, a warn point punishment and a timeout renewal did the same later, because no check looked for new calls. *Test:* `brims_own_punishments_count_towards_the_refusal_limit`; `every_punishment_call_is_listed` fails on a new call.

@@ -230,4 +230,73 @@ mod tests {
         );
         assert!(!refusing(g + 1, Action::Ban));
     }
+
+    /// Every punishment Brim sends by itself goes through [`counted`] or `bans::ban`, or is one
+    /// of the calls listed here with the reason why not (pitfalls/join/refused-punishment-not-retried.md).
+    /// A new call makes this fail.
+    #[test]
+    fn every_punishment_call_is_listed() {
+        const MARKS: [&str; 5] = [
+            ".create_ban(",
+            ".bulk_guild_ban(",
+            ".remove_guild_member(",
+            "timeout(app,",
+            "timeout_until(app,",
+        ];
+        // No `.rs` in the names: a quoted `verify` with a dot reads as the key of a text.
+        const LISTED: &[(&str, usize)] = &[
+            // Anti-nuke, one call for each attack or added app: it must always be tried.
+            ("antinuke/contain", 1),
+            ("antinuke/guards", 2),
+            // Undo of one action: a ban and a timeout restored.
+            ("antinuke/revert", 2),
+            // The last two of `timeout`.
+            ("automod", 5),
+            // `ban` and its call for many: they look at `refusing` and count.
+            ("bans", 2),
+            // Staff commands (4); the warn point punishment (3, counted); `timeout`'s own call (1).
+            ("commands", 8),
+            ("activity", 1),
+            // Counted by hand in `punish`.
+            ("joingate", 2),
+            // A staff command.
+            ("modcmds", 1),
+            ("native", 2),
+            // Counted.
+            ("scheduler", 1),
+            ("verify", 3),
+        ];
+        fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, usize)>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                let name = p.strip_prefix(root).unwrap().display().to_string();
+                if p.is_dir() {
+                    walk(&p, root, out);
+                } else if name.ends_with(".rs")
+                    && !name.ends_with("tests.rs")
+                    && name != "test_support.rs"
+                    && name != "discord_health.rs"
+                {
+                    let src = std::fs::read_to_string(&p).unwrap();
+                    let src = src.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+                    let src: String = src.split_whitespace().collect();
+                    let n = MARKS.iter().map(|m| src.matches(m).count()).sum::<usize>();
+                    if n > 0 {
+                        out.push((name.trim_end_matches(".rs").to_string(), n));
+                    }
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        walk(&root, &root, &mut found);
+        found.sort();
+        let mut listed: Vec<_> = LISTED.iter().map(|(f, n)| (f.to_string(), *n)).collect();
+        listed.sort();
+        assert_eq!(
+            found, listed,
+            "a punishment call was added or removed. Send an automatic one through \
+             discord_health::counted or bans::ban, then set the list"
+        );
+    }
 }

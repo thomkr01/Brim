@@ -2,7 +2,10 @@
 
 use anyhow::Result;
 use brim_antinuke::Action as NukeAction;
-use brim_automod::lockdown::{kind_from, LockKind};
+use brim_automod::{
+    join::Action as Punish,
+    lockdown::{kind_from, LockKind},
+};
 use brim_core::{
     cases, jobs, permits,
     sections::{AntinukeCfg, MiscCfg},
@@ -33,6 +36,7 @@ use crate::{
     app::{now_secs, App},
     appeals, backup,
     confirm::{ask_confirm, Action, Pending},
+    discord_health,
     hierarchy::{top_position, GuildInfo},
     lockdown, modcmds,
     prefix::{Flags, Parsed},
@@ -1039,7 +1043,14 @@ pub(crate) async fn apply_warn_actions(
         moderator: (!misc.hide_staff_in_dms).then_some(app.me.cast()),
         appeal,
     };
-    let dm = reply::wants_dm(false, misc).then(|| reply::tell(app, g, u, notice));
+    let punish = match kind {
+        "ban" => Punish::Ban,
+        "kick" => Punish::Kick,
+        _ => Punish::Timeout(0),
+    };
+    // No DM may tell of a punishment that is not sent.
+    let dm = (reply::wants_dm(false, misc) && !discord_health::refusing(g.get(), punish))
+        .then(|| reply::tell(app, g, u, notice));
     let act = async {
         match secs {
             Some(s) => timeout(app, g, u, s, &why).await?,
@@ -1054,6 +1065,8 @@ pub(crate) async fn apply_warn_actions(
         }
         anyhow::Ok(())
     };
+    // Brim sends this one by itself, so a refusal counts towards the server's limit.
+    let act = discord_health::counted(app, g.get(), punish, act);
     // Same rule as a typed punishment: tell the member first.
     reply::dm_and_act(true, dm, act).await.1?;
     if kind == "ban" {

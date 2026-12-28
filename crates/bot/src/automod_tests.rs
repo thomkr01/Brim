@@ -586,6 +586,76 @@ async fn a_refused_heat_timeout_counts_towards_the_refusal_limit() {
     done(t).await;
 }
 
+/// So does the timeout of a heat panic raider's message and a punishment at a warn point level.
+#[tokio::test]
+async fn brims_own_punishments_count_towards_the_refusal_limit() {
+    use crate::discord_health::{note, refusing, SERVER_LIMIT};
+    use brim_automod::join::Action;
+    let Some(t) = T::new(626).await else { return };
+    let (gid, raider, member) = (t.g(0), t.base + 6, t.base + 7);
+    let cfg = json!({"misc": {"auto_warn_actions": true,
+        "warn_actions": [{"points": 1, "action": "ban"}]}});
+    t.server_config(0, t.owner(), cfg).await;
+    t.set(|m| {
+        let live = crate::test_support::Live::new(gid.get(), t.owner(), 0);
+        m.live.insert(gid.get(), live);
+        m.members.insert((gid.get(), raider), vec![]);
+        m.members.insert((gid.get(), member), vec![]);
+    });
+    let timeout = Action::Timeout(0);
+    for _ in 0..SERVER_LIMIT - 1 {
+        note(gid.get(), timeout, &forbidden(&t).await);
+        note(gid.get(), Action::Ban, &forbidden(&t).await);
+    }
+    t.app
+        .heat_raiders
+        .lock()
+        .unwrap()
+        .insert(gid.get(), ([raider].into(), crate::app::now_secs() + 600));
+    t.set(|m| m.fail_writes = Some((0, 100, 403)));
+    let patch = format!("PATCH /guilds/{gid}/members/{raider}");
+    let _ = on_message(&t.app, &post(&t, "100", raider, "hello"), false).await;
+    assert!(refusing(gid.get(), timeout));
+    let _ = on_message(&t.app, &post(&t, "101", raider, "hello"), false).await;
+    assert_eq!(t.calls(&patch), 1, "no more once the server kept refusing");
+
+    let case = brim_core::cases::NewCase {
+        guild_id: gid.get() as i64,
+        kind: "warn",
+        user_id: member as i64,
+        mod_id: 1,
+        reason: None,
+        points: 1,
+        duration_s: None,
+        proof: None,
+        inverse: None,
+        feature: "staff",
+    };
+    brim_core::cases::create(&t.app.pool, case).await.unwrap();
+    let cfg = t.app.cfg(gid.get()).await.unwrap();
+    let warn = |u: u64| {
+        crate::commands::apply_warn_actions(
+            &t.app,
+            &cfg.misc,
+            gid,
+            twilight_model::id::Id::new(u),
+            1,
+            None,
+        )
+    };
+    assert!(warn(member).await.is_err());
+    assert!(refusing(gid.get(), Action::Ban));
+    let sent = t.calls("POST");
+    assert!(warn(member).await.is_err());
+    assert_eq!(t.calls(&format!("PUT /guilds/{gid}/bans/{member}")), 1);
+    assert_eq!(
+        t.calls("POST"),
+        sent,
+        "no DM tells of a ban that is not sent"
+    );
+    done(t).await;
+}
+
 /// The error of a call Discord refuses.
 async fn forbidden(t: &T) -> anyhow::Error {
     t.set(|m| m.fail_writes = Some((0, 1, 403)));

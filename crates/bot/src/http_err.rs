@@ -160,6 +160,9 @@ pub fn why(e: &anyhow::Error) -> String {
     if let Some(l) = held(e) {
         return l.to_string();
     }
+    if e.is::<crate::discord_health::Refusing>() {
+        return e.to_string();
+    }
     match e.downcast_ref::<Error>().map(|e| e.kind()) {
         Some(ErrorType::Response {
             error: ApiError::General(g),
@@ -234,6 +237,8 @@ mod tests {
         assert_eq!(inside, "an error inside Brim");
         let db = why(&sqlx::Error::PoolTimedOut.into());
         assert_eq!(db, "Brim's database did not answer");
+        let refusing = why(&crate::discord_health::Refusing.into());
+        assert!(refusing.contains("keeps refusing"), "{refusing}");
     }
 
     #[test]

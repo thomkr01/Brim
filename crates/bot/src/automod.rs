@@ -321,14 +321,10 @@ async fn check_message(
         .map_or(m.author.id, |i| i.user.id);
     if !other_bot && crate::panic::is_raider(app, gid, poster) {
         crate::deletes::delete(app, gid, m.channel_id, m.id).await;
-        return timeout(
-            app,
-            gid,
-            poster,
-            am.strike.strike_timeout_ms / 1000,
-            "Automod",
-        )
-        .await;
+        let secs = am.strike.strike_timeout_ms / 1000;
+        let call = timeout(app, gid, poster, secs, "Automod");
+        let kind = brim_automod::join::Action::Timeout(0);
+        return crate::discord_health::counted(app, gid.get(), kind, call).await;
     }
     if !am.enabled {
         return Ok(());
