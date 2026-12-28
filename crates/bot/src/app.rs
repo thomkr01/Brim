@@ -530,11 +530,22 @@ impl App {
         user: Id<UserMarker>,
     ) -> Result<Level> {
         let member = crate::http_err::member(&self.http, guild, user).await?;
+        self.level_of(guild, owner, user, member.as_ref()).await
+    }
+
+    /// [`App::level`] for a member already read; None: not in the server.
+    pub async fn level_of(
+        &self,
+        guild: Id<GuildMarker>,
+        owner: Id<UserMarker>,
+        user: Id<UserMarker>,
+        member: Option<&twilight_model::guild::Member>,
+    ) -> Result<Level> {
         // A permit, EO or TA listed by id must not outlive the person leaving (as the dashboard).
         if member.is_none() && user != owner {
             return Ok(Level::None);
         }
-        let bot = member.as_ref().is_some_and(|m| m.user.bot);
+        let bot = member.is_some_and(|m| m.user.bot);
         permits::resolve(
             &self.pool,
             guild.get() as i64,

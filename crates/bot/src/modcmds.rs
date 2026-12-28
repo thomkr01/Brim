@@ -22,7 +22,7 @@ use twilight_model::{
 use crate::{
     antinuke,
     app::App,
-    commands::{self, gated, target_above_bot},
+    commands::{self, gated, outranks},
     confirm::{self, Action, Pending},
     prefix::{Flags, Parsed},
     purge,
@@ -888,7 +888,8 @@ pub async fn run(
     let target = cmd.target();
     if let Some(t) = cmd.target() {
         let target = Id::new(t);
-        let mut level = app.level(gid, owner, target).await?;
+        let member = crate::http_err::member(&app.http, gid, target).await?;
+        let mut level = app.level_of(gid, owner, target, member.as_ref()).await?;
         // Quarantine took the member's roles, so judge a release by the roles it gives back.
         if matches!(cmd, ModCmd::Unquarantine { .. } | ModCmd::Verify { .. }) {
             let saved: Option<(Vec<i64>, bool)> = sqlx::query_as(
@@ -916,8 +917,8 @@ pub async fn run(
             }
         }
         // Deleting messages needs no role order: a member above the bot can still be purged.
-        let above =
-            !matches!(cmd, ModCmd::Purge { .. }) && target_above_bot(app, gid, target).await?;
+        let above = !matches!(cmd, ModCmd::Purge { .. })
+            && outranks(&*app.guild_info(gid).await?, target, member.as_ref());
         let actor_n = actor_id.get() as i64;
         if let Err(d) = permits::check(actor, perm, actor_n, &level, t as i64, above) {
             return plain(commands::deny_text(perm, t, &level, &d));

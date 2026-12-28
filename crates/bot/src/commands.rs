@@ -66,21 +66,7 @@ fn above_bot(target_top: Option<i64>, bot_top: i64, target_is_owner: bool) -> bo
     target_is_owner || target_top.is_some_and(|t| t >= bot_top)
 }
 
-pub(crate) async fn target_above_bot(
-    app: &App,
-    gid: Id<GuildMarker>,
-    target: Id<UserMarker>,
-) -> Result<bool> {
-    let info = app.guild_info(gid).await?;
-    if target == info.owner {
-        return Ok(true);
-    }
-    let member = crate::http_err::member(&app.http, gid, target).await?;
-    Ok(outranks(&info, target, member.as_ref()))
-}
-
-/// [`target_above_bot`] for a member already read; None: not in the server.
-fn outranks(info: &GuildInfo, target: Id<UserMarker>, member: Option<&Member>) -> bool {
+pub(crate) fn outranks(info: &GuildInfo, target: Id<UserMarker>, member: Option<&Member>) -> bool {
     let top = member.map(|m| top_position(&info.roles, &m.roles));
     above_bot(top, info.bot_top, target == info.owner)
 }
@@ -241,12 +227,9 @@ pub async fn apply_dm(
         target: Some(t),
         ..text.into()
     };
-    let target_level = app.level(gid, owner, target).await?;
-    // One read for the rank check and for what a softban, a timeout and `?na` ask about them.
-    let member = match kind {
-        ModKind::Warn => None,
-        _ => crate::http_err::member(&app.http, gid, target).await?,
-    };
+    // One read for the level, the rank check and what a softban, a timeout and `?na` ask.
+    let member = crate::http_err::member(&app.http, gid, target).await?;
+    let target_level = app.level_of(gid, owner, target, member.as_ref()).await?;
     let above =
         kind != ModKind::Warn && outranks(&*app.guild_info(gid).await?, target, member.as_ref());
     if let Err(d) = permits::check(
