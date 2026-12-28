@@ -202,6 +202,8 @@ const TICKET_REPLIES: &[(&str, &str, &[&str], bool, &str)] = &[
     ("note_no_log", "no ticket log for the note", &[], true, "Notes in a panel ticket go to the ticket log, and none is set."),
     ("note_no_log_deleted", "no ticket log, command deleted", &[], true, "Notes in a panel ticket go to the ticket log, and none is set. Your message was deleted so the member cannot read it."),
     ("note_no_log_kept", "no ticket log, command not deleted", &[], true, "Notes in a panel ticket go to the ticket log, and none is set. Your message could not be deleted, so the member can read it. Delete it by hand."),
+    ("note_not_saved", "note not saved, command deleted", &["error"], true, "The note was not saved: {error}. Your message was deleted so the member cannot read it."),
+    ("note_not_saved_kept", "note not saved, command not deleted", &["error"], true, "The note was not saved: {error}. Your message could not be deleted, so the member can read it. Delete it by hand."),
     ("note_not_deleted", "note saved, command not deleted", &[], true, "The note is saved, but your message could not be deleted, so the member can read it. Delete it by hand."),
     ("note_saved", "note saved", &[], false, "The note is saved."),
     ("users_bad", "role or channel given for a user", &["typed"], true, "{typed} is a role or channel. Give user mentions or ids, not roles or channels."),

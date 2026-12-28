@@ -211,7 +211,23 @@ pub(crate) async fn note(
             "reply.ticket.note_no_log_kept".into()
         }));
     };
-    post_note(app, gid, here, m.channel_id, &m.author, text, to).await?;
+    if let Err(e) = post_note(app, gid, here, m.channel_id, &m.author, text, to).await {
+        // In a DM ticket the log is this channel: no answer would arrive either.
+        if here.panel.is_none() {
+            return Err(e);
+        }
+        tracing::warn!(?e, %gid, "posting a ticket note failed");
+        let why = match e.downcast_ref::<twilight_http::Error>() {
+            Some(_) => http_err::why(&e),
+            None => e.to_string(),
+        };
+        let key = if gone.is_ok() {
+            "reply.ticket.note_not_saved"
+        } else {
+            "reply.ticket.note_not_saved_kept"
+        };
+        return Ok(Err(Line::with(key, &[("error", &why)])));
+    }
     match gone {
         Err(e) if here.panel.is_some() => {
             tracing::warn!(?e, "deleting a ticket note command failed");

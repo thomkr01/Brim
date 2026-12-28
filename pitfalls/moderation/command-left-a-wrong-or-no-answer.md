@@ -24,6 +24,10 @@ An error from `guild_info`, `cfg` or `Pending::run` returned through `?`, so not
 
 The member's ticket type menu in the DM saved the type, posted, logged and updated staff buttons, and only then answered Discord, so a slow API showed "This interaction failed". *Avoid:* every new button handler defers first and edits the answer at the end, also when it copies a flow (`staff_button` kindset) that already does.
 
+### A note that the ticket log refused got no answer
+
+`ticketnote` in a panel ticket deletes the command first, and then posted the note with `?`. A refusing log channel lost the text with no word. *Avoid:* after a command is deleted, each failure gets an answer that says what was lost. *Test:* `a_note_that_the_log_refuses_is_answered`.
+
 ### A purge's result went to a message the purge deleted.
 
 After a confirmed `t!purge` the result edited the question, which was among the newest messages and so deleted; the mod log had no channel, filter or skipped count. *Avoid:* a purge posts its own note in the channel (`modcmds::post_briefly`, removed after 10 s), sets `Applied::posted` so no reply repeats it, and its mod log entry adds Channel, Deleted, Not deleted (older than 14 days), Filter and time (`purge_log`). `t!purge N` and `/purge` count N messages from before the command (`ModCmd::Purge::before`: the command message or interaction id); the command message (`own`, real message ids only) goes in the batch, uncounted and best effort, and the question is deleted after the note. When the mod log and the Message Delete Bulk log share a channel, the bulk embed is held back and its file goes under the case (`purge::on_bulk`, one entry); a bulk delete is matched to its purge by message id, so two purges in one channel keep their own files, and a failed purge sends what it held. In different channels both stay. A refused purge says "I lack Manage Messages or Read Message History", not the role-order text of `http_err::why`.

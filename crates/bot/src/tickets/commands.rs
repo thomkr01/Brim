@@ -1318,4 +1318,27 @@ mod tests {
         assert!(text.contains("Closed 0 of 1"), "{text}");
         t.cleanup().await;
     }
+
+    #[tokio::test]
+    async fn a_note_that_the_log_refuses_is_answered() {
+        let Some(t) = crate::test_support::T::new(666).await else {
+            return;
+        };
+        let msg = ticket_place(&t, json!({"log_channel": "700"})).await;
+        let gid = t.g(0);
+        t.exec("INSERT INTO tickets (guild_id, number, user_id, channel_id, source, panel) VALUES ($1, 1, 5, $1 + 4, 'panel', 'p')").await;
+        t.set(|m| m.fail_channels = vec![700]);
+        let cfg = t.app.cfg(gid.get()).await.unwrap();
+        let here = super::super::ticket_here(&t.app, &cfg.tickets, gid, msg.channel_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let log = cfg.tickets.log_channel;
+        let said = workflow::note(&t.app, gid, &here, &msg, "secret", log).await;
+        assert!(
+            matches!(said, Ok(Err(_))),
+            "the note is refused with a line"
+        );
+        t.cleanup().await;
+    }
 }
