@@ -406,11 +406,7 @@ pub async fn check(
             &w.channels,
         )
         .await?;
-        let new: Vec<&str> = after
-            .iter()
-            .filter(|a| !before.iter().any(|b| b.id == a.id))
-            .map(|a| a.title)
-            .collect();
+        let new = after.new_since(&before);
         if !new.is_empty() {
             return Ok(Err(Refused::Text(format!(
                 "this push would bring a serious problem: {}",

@@ -440,11 +440,7 @@ async fn take_in(
         &before.channels,
     )
     .await?;
-    let worse: Vec<&str> = new
-        .iter()
-        .filter(|n| !old.iter().any(|o| o.id == n.id && o.detail == n.detail))
-        .map(|n| n.title)
-        .collect();
+    let worse = new.new_since(&old);
     if !worse.is_empty() {
         return Err(ApiError::BadRequest(format!(
             "Brim cannot save this: {}",

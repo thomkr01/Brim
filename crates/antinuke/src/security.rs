@@ -2,6 +2,7 @@
 //! the dashboard Overview, which runs the `fix` of a row with one click.
 use crate::{ChannelImg, OverwriteImg, RoleImg, CATEGORY};
 use serde::Serialize;
+use std::collections::HashMap;
 
 /// The one list of dangerous Discord permissions; staff permit roles may hold Mention @everyone.
 const DANGEROUS: u64 = crate::DANGEROUS_PERMS;
@@ -602,6 +603,13 @@ pub fn strip_targets<'a>(
         .collect()
 }
 
+/// What the rows that name several things name, by row id: role ids, channel ids or permission bits.
+pub type Named = HashMap<String, Vec<u64>>;
+
+fn bits(perms: u64) -> Vec<u64> {
+    (0..64).map(|n| 1 << n).filter(|b| perms & b != 0).collect()
+}
+
 pub fn checks(
     g: &GuildSafety,
     roles: &[RoleImg],
@@ -609,7 +617,19 @@ pub fn checks(
     bot_top: i64,
     setup: &Setup,
 ) -> Vec<Check> {
+    checks_named(g, roles, channels, bot_top, setup).0
+}
+
+/// [`checks`] and what its serious rows name.
+pub fn checks_named(
+    g: &GuildSafety,
+    roles: &[RoleImg],
+    channels: &[ChannelImg],
+    bot_top: i64,
+    setup: &Setup,
+) -> (Vec<Check>, Named) {
     let mut out = vec![];
+    let mut named = Named::new();
     let mut row = |id: &str, severity, title, detail: String, fix| {
         out.push(Check {
             id: id.into(),
@@ -669,6 +689,7 @@ pub fn checks(
                 );
             }
             if q.permissions & DANGEROUS != 0 {
+                named.insert("quarantine_perms".into(), bits(q.permissions & DANGEROUS));
                 row(
                     "quarantine_perms",
                     Severity::Bad,
@@ -693,6 +714,7 @@ pub fn checks(
     };
     let verify_gone = !setup.verification_roles.is_empty() && !live(&setup.verification_roles);
     if everyone & DANGEROUS != 0 {
+        named.insert("everyone_perms".into(), bits(everyone & DANGEROUS));
         row(
             "everyone_perms",
             Severity::Bad,
@@ -847,10 +869,9 @@ pub fn checks(
             f,
         );
     }
-    let above: Vec<&str> = roles
+    let above: Vec<&RoleImg> = roles
         .iter()
         .filter(|r| r.position > bot_top && !r.managed && r.id != g.id)
-        .map(|r| r.name.as_str())
         .collect();
     if above.is_empty() {
         row(
@@ -861,13 +882,16 @@ pub fn checks(
             None,
         );
     } else {
+        let ids = above.iter().map(|r| r.id).collect();
+        named.insert("bot_position".into(), ids);
+        let names: Vec<&str> = above.iter().map(|r| r.name.as_str()).collect();
         row(
             "bot_position",
             Severity::Bad,
             "Roles above the bot",
             format!(
                 "The bot cannot act on members holding: {}.",
-                above.join(", ")
+                names.join(", ")
             ),
             None,
         );
@@ -905,8 +929,10 @@ pub fn checks(
             r.name,
             crate::dangerous_names(r.permissions & mask).join(", ")
         );
+        let id = format!("role_{}", r.id);
+        named.insert(id.clone(), bits(r.permissions & mask));
         row(
-            &format!("role_{}", r.id),
+            &id,
             Severity::Bad,
             "Role holds dangerous permissions",
             detail,
@@ -930,14 +956,14 @@ pub fn checks(
             0 => format!("#{}", c.name),
             n => format!("Category {} and its {n} synced channel(s)", c.name),
         };
+        let id = format!("overwrite_{}_{}", c.id, o.target);
+        let given = o.allow & overwrite_mask(o, g.id, setup);
+        named.insert(id.clone(), bits(given));
         row(
-            &format!("overwrite_{}_{}", c.id, o.target),
+            &id,
             Severity::Bad,
             "Channel grants dangerous permissions",
-            format!(
-                "{place} gives {who}: {}.",
-                names(o.allow & overwrite_mask(o, g.id, setup))
-            ),
+            format!("{place} gives {who}: {}.", names(given)),
             Some(Fix {
                 label: "Strip permissions",
                 role_id: Some(o.target.to_string()),
@@ -978,7 +1004,7 @@ pub fn checks(
     // names the switch instead.
     if let Some(q) = quarantine.filter(|_| setup.enforce_quarantine) {
         let spots = setup.spots();
-        let open: Vec<&str> = channels
+        let open: Vec<&ChannelImg> = channels
             .iter()
             .filter(|c| {
                 spots.open == Some(c.id)
@@ -991,9 +1017,11 @@ pub fn checks(
                     .iter()
                     .any(|o| o.is_role && o.target == q.id && spots.fits(c.id, o.allow, o.deny))
             })
-            .map(|c| c.name.as_str())
             .collect();
         if !open.is_empty() {
+            let ids = open.iter().map(|c| c.id).collect();
+            named.insert("quarantine_channels".into(), ids);
+            let first: Vec<&str> = open.iter().take(10).map(|c| c.name.as_str()).collect();
             row(
                 "quarantine_channels",
                 Severity::Bad,
@@ -1002,7 +1030,7 @@ pub fn checks(
                     "{} does not have Brim's quarantine permissions in {} channel(s): {}{}.",
                     q.name,
                     open.len(),
-                    open[..open.len().min(10)].join(", "),
+                    first.join(", "),
                     if open.len() > 10 { ", ..." } else { "" }
                 ),
                 set(QUARANTINE_CHANNELS),
@@ -1108,7 +1136,7 @@ pub fn checks(
     {
         c.steps = steps(&c.id);
     }
-    out
+    (out, named)
 }
 
 /// How to fix a row by hand, for the rows the bot cannot fix itself; empty for the others.
@@ -1753,6 +1781,29 @@ mod tests {
         assert!(gate(true, &[], &[2]).is_some());
         assert!(gate(true, &[2], &[]).is_some());
         assert!(gate(true, &[2], &[3]).is_some());
+    }
+
+    /// Each serious row of a role or a list names what is wrong, so one more thing can be told.
+    #[test]
+    fn a_serious_row_names_its_permissions_roles_and_channels() {
+        let roles = [
+            role(1, 0, false, 0x8),
+            role(5, 1, false, 0x4),
+            role(6, 2, false, 0x2 | 0x4 | 0x400),
+            role(7, 9, false, 0),
+        ];
+        let (_, named) = checks_named(
+            &SAFE,
+            &roles,
+            &[chan(21, 0, None, vec![])],
+            5,
+            &setup(Some(5), true),
+        );
+        assert_eq!(named["everyone_perms"], [0x8]);
+        assert_eq!(named["quarantine_perms"], [0x4]);
+        assert_eq!(named["role_6"], [0x2, 0x4]);
+        assert_eq!(named["bot_position"], [7]);
+        assert_eq!(named["quarantine_channels"], [21]);
     }
 
     #[test]

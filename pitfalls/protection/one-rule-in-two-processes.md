@@ -8,6 +8,10 @@ Seen: moderation, permits.
 
 ## Cases
 
+### Four checks for a "new" serious problem used three rules
+
+A push compared the ids of the Overview rows, so a role that got one more dangerous permission was not new. A save in Edit in Discord and a setup compared the text too, so a role with one dangerous permission less was new and was refused. *Avoid:* compare what a row names: `push::layout::Problems::new_since` takes a problem as new when its id is new or it names a role, channel or permission more. Tests: `a_problem_is_new_only_when_it_names_something_more`, `a_serious_row_names_its_permissions_roles_and_channels`.
+
 ### Four features had four copies of the rule "may Brim give this role", and they disagreed.
 
 Reaction roles refused a role with a dangerous channel overwrite, a quarantine, warned or verification role; forms and the giveaway winner role checked only permits and dangerous role permissions; verification did not check Brim's role order; the dashboard save and the Overview had their own copies; the bot and the dashboard tied the main roles to verification under two conditions. So a form or giveaway could hand out the quarantine role or a role that manages a channel. *Avoid:* every give asks `brim_core::give_role::refusal` (bot `give_role::allowed`, dashboard `give_role::Know`); a feature that may give its own tied roles says so with `For`. A new feature that gives roles uses the same rule and the bar `bars::GIVES_ROLE`.

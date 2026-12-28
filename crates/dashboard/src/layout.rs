@@ -436,7 +436,8 @@ async fn save(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
         &l.image.roles,
         &l.image.channels,
     )
-    .await?;
+    .await?
+    .rows;
     if !blocking.is_empty() {
         return Ok(Json(json!({"saved": false, "blocking": blocking})));
     }
@@ -567,11 +568,7 @@ async fn try_record_own(
         &saved.channels,
     )
     .await?;
-    // Each problem by its check and what it names: a second dangerous role is a new problem too.
-    if new
-        .iter()
-        .any(|c| !old.iter().any(|o| o.id == c.id && o.detail == c.detail))
-    {
+    if !new.new_since(&old).is_empty() {
         tracing::info!(
             guild,
             "layout: {note} not taken in, it has a serious problem"
@@ -844,7 +841,8 @@ async fn rollback(
         &image.roles,
         &image.channels,
     )
-    .await?;
+    .await?
+    .rows;
     if !blocking.is_empty() {
         return Ok(Json(json!({"saved": false, "blocking": blocking})));
     }

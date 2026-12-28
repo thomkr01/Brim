@@ -7,7 +7,7 @@ use super::{
 };
 use brim_antinuke::{
     plan,
-    security::{checks, Severity},
+    security::{checks_named, Check, Named, Severity},
     ChannelImg, Image, RoleImg, Settings,
 };
 use serde_json::{json, Value};
@@ -155,6 +155,29 @@ pub async fn newest(db: &PgPool, guild: i64) -> sqlx::Result<Option<Row>> {
     .await
 }
 
+/// What [`blocking`] found.
+pub struct Problems {
+    pub rows: Vec<Check>,
+    named: Named,
+}
+
+impl Problems {
+    /// The titles of the problems that `before` did not have: another one, or one that now names
+    /// a role, channel or permission more. One that names less is not new.
+    pub fn new_since(&self, before: &Self) -> Vec<&'static str> {
+        let had = |id: &str| before.named.get(id).map_or(&[][..], |n| n);
+        let more = |id: &str| {
+            let now = self.named.get(id).into_iter().flatten();
+            now.into_iter().any(|n| !had(id).contains(n))
+        };
+        self.rows
+            .iter()
+            .filter(|c| more(&c.id) || !before.rows.iter().any(|b| b.id == c.id))
+            .map(|c| c.title)
+            .collect()
+    }
+}
+
 /// The serious problems that stop roles and channels from being saved as the correct layout, read
 /// with the live server's settings and staff roles.
 #[allow(clippy::too_many_arguments)]
@@ -167,23 +190,22 @@ pub async fn blocking(
     bot_pos: i64,
     roles: &[RoleImg],
     channels: &[ChannelImg],
-) -> sqlx::Result<Vec<brim_antinuke::security::Check>> {
+) -> sqlx::Result<Problems> {
     let staff: Vec<u64> = crate::permits::all_staff_roles(db, guild)
         .await?
         .into_iter()
         .map(|r| r as u64)
         .collect();
-    let mut out: Vec<_> = checks(safety, roles, channels, bot_pos, &l.setup)
-        .into_iter()
-        .filter(|c| c.severity == Severity::Bad)
-        .collect();
+    let (mut rows, mut named) = checks_named(safety, roles, channels, bot_pos, &l.setup);
+    rows.retain(|c| c.severity == Severity::Bad);
     // A staff or log channel members can see is the first thing a guard must not take as correct.
-    out.extend(staff_access_check(
-        channels,
-        &live_staff(&staff, roles),
-        &log_channel_ids(config),
-    ));
-    Ok(out)
+    let (staff, logs) = (live_staff(&staff, roles), log_channel_ids(config));
+    if let Some(row) = staff_access_check(channels, &staff, &logs) {
+        let shut = staff_plan(channels, &staff, &logs);
+        named.insert(row.id.clone(), shut.into_iter().map(|(c, _)| c).collect());
+        rows.push(row);
+    }
+    Ok(Problems { rows, named })
 }
 
 /// The live server's safety numbers with the verification level and content filter of `s`.
@@ -518,27 +540,9 @@ pub async fn after_push(
             return Recorded::Failed;
         }
     };
-    let staff = match crate::permits::all_staff_roles(db, guild).await {
-        Ok(s) => s.into_iter().map(|r| r as u64).collect::<Vec<_>>(),
-        Err(e) => {
-            tracing::warn!("layout: staff role read after a push in {guild} failed: {e}");
-            return Recorded::Failed;
-        }
-    };
-    let logs = log_channel_ids(c);
-    let shut = |i: &Image| -> HashSet<u64> {
-        let plan = staff_plan(&i.channels, &live_staff(&staff, &i.roles), &logs);
-        plan.into_iter().map(|(ch, _)| ch).collect()
-    };
-    // The staff check has one id for all its channels: one more shut channel is a new problem.
-    let more_shut = !shut(&image).is_subset(&shut(&saved));
-    let new: Vec<String> = after
-        .into_iter()
-        .filter(|c| (more_shut && c.id == "staff_access") || !before.iter().any(|b| b.id == c.id))
-        .map(|c| c.title.to_string())
-        .collect();
+    let new = after.new_since(&before);
     if !new.is_empty() {
-        return Recorded::Unsafe(new);
+        return Recorded::Unsafe(new.into_iter().map(String::from).collect());
     }
     let mut c = match db.acquire().await {
         Ok(c) => c,
@@ -562,6 +566,33 @@ mod tests {
     use super::*;
     use crate::push::channels::Item;
     use brim_antinuke::security::{GuildSafety, Setup};
+
+    /// A problem that names one thing more is new, one that names less is not, and a new name of a
+    /// role is not.
+    #[test]
+    fn a_problem_is_new_only_when_it_names_something_more() {
+        let problems = |ids: &[u64]| Problems {
+            rows: vec![Check {
+                id: "role_5".into(),
+                severity: Severity::Bad,
+                title: "Role holds dangerous permissions",
+                detail: format!("{ids:?}"),
+                fix: None,
+                steps: vec![],
+            }],
+            named: Named::from([("role_5".to_string(), ids.to_vec())]),
+        };
+        let none = Problems {
+            rows: vec![],
+            named: Named::new(),
+        };
+        let (two, one) = (problems(&[2, 4]), problems(&[4]));
+        assert_eq!(two.new_since(&one), ["Role holds dangerous permissions"]);
+        assert_eq!(one.new_since(&none).len(), 1);
+        for before in [&one, &two] {
+            assert!(one.new_since(before).is_empty());
+        }
+    }
 
     /// The saved layout already has a channel that staff cannot use. A push that adds one more
     /// brings a problem, though the check has the same id.
