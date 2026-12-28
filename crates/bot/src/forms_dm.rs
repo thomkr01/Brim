@@ -4,7 +4,7 @@
 //! `submit` as the pop-up, so every rule of the form holds here too. Button ids start with `fd:`
 //! and carry the form; the member is the one who presses, and the draft is theirs.
 use anyhow::Result;
-use brim_core::forms::{self as store, Body, DmDraft, NotSent, QKind, Sent, Submission, Via};
+use brim_core::forms::{self as store, Body, DmDraft, NotSent, QKind, Submission, Via};
 use serde_json::{json, Map, Value};
 use twilight_model::{
     application::interaction::{Interaction, InteractionData},
@@ -18,7 +18,7 @@ use twilight_model::{
 
 use crate::{
     app::App,
-    forms::{answers_text, component, not_sent, reply_now, tell, with_withdraw, Who},
+    forms::{answers_text, component, not_sent, not_started, reply_now, sent_text, tell, Who},
     giveaways::rendered,
     http_err,
 };
@@ -274,13 +274,7 @@ async fn begin(app: &App, who: &Who<'_>, form: i64) -> Result<InteractionRespons
     .await?;
     let (name, body) = match store::can_start(&app.pool, (g, form), &f, Via::Dm).await? {
         Ok(b) => b,
-        Err(e) => {
-            let mut r = not_sent(app, gid, &e).await;
-            if matches!(e, NotSent::Already) && store::waits(&app.pool, g, form, user).await? {
-                r = with_withdraw(r, form);
-            }
-            return Ok(r);
-        }
+        Err(e) => return not_started(app, gid, form, user, &e).await,
     };
     store::dm_begin(&app.pool, form, user, &body.hash(), 0).await?;
     let first = question(app, gid, form, &name, &body, 0).await;
@@ -714,16 +708,7 @@ async fn send_form(
     };
     Ok(match store::submit(&app.pool, &sub).await? {
         Ok(sent) => {
-            let (key, number) = match sent {
-                Sent::New { number, .. } => ("form.sent", number),
-                Sent::Edited { number, .. } => ("form.updated", number),
-            };
-            let n = number.to_string();
-            let vars = [
-                ("form_title", dd.name.as_str()),
-                ("response_number", n.as_str()),
-            ];
-            let mut r = done(Some(rendered(app, gid, key, &vars).await));
+            let mut r = done(Some(sent_text(app, gid, &dd.name, sent).await));
             if store::waits(&app.pool, g, form, uid).await? {
                 let row = json!({"type": 1, "components": [button("Withdraw", format!("fd:w:{form}"), 4, "{e:x}")]});
                 if let Some(d) = r.data.as_mut() {
@@ -893,6 +878,14 @@ mod tests {
         assert_eq!(answers, json!({"a": "Alex", "b": "Blue"}));
         // The draft is gone, so a DM goes on to tickets.
         assert!(!on_dm(&t.app, &dm(uid, "hi")).await.unwrap());
+        // A refused start offers Withdraw while the answers wait.
+        let refused = || async {
+            let r = not_started(&t.app, gid, form, uid as i64, &NotSent::Already).await;
+            serde_json::to_string(&r.unwrap())
+                .unwrap()
+                .contains("Withdraw")
+        };
+        assert!(refused().await);
         // Withdraw from the DM.
         let s = route(&t.app, &["w", &f], &[], gid, form, uid as i64, &u)
             .await
@@ -903,6 +896,7 @@ mod tests {
         assert!(!store::waits(&t.app.pool, g, form, uid as i64)
             .await
             .unwrap());
+        assert!(!refused().await);
         t.cleanup().await;
     }
 

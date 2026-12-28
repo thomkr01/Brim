@@ -577,13 +577,7 @@ async fn start(
     .await?;
     let (name, body) = match store::can_start(&app.pool, (g, form), &f, Via::Popup).await? {
         Ok(b) => b,
-        Err(e) => {
-            let mut r = not_sent(app, gid, &e).await;
-            if matches!(e, NotSent::Already) && store::waits(&app.pool, g, form, user).await? {
-                r = with_withdraw(r, form);
-            }
-            return Ok(r);
-        }
+        Err(e) => return not_started(app, gid, form, user, &e).await,
     };
     let hash = body.hash();
     if next.is_some_and(|(_, h)| h != hash) {
@@ -602,6 +596,36 @@ async fn start(
     };
     let given = draft.map(|d| d.answers).unwrap_or_default();
     Ok(modal((form, &name), &body, page, &given))
+}
+
+/// Why a form cannot be started, with the Withdraw button while the member's answers wait.
+pub(crate) async fn not_started(
+    app: &App,
+    gid: Id<GuildMarker>,
+    form: i64,
+    user: i64,
+    e: &NotSent,
+) -> Result<InteractionResponse> {
+    let r = not_sent(app, gid, e).await;
+    let g = gid.get() as i64;
+    let waits = matches!(e, NotSent::Already) && store::waits(&app.pool, g, form, user).await?;
+    Ok(if waits { with_withdraw(r, form) } else { r })
+}
+
+/// The answer about a sent or edited response to the form `name`.
+pub(crate) async fn sent_text(
+    app: &App,
+    gid: Id<GuildMarker>,
+    name: &str,
+    sent: Sent,
+) -> (String, Vec<Embed>) {
+    let (key, number) = match sent {
+        Sent::New { number, .. } => ("form.sent", number),
+        Sent::Edited { number, .. } => ("form.updated", number),
+    };
+    let n = number.to_string();
+    let vars = [("form_title", name), ("response_number", n.as_str())];
+    rendered(app, gid, key, &vars).await
 }
 
 /// Adds the Withdraw button to a private answer about an application that waits.
@@ -717,16 +741,7 @@ async fn send_page(
     };
     Ok(match store::submit(&app.pool, &sub).await? {
         Ok(sent) => {
-            let (key, number) = match sent {
-                Sent::New { number, .. } => ("form.sent", number),
-                Sent::Edited { number, .. } => ("form.updated", number),
-            };
-            let n = number.to_string();
-            let vars = [
-                ("form_title", name.as_str()),
-                ("response_number", n.as_str()),
-            ];
-            let (t, e) = rendered(app, gid, key, &vars).await;
+            let (t, e) = sent_text(app, gid, &name, sent).await;
             let r = reply_now(
                 &t,
                 e,
