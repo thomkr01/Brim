@@ -376,3 +376,55 @@ async fn verify_of_a_listed_member_keeps_the_list_off_them() {
     assert!(crate::raiders::allowed(&t.app, t.g(0), user).await.unwrap());
     t.cleanup().await;
 }
+
+/// An edit that changes nothing is no staff work, as on the dashboard.
+#[tokio::test]
+async fn only_a_real_case_edit_counts_in_the_stats() {
+    let Some(t) = crate::test_support::T::new(815).await else {
+        return;
+    };
+    let (gid, g) = (t.g(0), t.g(0).get() as i64);
+    t.server_config(0, t.owner(), json!({})).await;
+    let warn = cases::NewCase {
+        guild_id: g,
+        kind: "warn",
+        user_id: 5,
+        mod_id: 6,
+        reason: Some("spam"),
+        points: 1,
+        duration_s: None,
+        proof: None,
+        inverse: None,
+        feature: "staff",
+    };
+    let no = cases::create(&t.app.pool, warn).await.unwrap();
+    let by = Id::new(t.owner());
+    let edits = async || {
+        t.count("SELECT count(*) FROM mod_actions WHERE guild_id = $1 AND kind = 'case_edit'")
+            .await
+    };
+    for (reason, active, n) in [
+        (Some("spam"), None, 0),
+        (None, Some(true), 0),
+        (Some("ads"), None, 1),
+        (None, Some(false), 2),
+        (None, Some(false), 2),
+    ] {
+        case_edit(&t.app, gid, by, no, reason.map(String::from), active)
+            .await
+            .unwrap();
+        assert_eq!(edits().await, n, "{reason:?} {active:?}");
+    }
+    for i in 0..cases::PROOFS_MAX {
+        let text = format!("https://example.com/{i}");
+        let link = (cases::proof_kind(&text), text.as_str());
+        cases::add_proof(&t.app.pool, g, no, link, (6, None), None)
+            .await
+            .unwrap();
+    }
+    let full = proof_add(&t.app, gid, by, no, ("one more", None), Some(5)).await;
+    full.unwrap();
+    assert_eq!(edits().await, 2, "no proof was added");
+    t.exec("DELETE FROM mod_actions WHERE guild_id = $1").await;
+    t.cleanup().await;
+}

@@ -508,19 +508,12 @@ async fn case_edit(
     let Some(was) = was else {
         return no_case(app, gid, case).await;
     };
-    stat(
-        app,
-        g,
-        actor_id.get(),
-        "case_edit",
-        Some(was.user_id),
-        Some(case),
-    )
-    .await;
     let case_s = case.to_string();
     let reason_change = reason.clone().filter(|r| was.reason.as_ref() != Some(r));
     let active_change = active.filter(|a| *a != was.active);
     if reason_change.is_some() || active_change.is_some() {
+        let (by, member) = (actor_id.get(), Some(was.user_id));
+        stat(app, g, by, "case_edit", member, Some(case)).await;
         let log = cases::CaseLog {
             case_no: case,
             by: actor_id.get(),
@@ -592,7 +585,7 @@ async fn proof_add(
     }
     let (g, by) = (gid.get() as i64, (actor_id.get() as i64, None));
     let (case_s, max_s) = (case.to_string(), cases::PROOFS_MAX.to_string());
-    let mut lines = vec![];
+    let (mut lines, mut added) = (vec![], false);
     for (body, is_file) in [(Some(text), false), (file, true)] {
         let Some(body) = body.filter(|b| !b.is_empty()) else {
             continue;
@@ -605,7 +598,7 @@ async fn proof_add(
                 lines.push(reply::say_line(app, gid, "reply.case.proofs_full", &vars).await);
                 break;
             }
-            cases::Added::Done => {}
+            cases::Added::Done => added = true,
         }
         let shown = if is_file {
             "A file (on this message)"
@@ -626,7 +619,9 @@ async fn proof_add(
         lines.push(reply::say_line(app, gid, "reply.case.proof_added", &vars).await);
         lines.extend(kept);
     }
-    stat(app, g, actor_id.get(), "case_edit", subject, Some(case)).await;
+    if added {
+        stat(app, g, actor_id.get(), "case_edit", subject, Some(case)).await;
+    }
     plain(lines.join("\n"))
 }
 
