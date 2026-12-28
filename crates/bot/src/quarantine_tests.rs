@@ -4703,7 +4703,6 @@ async fn main_roles_of_a_timeout_stay_saved_when_the_member_leaves() {
     t.cleanup().await;
 }
 
-/// A release of a member who left ends the quarantine too: else a rejoin quarantines them again.
 /// Discord refuses a list that adds or drops a managed role: the one that is gone since is not sent,
 /// and the one the member got during the quarantine stays.
 #[tokio::test]
@@ -4811,6 +4810,7 @@ async fn the_staff_role_leaves_the_saved_roles_of_a_held_member() {
     t.cleanup().await;
 }
 
+/// A release of a member who left ends the quarantine too: else a rejoin quarantines them again.
 #[tokio::test]
 async fn a_member_who_left_is_released() {
     let Some(t) = T::new(753).await else { return };

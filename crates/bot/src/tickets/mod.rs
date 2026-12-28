@@ -265,10 +265,8 @@ async fn logs_category(app: &App, gid: Id<GuildMarker>) -> Result<Id<ChannelMark
     .await
 }
 
-/// Tickets are on but the category is unset or deleted: make it (and the log when that is unset)
-/// so turning Tickets on is all the setup a server needs. Returns the category.
-/// False when Discord says the saved category is gone (10003) or it is in another server. The cache can miss a
-/// category the dashboard made a moment ago, so a miss asks Discord.
+/// False when Discord says that a saved channel or category is gone (10003) or it is in another
+/// server. The cache can miss one the dashboard made a moment ago, so a miss asks Discord.
 pub(crate) async fn channel_live(
     app: &App,
     gid: Id<GuildMarker>,
@@ -310,6 +308,8 @@ pub(super) async fn categories_full(app: &App, gid: Id<GuildMarker>) {
     }
 }
 
+/// Tickets are on but the category is unset or deleted: make it (and the log when that is unset)
+/// so turning Tickets on is all the setup a server needs. Returns the category.
 pub async fn ensure_category(app: &App, gid: Id<GuildMarker>) -> Result<Option<Id<ChannelMarker>>> {
     // One at a time per server: two tickets opened together would each make a category, and the
     // first ticket would sit outside the one saved last. Per server, so a slow one stalls no other.

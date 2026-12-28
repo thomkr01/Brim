@@ -458,7 +458,7 @@ fn limit(ows: &mut Vec<OverwriteImg>, limits: u64, ctx: &Ctx) {
         return;
     }
     // A quarantined member keeps only the quarantine role and their managed roles (the bot's
-    // `quarantine_roles`), and a role allow beats the quarantine role's deny: so a managed staff
+    // `role_list`), and a role allow beats the quarantine role's deny: so a managed staff
     // role never gets one. Brim's own roles are held by the bot only.
     let managed = |r: &u64| ctx.roles.iter().any(|x| x.id == *r && x.managed);
     let keepers: Vec<u64> = ctx
