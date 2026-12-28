@@ -22,7 +22,7 @@ pub(crate) fn keys() -> Option<(String, String)> {
     Some((k("TURNSTILE_SITE_KEY")?, k("TURNSTILE_SECRET_KEY")?))
 }
 
-fn gate(cfg: &Value, have_keys: bool) -> Result<bool, &'static str> {
+fn gate(cfg: &Value, have_keys: bool) -> Result<(), &'static str> {
     let v = &cfg["verification"];
     if v["enabled"] != true || v["mode"] != "Web" || cfg["modules"]["server_joins"] == false {
         return Err("Web verification is not turned on for this server.");
@@ -33,7 +33,7 @@ fn gate(cfg: &Value, have_keys: bool) -> Result<bool, &'static str> {
     if !have_keys {
         return Err("The captcha is not configured on this bot. Ask the server staff.");
     }
-    Ok(have_keys)
+    Ok(())
 }
 
 fn shell(body: &str) -> Html<String> {
@@ -61,17 +61,16 @@ async fn page(
     };
     let (_, cfg) = store::current(&st.db, guild).await?;
     let keys = keys();
-    let captcha = match gate(&cfg, keys.is_some()) {
-        Ok(c) => c,
-        Err(m) => return Ok(shell(&format!("<p>{m}</p>")).into_response()),
-    };
+    if let Err(m) = gate(&cfg, keys.is_some()) {
+        return Ok(shell(&format!("<p>{m}</p>")).into_response());
+    }
     // The page's own scripts carry a new nonce each time (security review 2026-11-22).
     let nonce = crate::auth::token();
-    let widget = match (&keys, captcha) {
-        (Some((site, _)), true) => format!(
+    let widget = match &keys {
+        Some((site, _)) => format!(
             r#"<script nonce="{nonce}" src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><div class="cf-turnstile" data-sitekey="{site}"></div>"#
         ),
-        _ => String::new(),
+        None => String::new(),
     };
     // The browser id and the device check: one line before the button that says what Verify
     // compares, and a way to verify without the device code.
@@ -184,12 +183,12 @@ async fn submit(
 ) -> Result<(CookieJar, Json<Value>), ApiError> {
     let (_, cfg) = store::current(&st.db, guild).await?;
     let keys = keys();
-    let captcha = gate(&cfg, keys.is_some()).map_err(|m| ApiError::BadRequest(m.into()))?;
+    gate(&cfg, keys.is_some()).map_err(|m| ApiError::BadRequest(m.into()))?;
     // Cloudflare's tunnel sets this; without it (local runs) the alt check is skipped.
     let ip = headers
         .get("cf-connecting-ip")
         .and_then(|v| v.to_str().ok());
-    if let (true, Some((_, secret))) = (captcha, &keys) {
+    if let Some((_, secret)) = &keys {
         if !turnstile_ok(&st, secret, &b.token, ip).await? {
             return Err(ApiError::BadRequest("Captcha failed, try again.".into()));
         }
@@ -488,7 +487,7 @@ mod tests {
     fn gate_follows_mode_roles_and_keys() {
         let cfg = |mode, roles: Value| json!({"verification": {"enabled": true, "mode": mode, "roles": roles}});
         assert!(gate(&cfg("Web", json!(["1"])), false).is_err());
-        assert_eq!(gate(&cfg("Web", json!(["1"])), true), Ok(true));
+        assert_eq!(gate(&cfg("Web", json!(["1"])), true), Ok(()));
         assert!(gate(&cfg("ThirdParty", json!(["1"])), true).is_err());
         assert!(gate(&cfg("Captcha", json!(["1"])), true).is_err());
         assert!(gate(&cfg("Web", json!([])), true).is_err());
@@ -496,7 +495,7 @@ mod tests {
         // Roles from the main roles, as the bot and the save read them.
         let mut main = cfg("Web", json!([]));
         main["lockdown"] = json!({"main_roles": ["2"]});
-        assert_eq!(gate(&main, true), Ok(true));
+        assert_eq!(gate(&main, true), Ok(()));
     }
 
     #[test]
