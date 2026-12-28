@@ -953,9 +953,7 @@ pub async fn run(
             (Some(*b as i64), format!("remove the notes by <@{b}>"))
         }
         ModCmd::NoteAdd { user, .. } => (Some(*user as i64), "add this note".into()),
-        ModCmd::NoteSweep { user: Some(u), .. } => {
-            (Some(*u as i64), format!("remove the notes of <@{u}>"))
-        }
+        ModCmd::NoteSweep { user: Some(u), .. } => (Some(*u as i64), "run this sweep".into()),
         _ => (None, String::new()),
     };
     // A bare `proof CASE` only lists the proofs, as the case page does for anyone with `cases`.
