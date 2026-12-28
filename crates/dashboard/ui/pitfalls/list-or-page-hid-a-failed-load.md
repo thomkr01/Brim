@@ -16,6 +16,10 @@ Seen: web app.
 
 (#151). The toast closes itself after 3 s, so "Running" and "Done" vanished and the steps never stayed green. *Avoid:* keep a run's state in its own signal and show the result in the page. The toast only announces it.
 
+### The Forms page showed only the error of the channel names
+
+A failed read of channels and roles took the place of the whole page, or the next good read cleared it. *Avoid:* an error of a part goes to the toast; `failed` is for the read the page cannot show without. Test: none, it needs a browser.
+
 ### The lockdown check never read the role names again after a failed read
 
 The names stayed `null` for a retry, then the member lookup wrote `d["members"]` into the `null`, which made it an object. Every later check said "an unknown role". *Avoid:* test for the field you need (`d["roles"]`), not for `null`, when other code writes into the same `Value`.

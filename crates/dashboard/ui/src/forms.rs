@@ -59,9 +59,7 @@ pub fn Forms(guild: String) -> impl IntoView {
         })
     };
     load();
-    crate::form::load_discord(g.get_value(), dc, move |e| {
-        failed.try_set(Some(e));
-    });
+    crate::form::load_discord(g.get_value(), dc, move |e| msg.err(e));
     // One action at a time; the list reads again after it.
     let send = move |url: String, body: Value, done: &'static str| {
         busy.set(true);
