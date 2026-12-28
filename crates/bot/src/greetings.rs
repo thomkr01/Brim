@@ -46,7 +46,7 @@ struct Queue {
 }
 
 static QUEUES: LazyLock<Mutex<HashMap<u64, Queue>>> = LazyLock::new(Default::default);
-/// Members Brim kicked or banned itself, by (server, member): they get no goodbye.
+/// Members Brim kicked or banned itself, by (server, member), and when: that leave gets no goodbye.
 static REMOVED: LazyLock<Mutex<HashMap<(u64, u64), Instant>>> = LazyLock::new(Default::default);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -176,7 +176,12 @@ fn next(q: &mut VecDeque<Item>, guild: u64, now: Instant) -> Option<Post> {
     q.retain(|i| now.duration_since(i.at) < MAX_AGE);
     {
         let removed = lock(&REMOVED);
-        q.retain(|i| !(i.leave && removed.contains_key(&(guild, i.user))));
+        // Near this leave only: the member may have come back since and left by themselves.
+        let by_brim = |i: &Item| {
+            let at = removed.get(&(guild, i.user));
+            at.is_some_and(|at| i.at.saturating_duration_since(*at) < MAX_AGE)
+        };
+        q.retain(|i| !(i.leave && by_brim(i)));
     }
     let joins = q.iter().filter(|i| !i.leave).count();
     if joins > GATHER_OVER {
@@ -357,6 +362,10 @@ mod tests {
             assert!(matches!(p, Post::One(i) if !i.leave));
         }
         assert!(q.is_empty());
+        // They came back, and a long time later they left by themselves.
+        let late = now + 2 * MAX_AGE;
+        q.push_back(it(7, true, 5, late));
+        assert!(matches!(next(&mut q, 9, late), Some(Post::One(i)) if i.user == 7 && i.leave));
     }
 
     /// A greeting posts in the picked channel and pings only the member; nothing posts while Brim
