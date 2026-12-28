@@ -760,6 +760,20 @@ pub async fn web_blocked(
     send_log(app, gid.get(), LogKind::Verification, log).await
 }
 
+/// What waited for the member to verify: their sticky roles, and the roles of Discord's join
+/// questions that Brim held.
+pub(crate) async fn give_held_back(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) {
+    if let Err(e) = crate::sticky::restore_pending(app, gid, user).await {
+        tracing::warn!(?e, "giving back sticky roles after verification failed");
+    }
+    if let Err(e) = crate::reaction_roles::give_back(app, gid, user).await {
+        tracing::warn!(
+            ?e,
+            "giving back the join question roles after verification failed"
+        );
+    }
+}
+
 /// [`grant`] for a member verifying themselves, or a verify permit verifying them by hand.
 /// Someone in a real quarantine (anti-nuke, a rate limit, staff, the Raider List) must not get out
 /// by passing verification; only a join one lifts. Read again here, right before the grant.
@@ -2136,16 +2150,7 @@ pub(crate) async fn grant(
         tracing::warn!(?e, "ending the wait of a member who passed failed");
     }
     // After the roles are set and the join quarantine is gone, so neither wipes the restored roles.
-    if let Err(e) = crate::sticky::restore_pending(app, gid, user).await {
-        tracing::warn!(?e, "giving back sticky roles after verification failed");
-    }
-    // The roles of Discord's join questions that Brim held until now.
-    if let Err(e) = crate::reaction_roles::give_back(app, gid, user).await {
-        tracing::warn!(
-            ?e,
-            "giving back the join question roles after verification failed"
-        );
-    }
+    give_held_back(app, gid, user).await;
     keep(app, gid, user.get(), "passed", "").await;
     if let Ok(u) = async { anyhow::Ok(app.http.user(user).await?.model().await?) }.await {
         let log = passed_log(&u);

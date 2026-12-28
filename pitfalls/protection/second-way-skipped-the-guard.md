@@ -25,6 +25,10 @@ Accepting an appeal unbanned during panic mode while the bot refused `t!unban`, 
 
 The Staff role switch and "New role" of a reaction roles menu did not ask the protection rule, which every other setup asks. So they changed roles and channel access during an attack or a restore. *Avoid:* a route that makes or changes a role or channel calls `sections::not_protecting` after its permit check. Tests: `the_switch_waits_while_brim_protects`, `no_role_is_made_while_brim_protects`.
 
+### A hand verification left the sticky roles behind.
+
+The verified role given in Discord by someone who may verify only ended the wait. The member's sticky roles stayed `pending`, so no later change was saved, and the join question roles stayed held. *Avoid:* every way to verify ends with `verify::give_held_back`. Test: `a_hand_verification_gives_the_held_roles_back`.
+
 ### A kick by a Discord AutoMod rule had no case
 
 Warn and timeout by such a rule made a case, but kick and ban borrowed the way of the Join Gate: no case, and a log under the wrong name.

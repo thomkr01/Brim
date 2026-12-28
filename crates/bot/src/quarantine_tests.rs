@@ -1094,6 +1094,56 @@ async fn verify_lifts_only_a_join_quarantine_and_admin_roles_need_staff() {
 }
 
 /// An audit entry: `actor` added `role` to `target`.
+/// A verify permit who gives the verified role in Discord verifies the member: the sticky roles and
+/// the join question roles that waited come back, as with `/verify`. Without the permit they wait.
+#[tokio::test]
+async fn a_hand_verification_gives_the_held_roles_back() {
+    let Some(t) = T::new(766).await else { return };
+    let cfg = json!({"verification": web_verification(), "sticky_roles": {"enabled": true}});
+    server(&t, 0, cfg).await;
+    t.exec(
+        "INSERT INTO permits (id, guild_id, name, perms) VALUES ($1, $1, 'Verifiers', '{verify}')",
+    )
+    .await;
+    t.exec(
+        "INSERT INTO permit_members (permit_id, guild_id, user_id) VALUES ($1, $1, $1 * 10 + 1)",
+    )
+    .await;
+    let (staff, nobody, u) = (t.base * 10 + 1, t.base * 10 + 2, t.base * 10 + 3);
+    for sql in [
+        "INSERT INTO member_roles (guild_id, user_id, roles, joined_at, left_at, pending)
+         VALUES ($1, $1 * 10 + 3, '{501}', '2025-01-01T00:00:00Z', now(), true)",
+        "INSERT INTO rr_held_roles (guild_id, user_id, roles) VALUES ($1, $1 * 10 + 3, '{504}')",
+    ] {
+        t.exec(sql).await;
+    }
+    t.set(|m| {
+        m.members.insert((t.g(0).get(), staff), vec![]);
+        m.members.insert((t.g(0).get(), nobody), vec![]);
+        m.members.insert((t.g(0).get(), u), vec![VERIFIED]);
+    });
+    crate::verify::given::on_audit(&t.app, &role_added(&t, nobody, u, VERIFIED))
+        .await
+        .unwrap();
+    assert!(!roles(&t, 0, u).unwrap().contains(&ROLE), "no permit");
+    t.set(|m| {
+        m.members.insert((t.g(0).get(), u), vec![VERIFIED]);
+    });
+    crate::verify::given::on_audit(&t.app, &role_added(&t, staff, u, VERIFIED))
+        .await
+        .unwrap();
+    let mut got = roles(&t, 0, u).unwrap();
+    got.sort();
+    assert_eq!(got, vec![ROLE, VERIFIED, AUTOROLE]);
+    for sql in [
+        "DELETE FROM member_roles WHERE guild_id = $1",
+        "DELETE FROM rr_held_roles WHERE guild_id = $1",
+    ] {
+        t.exec(sql).await;
+    }
+    t.cleanup().await;
+}
+
 fn role_added(t: &T, actor: u64, target: u64, role: u64) -> AuditLogEntry {
     serde_json::from_value(json!({
         "id": "2", "action_type": 25, "guild_id": t.g(0).to_string(), "target_id": target.to_string(),
