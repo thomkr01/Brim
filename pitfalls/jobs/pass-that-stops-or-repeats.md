@@ -25,6 +25,10 @@ The pass that shows staff roles separately runs at GuildCreate. On every start i
 
 The Staff role removal skipped a channel when `failed > 0`, and `failed` counted all channels. After one refusal no later channel that staff see lost the role. *Avoid:* compare with the count from before this item. Test: `a_refused_write_keeps_the_staff_role_on_its_channel_only`.
 
+### A role removal that Discord refused deleted the record of who held the role.
+
+`rr_strip` read a refusal as "nothing to do": it deleted each `rr_given` row and the left-over mark, so the members kept the role and the Overview row was gone. *Avoid:* clean up only for a member or role that is gone. Keep the row of a refused member, go on with the others, and end the job with the error. Test: `a_refused_strip_keeps_the_members_it_could_not_touch`.
+
 ### A runner that looks at few plans per pass, and marks a plan late by the clock, loses runs under load.
 
 A pass looked at 8 plans, one at a time, and a run was skipped when over an hour late, so many plans due in the same minute were skipped only because the runner was busy. *Avoid:* a pass takes 200 plans in 8 lanes, and a run is late only by the time Brim was down (runner start minus run time). 10,000 due plans start once in about 8 s.

@@ -981,7 +981,7 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
                 .get(&n(g))
                 .is_some_and(|all| all.iter().any(|x| x.0 == n(r) && x.1));
             match m.members.get_mut(&(n(g), n(u))) {
-                _ if managed => err(403, 50013),
+                _ if managed || m.refuse_member == Some(n(u)) => err(403, 50013),
                 Some(have) => {
                     have.retain(|x| *x != n(r));
                     (204, String::new())

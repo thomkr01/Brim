@@ -13,7 +13,7 @@ const PERMIT = 'a permit role that comes back is taken again: only the members o
 const FINE = {
   'timeout_roles.rs on_member_update': 'the roles come back when the timeout ends',
   'modstats.rs guard_stats_role': PERMIT,
-  'reaction_roles.rs change_role': 'its callers forget the role, or the member pressed the button',
+  'reaction_roles.rs role_call': 'its callers forget the role, or the member pressed the button',
   'permit_sync.rs roles': PERMIT,
   'permit_sync.rs undo_if_held': 'the give is undone; the list of the quarantine was made before it',
   'permit_sync.rs on_member_update': PERMIT,

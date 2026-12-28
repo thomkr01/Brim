@@ -474,6 +474,42 @@ async fn the_strip_job_takes_the_role_only_from_its_pickers() {
     t.cleanup().await;
 }
 
+/// A refusal keeps who got the role, so the strip can run again. One refused member does not stop
+/// the others, and a member who left is cleaned up.
+#[tokio::test]
+async fn a_refused_strip_keeps_the_members_it_could_not_touch() {
+    let Some(t) = T::new(788).await else { return };
+    setup(&t, on(), Style::Button, &[11], &[]).await;
+    let g = t.g(0).get();
+    t.set(|m| {
+        m.members.insert((g, USER), vec![60]);
+        m.members.insert((g, USER + 1), vec![60]);
+        m.refuse_member = Some(USER);
+    });
+    t.exec("INSERT INTO rr_dropped_roles (guild_id, role_id) VALUES ($1, 60)")
+        .await;
+    // The third member has left.
+    for u in [USER, USER + 1, USER + 2] {
+        store::note_given(&t.app.pool, g as i64, u as i64, 60, true)
+            .await
+            .unwrap();
+    }
+    let run = strip_job(&t.app, t.g(0), &json!({"role": 60})).await;
+    assert!(run.is_err(), "the job says that it could not");
+    assert_eq!(t.calls(&del(&t, USER + 1, 60)), 1);
+    let left = store::given_to(&t.app.pool, g as i64, 60, 9).await.unwrap();
+    assert_eq!(left, [USER as i64]);
+    let dropped = store::dropped(&t.app.pool, g as i64).await.unwrap();
+    assert_eq!(dropped, [60], "the Overview row stays");
+    t.set(|m| m.refuse_member = None);
+    strip_job(&t.app, t.g(0), &json!({"role": 60}))
+        .await
+        .unwrap();
+    let dropped = store::dropped(&t.app.pool, g as i64).await.unwrap();
+    assert!(dropped.is_empty());
+    t.cleanup().await;
+}
+
 #[tokio::test]
 async fn a_rejoin_gets_no_role_back_from_an_old_reaction() {
     let Some(t) = T::new(909).await else { return };

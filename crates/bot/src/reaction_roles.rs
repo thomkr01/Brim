@@ -502,6 +502,22 @@ async fn change_role(
     role: Id<RoleMarker>,
     give: bool,
 ) -> Result<bool> {
+    match role_call(app, gid, user, role, give).await {
+        Ok(()) => Ok(true),
+        // The member left, or the role is gone, or Brim may not touch it.
+        Err(e) if matches!(http_err::code(&e), Some(10007 | 10011 | 50001 | 50013)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Gives or takes one role, then waits [`PACE`].
+async fn role_call(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    role: Id<RoleMarker>,
+    give: bool,
+) -> Result<()> {
     let r = if give {
         app.http
             .add_guild_member_role(gid, user, role)
@@ -514,17 +530,7 @@ async fn change_role(
             .map(drop)
     };
     tokio::time::sleep(PACE).await;
-    match r {
-        Ok(()) => Ok(true),
-        Err(e) => {
-            let e = anyhow::Error::from(e);
-            match http_err::code(&e) {
-                // The member left, or the role is gone, or Brim may not touch it.
-                Some(10007 | 10011 | 50001 | 50013) => Ok(false),
-                _ => Err(e),
-            }
-        }
-    }
+    Ok(r?)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1105,7 +1111,8 @@ pub async fn on_leave(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> 
 
 /// The job `rr_strip`: takes a left-over role from the members a menu gave it to (never from
 /// members who got it another way), one call at a time through the shared rate limiter. Each
-/// member's row goes once the role is taken, so a retry goes on where it stopped.
+/// member's row goes once the role is taken, so a retry goes on where it stopped. A member whom
+/// Discord refuses keeps the row, and the job ends with that error.
 pub async fn strip_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
     let Some(role) = p["role"].as_u64().and_then(Id::<RoleMarker>::new_checked) else {
         return Ok(());
@@ -1117,22 +1124,44 @@ pub async fn strip_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()>
     {
         return Ok(());
     }
-    loop {
-        let users = store::given_to(&app.pool, g, r, 100).await?;
-        if users.is_empty() {
+    // The refused members keep their rows. They have the lowest ids left, so each read skips them.
+    let (mut kept, mut taken, mut refused) = (0, false, None);
+    'all: loop {
+        let users = store::given_to(&app.pool, g, r, kept as i64 + 100).await?;
+        if users.len() <= kept {
             break;
         }
-        for u in users {
+        for &u in &users[kept..] {
             if let Some(user) = Id::new_checked(u as u64) {
                 crate::antinuke::forget_saved_role(&app.pool, gid, Some(user), role).await?;
-                change_role(app, gid, user, role, false).await?;
+                match role_call(app, gid, user, role, false).await {
+                    Ok(()) => taken = true,
+                    // The member left, or the role is gone.
+                    Err(e) if matches!(http_err::code(&e), Some(10007 | 10011)) => {}
+                    Err(e) if matches!(http_err::code(&e), Some(50001 | 50013)) => {
+                        refused = Some(e);
+                        kept += 1;
+                        // Refused for all: the role is above Brim, or Brim lost Manage Roles.
+                        if !taken && kept >= STRIP_GIVES_UP {
+                            break 'all;
+                        }
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             store::note_given(&app.pool, g, u, r, false).await?;
         }
     }
+    if let Some(e) = refused {
+        return Err(e.context("taking the role from a member"));
+    }
     store::forget_dropped(&app.pool, g, r).await?;
     Ok(())
 }
+
+/// Refusals with no member done, after which [`strip_job`] stops: more would be refused too.
+const STRIP_GIVES_UP: usize = 10;
 
 // ---------------------------------------------------------------------------------------------
 // Roles from Discord's join questions
