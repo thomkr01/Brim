@@ -138,15 +138,16 @@ fn edited(t: &[Value], d: &Value) -> Vec<Value> {
     let mut t = t.to_vec();
     for (id, it) in d["items"].as_object().into_iter().flatten() {
         let at = t.iter().position(|n| n["id"] == id.as_str()).or_else(|| {
-            it["kind"].is_u64().then(|| {
+            // A new one that is deleted again is in no list.
+            (it["kind"].is_u64() && it["delete"] != true).then(|| {
                 t.push(json!({"id": id, "name": it["name"], "kind": it["kind"], "parent": null}));
                 t.len() - 1
             })
         });
         let Some(row) = at.map(|i| &mut t[i]) else { continue };
-        for key in ["parent", "position"] {
+        for (key, as_key) in [("parent", "parent"), ("position", "position"), ("delete", "deleted")] {
             if let Some(v) = it.get(key) {
-                row[key] = v.clone();
+                row[as_key] = v.clone();
             }
         }
     }
@@ -1720,6 +1721,21 @@ mod tests {
         // A channel made just now is in the list for the next one.
         d["items"]["new-1"] = json!({"kind": 0, "name": "n", "parent": null, "position": 4});
         assert_eq!(siblings(&edited(&t, &d), None, false).len(), 5);
+    }
+
+    #[test]
+    fn a_deleted_new_channel_stays_out_of_the_list() {
+        let t = tree();
+        let d = json!({"items": {
+            "new-1": {"kind": 4, "name": "n", "parent": null, "position": 2, "delete": true},
+            "new-2": {"kind": 0, "name": "n", "parent": "c1", "position": 2, "delete": true},
+            "c2": {"delete": true},
+        }});
+        let e = edited(&t, &d);
+        assert_eq!(siblings(&e, None, true), ["c1", "c2"]);
+        assert_eq!(siblings(&e, Some("c1"), false), ["a", "b"]);
+        // A category that is deleted just now takes no new channel.
+        assert!(gone(&e, "c2"));
     }
 
     #[test]
