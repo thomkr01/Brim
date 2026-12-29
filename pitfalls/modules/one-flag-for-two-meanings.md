@@ -1,12 +1,16 @@
 # One flag meant two things
 
-When: A switch is changed by a person and also by a timer or a job.
+When: A switch or a status text is changed by a person and also by a timer or a job.
 Do: Keep "a person switched it off" apart from "waits". A save resets the same run state as switching on.
 Why: One column was there already.
 Check: none for the whole kind, because each test covers one case. The cases name their tests.
 Seen: other modules.
 
 ## Cases
+
+### A lasting note and passing errors shared one text.
+
+A trigger rule's `issue` held the note of a deleted channel and also the last answer's error, so the next answer in another channel wiped the note. *Avoid:* a note that only one event may end stays when another writer sets the text (`msgrun::issue` keeps it as the last line). Test: `an_answer_keeps_the_note_of_a_deleted_channel`.
 
 ### A restore sent a schedule at once.
 

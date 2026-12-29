@@ -172,14 +172,12 @@ async fn answer(
             .await
         }
         Some((_, warning)) => {
-            sqlx::query(
-                "update message_rules set issue = $2, last_run = now() where id = $1 and guild_id = $3",
-            )
-            .bind(rule)
-            .bind(warning)
-            .bind(guild)
-            .execute(&app.pool)
-            .await?;
+            issue(app, guild, rule, warning.as_deref().unwrap_or_default()).await?;
+            sqlx::query("update message_rules set last_run = now() where id = $1 and guild_id = $2")
+                .bind(rule)
+                .bind(guild)
+                .execute(&app.pool)
+                .await?;
             Ok(())
         }
     }
@@ -378,6 +376,42 @@ mod tests {
                 .unwrap();
         assert_eq!(left, None);
         assert_eq!(t.calls(&format!("DELETE /channels/{ch}/messages/1")), 1);
+        t.cleanup().await;
+    }
+
+    /// The note of a deleted channel stays on the card while the rule answers in its others.
+    #[tokio::test]
+    async fn an_answer_keeps_the_note_of_a_deleted_channel() {
+        let Some(t) = T::new(637).await else { return };
+        let ch = t.g(1).get() as i64 + 3;
+        let channels = [ch.to_string(), "9".to_string()];
+        let spec = json!({"channels": channels, "words": [{"text": "hello"}]});
+        let (g, rule) = rule(&t, ch, spec).await;
+        let card = || async {
+            sqlx::query_scalar::<_, Option<String>>("select issue from message_rules where id = $1")
+                .bind(rule)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap()
+        };
+        crate::msgrules::channel_deleted(&t.app, t.g(1), 9, Some("gone"))
+            .await
+            .unwrap();
+        let note = Some("Channel #gone was deleted (id 9)".to_string());
+        answer(&t.app, rule, g, ch, 42, 777, "hello", "answer")
+            .await
+            .unwrap();
+        assert_eq!(card().await, note);
+        // A failed answer stands above the note, and the next answer takes only the failure away.
+        issue(&t.app, g, rule, "An answer failed: no")
+            .await
+            .unwrap();
+        let both = card().await.unwrap();
+        assert!(both.starts_with("An answer failed: no\n"), "{both}");
+        answer(&t.app, rule, g, ch, 42, 778, "hello", "answer")
+            .await
+            .unwrap();
+        assert_eq!(card().await, note);
         t.cleanup().await;
     }
 

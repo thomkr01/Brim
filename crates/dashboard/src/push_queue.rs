@@ -43,15 +43,12 @@ fn payload(by: i64, also: &[i64], twofa_at: i64) -> Value {
     json!({"by": by.to_string(), "also": also, "twofa_at": twofa_at})
 }
 
-/// [`payload`] for a waiting push `old`: what Edit in Discord put there stays. The saver
-/// (`discord_edit`) is still let through below Owner (`channel_push::allowed`), and the channels a
-/// Discard makes again (`remade`) still move the settings.
+/// [`payload`] for a waiting push `old`: the saver of Edit in Discord stays named, so the bot
+/// still lets them through below Owner (`channel_push::allowed`).
 fn merged(by: i64, also: &[i64], twofa_at: i64, old: &Value) -> Value {
     let mut p = payload(by, also, twofa_at);
-    for k in ["discord_edit", "remade"] {
-        if !old[k].is_null() {
-            p[k] = old[k].clone();
-        }
+    if !old["discord_edit"].is_null() {
+        p["discord_edit"] = old["discord_edit"].clone();
     }
     p
 }
