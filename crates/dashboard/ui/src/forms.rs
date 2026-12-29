@@ -4,7 +4,7 @@
 use crate::common::*;
 use crate::formedit::{FormEditor, MADE_NOTE};
 use crate::giveaway_plans::TemplateCard;
-use crate::giveaways::s;
+use crate::giveaways::{now, s};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
@@ -119,6 +119,9 @@ pub fn Forms(guild: String) -> impl IntoView {
         ];
         if waiting > 0 {
             line.push(format!("{waiting} waiting"));
+        }
+        if let Some(at) = x["opens_at"].as_i64().filter(|at| *at > now()) {
+            line.push(format!("opens {}", crate::recovery::when(at)));
         }
         let on = x["open"] == true;
         let made = x["channel"] == "made";

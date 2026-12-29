@@ -80,7 +80,8 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
         .map(|r| {
             let f = &r.form;
             json!({
-                "id": f.id, "kind": f.kind, "name": f.name, "open": f.open,
+                // As the editor's switch shows it: a form that opens later accepts.
+                "id": f.id, "kind": f.kind, "name": f.name, "open": f.setup().open,
                 "waiting": r.waiting, "total": f.next_number - 1,
                 "questions": f.body.questions.len(), "ways": f.body.ways,
                 "opens_at": ts(f.opens_at), "closes_at": ts(f.closes_at),
@@ -704,4 +705,48 @@ pub(crate) async fn make_channels_again(
     )
     .await;
     Ok(Json(json!({"ok": true, "queued": ids.len()})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_list_shows_a_form_that_opens_later_as_accepting_and_can_switch_it_off() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_871_000_000).await else {
+            return;
+        };
+        let mut setup = Starter::Feedback.setup();
+        setup.opens_at =
+            Some(sqlx::types::chrono::Utc::now() + std::time::Duration::from_secs(3600));
+        let id = store::create(&st.db, g, s.user_id, &setup)
+            .await
+            .unwrap()
+            .unwrap();
+        let open = || async {
+            let Ok(Json(v)) = list(State(st.clone()), s.clone(), Path(g)).await else {
+                panic!("list");
+            };
+            (
+                v["forms"][0]["open"].clone(),
+                v["forms"][0]["opens_at"].is_i64(),
+            )
+        };
+        assert_eq!(open().await, (json!(true), true));
+        let _ = accepting(
+            State(st.clone()),
+            s.clone(),
+            Path((g, id)),
+            Json(Accepting { open: false }),
+        )
+        .await
+        .map_err(|_| "accepting")
+        .unwrap();
+        assert_eq!(open().await, (json!(false), false));
+        sqlx::query("delete from forms where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+    }
 }
