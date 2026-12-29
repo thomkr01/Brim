@@ -1453,34 +1453,6 @@ impl MentionLock {
     }
 }
 
-/// Heat panic: N raiders trigger within T, then for `duration_ms` any raider message is a timeout.
-#[derive(Debug, Default)]
-pub struct Panic {
-    window: Window,
-    pub active_until: i64,
-}
-
-impl Panic {
-    /// Call when a raider triggers the automod; returns true if panic just started.
-    pub fn on_raider_trigger(
-        &mut self,
-        now: i64,
-        limit: usize,
-        span_ms: i64,
-        duration_ms: i64,
-    ) -> bool {
-        if self.window.push(now, span_ms) >= limit && !self.active(now) {
-            self.active_until = now + duration_ms;
-            return true;
-        }
-        false
-    }
-
-    pub fn active(&self, now: i64) -> bool {
-        now < self.active_until
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2247,12 +2219,6 @@ mod tests {
             [1, 2, 3, 4, 5, 50, 1000].map(MentionLock::share),
             [1, 1, 1, 1, 2, 17, 334]
         );
-
-        let mut p = Panic::default();
-        assert!(!p.on_raider_trigger(0, 3, 10_000, 600_000));
-        assert!(!p.on_raider_trigger(1000, 3, 10_000, 600_000));
-        assert!(p.on_raider_trigger(2000, 3, 10_000, 600_000));
-        assert!(p.active(5000) && !p.active(700_000));
     }
 
     /// The standard set and the lock check use one rule (2026-12-08): every channel the standard
