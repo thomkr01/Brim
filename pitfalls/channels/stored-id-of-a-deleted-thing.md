@@ -16,6 +16,10 @@ A restore makes a deleted channel again with a new id and the backup's overwrite
 
 `temp_voice_channels.creator_id` is a channel id. A restore made the create channel again, the row kept the old id, and Unlock or Show then built the rights from nothing: every role overwrite was lost. The test that lists the id columns did not match the name. *Avoid:* `relink` moves it, and `relink::tests::every_column_with_an_id_is_decided` now asks about every `_id` column that is not a known person, message or row name.
 
+### A channel made again did not move the form that held it.
+
+A restore left `forms.channel_id` on the old id because the post in it was gone. The job then posted to the deleted channel, and the Overview Fix made a second one. *Avoid:* a column a job works on moves, also when the message in the channel is lost: `forms::moved` takes the new id, forgets the post and queues the job. Test: `a_relink_moves_the_channel_of_a_form`.
+
 ### A channel set up for an old main role kept current members out, and nothing saw it.
 
 Information was made while the saved main role was one deleted in Discord; the Member role came later. Information denied @everyone View and let in no current role, and `info_overwrites` returned nothing once @everyone was denied, so the Overview row, its Fix and Auto Setup all left it hidden. The verification channel had the gap the other way: made before the Member role existed, verified members kept seeing it, and the wizard's "Setup channel" reused it without its overwrites.

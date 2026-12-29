@@ -135,6 +135,26 @@ pub async fn forget_gone(pool: &PgPool, guild: i64, live: &[i64]) -> Result<Vec<
     Ok(ids)
 }
 
+/// A channel made again in place of `old`: the forms that held it take `new`, and their job posts
+/// the button there.
+pub async fn moved(pool: &PgPool, guild: i64, old: i64, new: i64) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "UPDATE forms SET channel_id = $3, channel_panel = NULL
+         WHERE guild_id = $1 AND channel_id = $2 RETURNING id",
+    )
+    .bind(guild)
+    .bind(old)
+    .bind(new)
+    .fetch_all(&mut *tx)
+    .await?;
+    for id in ids {
+        queue(&mut tx, guild, id).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Forms of a server whose made channel is not among `live` (the server's channel ids): the
 /// Overview row.
 pub async fn gone(pool: &PgPool, guild: i64, live: &[i64]) -> Result<Vec<(i64, String)>> {

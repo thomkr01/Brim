@@ -125,6 +125,10 @@ async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) {
         if let Err(e) = brim_core::roles::move_in_rows(&app.pool, g, *old, *new).await {
             tracing::warn!(?e, %gid, "moving the ids in saved rows and texts failed");
         }
+        // After the forms' bodies above, so the job reads the new picked channel.
+        if let Err(e) = brim_core::forms::moved(&app.pool, g, o, n).await {
+            tracing::warn!(?e, %gid, "moving a form to its recreated channel failed");
+        }
         // Each move alone: one failed move must not keep the others from running.
         for q in [
             "UPDATE quarantines SET saved_roles = array_replace(saved_roles, $2, $3) WHERE guild_id = $1",
@@ -334,7 +338,7 @@ mod tests {
         };
         // Moved by `relink` or by what it calls, by `lockdown::relink_*`, or read again after it.
         let moved = "embeds.channel_id embeds.message bot_messages.message feeds.channel_id feeds.ping_role \
-            feeds.routes forms.body giveaway_plans.channel_id giveaway_plans.req giveaway_plans.extras \
+            feeds.routes forms.body forms.channel_id giveaway_plans.channel_id giveaway_plans.req giveaway_plans.extras \
             giveaways.channel_id giveaways.req giveaways.extras guild_config.config level_roles.role_id \
             lock_snapshots.snapshot member_roles.roles message_rules.channel_id message_rules.spec \
             permit_roles.role_id quarantines.saved_roles reaction_posts.menus rr_dropped_roles.role_id \
@@ -342,7 +346,7 @@ mod tests {
             scheduled_jobs.payload sticky_msgs.channel_id sticky_runs.channel_id tickets.channel_id \
             former_staff_roles.role_id verify_started.roles verify_started.pass_roles temp_voice_channels.creator_id";
         let stays = [
-            ("the message in Discord went with its channel", "form_panels.channel_id forms.channel_id \
+            ("the message in Discord went with its channel", "form_panels.channel_id \
                 message_sends.channel_id message_sends.body message_webhooks.channel_id giveaways.thread_id \
                 message_runs.channel_id message_tag_runs.channel_id embeds.message_channel embeds.published \
                 reaction_posts.channel_id reaction_posts.message ticket_panel_posts.channel_id \
@@ -472,6 +476,50 @@ mod tests {
             .await;
         t.exec("DELETE FROM temp_voice_channels WHERE guild_id = $1")
             .await;
+        t.cleanup().await;
+    }
+
+    /// A form takes its channel made again, the picked one too: the job posts the button there.
+    #[tokio::test]
+    async fn a_relink_moves_the_channel_of_a_form() {
+        use brim_core::forms::{self as store, Choice, Mode};
+        let Some(t) = crate::test_support::T::new(705).await else {
+            return;
+        };
+        let g = t.g(0);
+        let id = g.get() as i64;
+        let (old, new) = (t.base * 100 + 1, t.base * 100 + 2);
+        t.server_config(0, t.owner(), json!({})).await;
+        for mode in [Mode::Made, Mode::Pick] {
+            let mut s = store::Starter::StaffApplication.setup();
+            let pick = (mode == Mode::Pick).then(|| Id::new(old));
+            s.body.channel = Choice { mode, id: pick };
+            let form = store::create(&t.app.pool, id, 9, &s)
+                .await
+                .unwrap()
+                .unwrap();
+            let made = mode == Mode::Made;
+            store::record(&t.app.pool, form, Some(old as i64), made, Some(7))
+                .await
+                .unwrap();
+            t.take(store::CHANNEL_JOB).await;
+            relink(&t.app, g, &HashMap::from([(old, new)]), &img(&[old])).await;
+            let f = store::get(&t.app.pool, id, form).await.unwrap().unwrap();
+            assert_eq!(
+                (f.channel_id, f.channel_made, f.channel_panel),
+                (Some(new as i64), made, None),
+                "{mode:?}"
+            );
+            assert_eq!(f.body.channel.id, pick.map(|_| Id::new(new)));
+            let jobs = t.take(store::CHANNEL_JOB).await;
+            assert_eq!(jobs.len(), 1, "{mode:?}");
+            assert_eq!(jobs[0].1["id"], json!(form));
+            assert!(store::delete(&t.app.pool, id, form)
+                .await
+                .unwrap()
+                .is_some());
+            t.take(store::CHANNEL_JOB).await;
+        }
         t.cleanup().await;
     }
 
