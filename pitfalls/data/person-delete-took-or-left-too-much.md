@@ -28,6 +28,10 @@ After a delete, the Raider List, the appeal and report blacklists and Ban Sync m
 
 A data delete keeps an open ticket and some cases with `user_id = 0`. `Id::new(0)` panics, so each message in such a ticket stopped Auto Mod there, and the auto close task ended for all servers. *Avoid:* read an id from a row that a delete can set to 0 with `Id::new_checked` (tickets), or leave the member out (cases, `cases::TARGET`). *Test:* `an_open_ticket_of_a_deleted_member_still_works_and_closes`, `a_case_with_no_member_lifts_nobody`.
 
+### A name in a text and an ID in JSON stayed
+
+The Sent log kept the name of a member who used /tag, and a nuke incident kept the ID in its JSON. The test for listed columns sees only number columns. *Avoid:* store no member name in a text; an ID in JSON has its line in `persondata::ANONYMIZE`. *Test:* `show_and_erase_cover_the_list`.
+
 ### A person's own data request has no approver.
 
 A request runs at once as the person's decision (`by` = the person in the `data_request` job). The bot's job accepts that only for the same person; a job naming anyone else must be the bot owner, and the person's own failed request ends as failed so they can ask again. Logins and 2FA cannot be deleted by the bot's role, so they go through `forget_logins` (SECURITY DEFINER, granted to both roles). *Avoid:* never add a second place that deletes `dash_session` or `dash_totp` for a data deletion; call `forget_logins`. *Check:* `datareq` tests in core, bot and dashboard.

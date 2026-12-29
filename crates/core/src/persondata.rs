@@ -515,6 +515,12 @@ pub const ANONYMIZE: &[&str] = &[
     "UPDATE giveaways SET winner_ids = array_remove(winner_ids, $1) WHERE $1 = ANY(winner_ids)",
     "UPDATE giveaways SET past_winners = array_remove(past_winners, $1) WHERE $1 = ANY(past_winners)",
     "UPDATE message_sends SET dm_user = NULL WHERE dm_user = $1",
+    // Who posted a message with /tag: `detail` holds their name.
+    "UPDATE message_sends SET sent_by = 0, detail = regexp_replace(detail, '^Sent by .* with /tag ', 'Sent with /tag ')
+     WHERE sent_by = $1 AND detail LIKE 'Sent by % with /tag %'",
+    // Ids are too long to be another number in the record.
+    "UPDATE nuke_incidents SET data = replace(data::text, ($1::bigint)::text, '0')::jsonb
+     WHERE strpos(data::text, ($1::bigint)::text) > 0",
     "UPDATE verify_actions SET same_network = array_remove(same_network, $1) WHERE $1 = ANY(same_network)",
 ];
 

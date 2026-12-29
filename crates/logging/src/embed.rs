@@ -287,7 +287,11 @@ impl Log {
 
 /// `@user *`id`*`: the id stays readable when the mention can't resolve.
 pub fn user(id: u64) -> String {
-    format!("<@{id}> *`{id}`*")
+    // 0 stands for a member whose data was deleted.
+    match id {
+        0 => "a deleted member".into(),
+        id => format!("<@{id}> *`{id}`*"),
+    }
 }
 
 pub fn channel(id: u64) -> String {

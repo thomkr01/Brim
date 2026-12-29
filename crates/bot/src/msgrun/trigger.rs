@@ -138,13 +138,9 @@ async fn answer(
         .await;
     }
     let r = msgsend::ready(app, guild, embed, Some(channel), true).await?;
-    let who = m["user"]["username"]
-        .as_str()
-        .unwrap_or("a member")
-        .to_string();
     let by = Sender {
         user: 0,
-        who: format!("Answer to @{who} for “{matched}”"),
+        who: format!("Answer for “{matched}”"),
         rule: Some(rule),
         answer: Some(Answer {
             member: m,
