@@ -223,10 +223,11 @@ pub(crate) fn kept_on(cfg: &Value, part: &str) -> Option<&'static str> {
 /// Whether a part runs; `None` when it has no switch or the config is not loaded. A part of an off
 /// module shows off, so its switch does not ask to stop what already does not run.
 pub fn part_on(cfg: &Value, page: &str) -> Option<bool> {
+    let section = flag(page)?;
     if module_off(cfg, page).is_some() && cfg["config"].is_object() {
         return Some(false);
     }
-    cfg["config"][flag(page)?]["enabled"]
+    cfg["config"][section]["enabled"]
         .as_bool()
         .or_else(|| cfg["config"].is_object().then_some(false))
 }
@@ -741,6 +742,8 @@ mod tests {
         let c = json!({"config": {"modules": {"protection": false}, "catch": {"enabled": true}}});
         assert_eq!(module_off(&c, "catch"), Some("protection"));
         assert_eq!(part_on(&c, "catch"), Some(false));
+        // Panic Mode has no switch, in an off module too.
+        assert_eq!(part_on(&c, "panic"), None);
         assert_eq!(module_on(&c, "Protection"), Some(false));
     }
 }

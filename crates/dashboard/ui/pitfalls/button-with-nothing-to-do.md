@@ -63,3 +63,7 @@ Withdraw on the appeal page read the list again but not the page state, so "Add 
 On a touch screen Channel Setup turns native drag off, and the ⋮ menu's "Move to category…" only selected the row and called `focus` on the category picker in the side panel one animation frame later. iOS Safari ignores `focus` that does not run inside the tap itself, and on a phone the panel sits under the whole list, so the tap did nothing visible. The Roles tab had no finger way to reorder at all.
 
 *Avoid:* a menu item does its job itself; it never only moves focus to a control elsewhere. The ⋮ menu holds the category picker (`<select>` opens from the tap). A list with a selected row (Channel Setup channels and roles) uses `HoldDrag` (`common.rs`) for the finger: tap selects, a press held still for 0.4 s on the selected row lifts it, a finger that moves first scrolls. Its places carry `data-drop`. A menu on one of the last rows opens upwards (`.rowmenu.up`), or the push bar covers it.
+
+### Panic Mode had a switch while Protection was off
+
+While Protection was off, the Protection page drew a switch on Panic Mode, which has none: the off module answered "off" before the page asked whether the part has a switch. The press stored a key that nothing reads. *Avoid:* ask first whether the part has a switch (`flag` in `modules::part_on`). Test: `part_of_off_module_shows_off`.
