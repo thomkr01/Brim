@@ -914,7 +914,7 @@ mod tests {
             ("automod", &["ban", "kick", "timeout", "warn"]),
             ("discord_automod", &["warn", "timeout"]),
             ("warn_points", &["ban", "kick", "timeout"]),
-            ("staff", &["ban", "kick", "timeout", "warn"]),
+            ("staff", &["ban", "softban", "kick", "timeout", "warn", "quarantine"]),
             ("appeal", &["unban", "untimeout"]),
             ("joingate", &["ban", "kick", "timeout", "warn"]),
             ("join_raid", &["raid", "raid_caught", "raid_stopped", "lockdown"]),

@@ -13,7 +13,14 @@ const MAX_SERIES: usize = COLOURS;
 const COLOURS: usize = 7;
 const OTHER: usize = 7;
 /// Kinds with a colour of their own, so the common ones look the same in every chart.
-const FIXED: [(&str, usize); 4] = [("ban", 1), ("kick", 4), ("timeout", 3), ("warn", 0)];
+const FIXED: [(&str, usize); 6] = [
+    ("ban", 1),
+    ("softban", 2),
+    ("kick", 4),
+    ("timeout", 3),
+    ("warn", 0),
+    ("quarantine", 5),
+];
 
 /// What a chart draws: the start of the first bar (unix seconds), the step (`hour`, `day`, `week`
 /// or `month`) and each series by name with one number per bar.
@@ -519,6 +526,10 @@ mod tests {
     fn a_kind_keeps_its_colour_and_other_is_grey() {
         let c = colours(&["ban", "kick", "raid_caught", "Other"]);
         assert_eq!((c[0], c[1], c[3]), (1, 4, OTHER));
+        // The six kinds of moderation keep theirs, whichever of them a chart has.
+        let c = colours(&["quarantine", "warn", "softban", "timeout", "kick", "ban"]);
+        assert_eq!(c, [5, 0, 2, 3, 4, 1]);
+        assert_eq!(colours(&["quarantine"]), [5]);
         // The same kind has the same colour in another chart, next to other kinds.
         assert_eq!(colours(&["timeout", "ban"])[1], 1);
         assert_eq!(

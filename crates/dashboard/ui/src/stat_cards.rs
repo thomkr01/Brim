@@ -51,7 +51,7 @@ const fn level(id: &'static str, name: &'static str, kinds: &'static [&'static s
     }
 }
 
-const MODERATION: &[&str] = &["ban", "kick", "timeout", "warn"];
+const MODERATION: &[&str] = &["ban", "softban", "kick", "timeout", "warn", "quarantine"];
 const RAIDS: &[&str] = &["raid", "raid_caught", "raid_stopped", "lockdown", "unlock"];
 const NUKE: &[&str] = &["nuke", "nuke_blocked", "revert", "containment"];
 const VERIFY: &[&str] = &[
@@ -83,14 +83,11 @@ const FORMS: &[&str] = &[
 const MEMBERS: &[&str] = &["member_join", "member_leave"];
 
 impl Topic {
-    /// The kinds a card of this topic keeps. Two parts of Brim count moderation under kinds of
-    /// their own: an accepted appeal undoes, and the Raider List also quarantines.
+    /// The kinds a card of this topic keeps. An accepted appeal counts under kinds of its own: it
+    /// undoes a punishment.
     pub fn kinds_for(&self, cause: Option<&str>) -> &'static [&'static str] {
         match cause {
             Some("appeal") if self.id == "moderation" => &["unban", "untimeout"],
-            Some("raider_list") if self.id == "moderation" => {
-                &["ban", "kick", "timeout", "warn", "quarantine"]
-            }
             _ => self.kinds,
         }
     }
