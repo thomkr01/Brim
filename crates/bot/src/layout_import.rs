@@ -101,7 +101,9 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
     layout_file::emojis_mapped(&mut image, &made.emojis, &made.known);
     let image = &image;
     let keep = backup::keep_set(app, gid).await?;
-    let (mut sum, map) = backup::load_layout(app, gid, image, &keep, add_only).await?;
+    let (mut sum, mut map) = backup::load_layout(app, gid, image, &keep, add_only).await?;
+    // A topic or a text or button in the settings can hold an emoji of the file.
+    map.extend(&made.emojis);
     // Asked again here: `everyone` would open what a lock that started late just closed.
     if backup::halt(app, gid, false, &mut sum).await {
         let undo = code.map_or(String::new(), |c| format!(" Undo: load backup #{c}."));
