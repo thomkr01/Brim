@@ -36,3 +36,7 @@ A push in `/repos/<repo>/events` has no commits, and a pull request has no title
 
 Send latest queued the newest commit under its own key and did not remember it, so the check of the same round queued it again.
 *Avoid:* every path that posts an item remembers it, but not as the first item of a feed. Test: `a_commit_sent_as_latest_is_not_posted_again`.
+
+### Send latest dropped the events that waited.
+
+It posted one GitHub event and remembered every event of the list, so events newer than the last timed check never posted. *Avoid:* a hand send remembers only what it sent, and does not keep the list's ETag; only a first read takes all. Test: `send_latest_keeps_the_waiting_events`.

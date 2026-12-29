@@ -4,7 +4,7 @@ use anyhow::Result;
 use brim_antinuke::Inverse;
 use brim_core::{
     cases,
-    notes::{self, NoteAction, NoteLog},
+    notes::{self, NoteAction, NoteLog, NOTE_MAX, NOTE_MIN},
     permits,
 };
 use brim_logging::Log;
@@ -145,11 +145,12 @@ pub enum ModCmd {
     },
 }
 
+/// The answer to a `notalt` without two different members.
+pub(crate) const TWO_MEMBERS: &str = "Give the two members, as mentions or IDs";
+
 /// Numbers below this are case numbers / counts, not snowflakes.
 pub(crate) const SMALL: u64 = 1_000_000;
 pub(crate) const MAX_SLOWMODE: u64 = 21_600;
-const NOTE_MIN: usize = 5;
-const NOTE_MAX: usize = 500;
 
 impl ModCmd {
     /// `cases MEMBER` with no other filter pages through all of the member's cases.
@@ -380,7 +381,7 @@ pub fn from_prefix(p: &Parsed, resolved: Option<u64>) -> Result<ModCmd, String> 
             let mut two = p.targets.iter().copied().filter(|t| *t >= SMALL);
             match (two.next(), two.next()) {
                 (Some(user), Some(other)) if user != other => ModCmd::NotAlt { user, other },
-                _ => return Err("Give the two members, as mentions or IDs".into()),
+                _ => return Err(TWO_MEMBERS.into()),
             }
         }
         "sanitize" | "dehoist" => ModCmd::Sanitize { user: need_user()? },
@@ -1355,7 +1356,13 @@ pub async fn run(
                     }
                 }
                 if crate::verify::has_safe_role(app, gid, &cfg.verification).await? {
-                    crate::verify::grant(app, gid, Id::new(user), &cfg.verification).await?;
+                    let v = &cfg.verification;
+                    // With verification off, the join greeted them.
+                    if v.enabled {
+                        crate::verify::self_grant(app, gid, Id::new(user), v).await?;
+                    } else {
+                        crate::verify::grant(app, gid, Id::new(user), v).await?;
+                    }
                     ("verify", user, None, None, format!("Verified <@{user}>"))
                 } else if held.is_some() {
                     // The quarantine ended, so it goes on record as `unquarantine` does.

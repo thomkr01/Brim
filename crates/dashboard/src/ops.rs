@@ -1170,11 +1170,9 @@ pub(crate) async fn fix(
     ];
     let makes = makes.iter().any(|k| b.setting.as_deref() == Some(*k));
     // What the Fix wrote goes into the saved layout: Brim's own change, not "made in Discord".
+    // Also after a refusal: what it wrote by then is Brim's.
     let (out, t) = crate::discord::recording(FIX_RUN.scope(run, fix_in(st, s, guild, b))).await;
-    if out.is_ok() {
-        crate::layout::record_own(&st2, guild, user, "Overview Fix", &t).await;
-    }
-    // Also after a refusal: what it made by then is Brim's.
+    crate::layout::record_own(&st2, guild, user, "Overview Fix", &t).await;
     if makes {
         crate::way_in::note_made(&st2.db, guild, user, &t).await?;
     }
@@ -3336,6 +3334,86 @@ mod tests {
         st.discord.api = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, app).await });
         seen
+    }
+
+    /// A Fix that Discord refuses part way: what Brim changed by then goes into the saved layout.
+    #[tokio::test]
+    async fn a_fix_that_fails_part_way_is_taken_into_the_saved_layout() {
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_953_400_000).await else {
+            return;
+        };
+        let role = |id: &str, name: &str, perms: &str, position: i64| {
+            json!({"id": id, "name": name, "permissions": perms, "position": position, "color": 0,
+                   "hoist": false, "mentionable": false, "managed": id == "60"})
+        };
+        let perms = std::sync::Arc::new(std::sync::Mutex::new("8".to_string()));
+        let p2 = perms.clone();
+        let app = axum::Router::new().fallback(
+            move |m: axum::http::Method, uri: axum::http::Uri, body: String| {
+                let (perms, path) = (p2.clone(), uri.path().to_string());
+                async move {
+                    use axum::http::StatusCode as C;
+                    // Role 66 is refused, role 65 takes its new permissions.
+                    if m == axum::http::Method::PATCH && path.ends_with("/roles/66") {
+                        return (C::FORBIDDEN, "{}".to_string());
+                    }
+                    if m == axum::http::Method::PATCH {
+                        let b: Value = serde_json::from_str(&body).unwrap_or_default();
+                        *perms.lock().unwrap() = b["permissions"].as_str().unwrap().to_string();
+                    }
+                    let now = perms.lock().unwrap().clone();
+                    let body = match path.rsplit('/').next() {
+                        Some("roles") => json!([
+                            role(&g.to_string(), "@everyone", "0", 0),
+                            role("60", "Brim", "8", 3),
+                            role("65", "A", &now, 2),
+                            role("66", "B", "8", 1),
+                        ]),
+                        Some("channels" | "members") => json!([]),
+                        Some("@me") => json!({"id": "1"}),
+                        Some("1") => json!({"roles": ["60"]}),
+                        _ => json!({"id": g.to_string(), "owner_id": "7"}),
+                    };
+                    (C::OK, body.to_string())
+                }
+            },
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        wipe(&st, g).await;
+        let forget = "delete from server_layouts where guild_id = $1";
+        sqlx::query(forget).bind(g).execute(&st.db).await.unwrap();
+        let (_, config) = crate::store::current(&st.db, g).await.unwrap();
+        let held = live(&st, g, &config).await.unwrap().image;
+        sqlx::query(
+            "insert into server_layouts (guild_id, version, image, source, created_by)
+             values ($1, 1, $2, 'import', 7)",
+        )
+        .bind(g)
+        .bind(sqlx::types::Json(&held))
+        .execute(&st.db)
+        .await
+        .unwrap();
+
+        let b = FixBody {
+            role_id: Some("*".into()),
+            setting: None,
+            ..body("").0
+        };
+        let r = fix(State(st.clone()), s, Path(g), Json(b)).await;
+        assert!(format!("{r:?}").contains("could not fix"), "{r:?}");
+        let saved: sqlx::types::Json<brim_antinuke::Image> = sqlx::query_scalar(
+            "select image from server_layouts where guild_id = $1 order by version desc limit 1",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        let of = |id| saved.roles.iter().find(|r| r.id == id).unwrap().permissions;
+        assert_eq!((of(65), of(66)), (0, 8));
+        sqlx::query(forget).bind(g).execute(&st.db).await.unwrap();
+        wipe(&st, g).await;
     }
 
     async fn wipe(st: &AppState, g: i64) {

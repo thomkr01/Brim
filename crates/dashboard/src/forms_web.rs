@@ -120,7 +120,7 @@ async fn facts<'a>(
         brim_core::giveaways::flags(&st.db, guild, user, joined_ms).await?;
     let (_, cfg) = crate::store::current(&st.db, guild).await?;
     let verify = brim_automod::join::verify_roles_of(&cfg);
-    let unverified = cfg["verification"]["enabled"] == true
+    let unverified = crate::overview::on(&cfg, "verification")
         && !verify.is_empty()
         && !roles
             .iter()
@@ -523,4 +523,45 @@ async fn mine(State(st): State<AppState>, s: Sess) -> Res {
         }
     }
     Ok(Json(Value::Array(out)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing can verify a member while Server Joins is off, so no form calls them unverified.
+    #[tokio::test]
+    async fn no_member_is_unverified_while_server_joins_is_off() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_953_300_000).await else {
+            return;
+        };
+        let member = Standing::Member {
+            roles: vec![],
+            joined_ms: None,
+            timed_out: false,
+        };
+        for module in [true, false] {
+            sqlx::query("delete from guild_config where guild_id = $1")
+                .bind(g)
+                .execute(&st.db)
+                .await
+                .unwrap();
+            let config = json!({"modules": {"server_joins": module}, "verification": {"enabled": true, "roles": ["1"]}});
+            sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
+                .bind(g)
+                .bind(config)
+                .execute(&st.db)
+                .await
+                .unwrap();
+            assert_eq!(
+                facts(&st, g, 851, &member).await.unwrap().unverified,
+                module
+            );
+        }
+        sqlx::query("delete from guild_config where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+    }
 }

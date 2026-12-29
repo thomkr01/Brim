@@ -156,14 +156,19 @@ async fn trusted(app: &App, guild: i64, embed: i64) -> Result<bool, Fail> {
     .unwrap_or(false))
 }
 
-/// Puts on a rule why it did not run, for the dashboard.
+/// Sets what the card says about the rule, for example why it did not run; an empty `text` takes it away. A trigger rule's note of
+/// a deleted channel (`msgrules::channel_deleted`, the last line) stays: only a restore removes it.
 async fn issue(app: &App, guild: i64, rule: i64, text: &str) -> Result<(), Fail> {
-    sqlx::query("update message_rules set issue = $2 where id = $1 and guild_id = $3")
-        .bind(rule)
-        .bind(text)
-        .bind(guild)
-        .execute(&app.pool)
-        .await?;
+    sqlx::query(
+        "update message_rules set issue = nullif(concat_ws(E'\\n', nullif($2, ''),
+             substring(issue from '[^\\n]*was deleted \\(id [0-9]+\\)$')), '')
+         where id = $1 and guild_id = $3",
+    )
+    .bind(rule)
+    .bind(text)
+    .bind(guild)
+    .execute(&app.pool)
+    .await?;
     Ok(())
 }
 

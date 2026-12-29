@@ -30,6 +30,10 @@ Withdraw on the appeal page took the "Add to your appeal" box away and kept its 
 Withdraw on a website form drew the fields again empty but kept the typed values, and the next Send sent them.
 *Avoid:* clear the values in the same step that draws the fields again.
 
+### A module switch threw away an open panel
+
+On the Forms page, a module switch in the side menu ran the list read again. The good read wrote `None` over the empty error, which still notifies, so the list was built again and the panel being edited was gone. *Avoid:* clear a read error with `common::read_ok`. Test: `a_good_read_after_a_good_read_draws_nothing_again`.
+
 ### A one-click setup dropped unsaved edits
 
 Logging, Catch and Tickets setups rebuild the form from the server after running, so edits typed before the click vanished, and the fresh version meant the conflict check could not protect them.

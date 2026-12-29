@@ -1081,15 +1081,17 @@ pub async fn put_section(
         return Err(ApiError::BadRequest(e.into()));
     }
     // Turning Tickets or Temporary voice on is the whole setup: their channels are made here.
-    let (held, touched) = crate::discord::recording(crate::sections::module_channels(
+    let note = format!("{section} channels");
+    let (held, touched) = crate::sections::module_channels_recorded(
         &st,
         guild,
+        s.user_id,
+        &note,
         b.expected_version,
         &stored,
         &mut config,
-    ))
-    .await;
-    let held = held?;
+    )
+    .await?;
     let saved = async {
         let mut tx = st.db.begin().await?;
         let version = store::commit(&mut tx, guild, b.expected_version, &config, s.user_id).await?;
@@ -1098,15 +1100,9 @@ pub async fn put_section(
     }
     .await;
     held.done().await;
+    // Also after a failed save: the channels Brim made stay.
+    crate::layout::record_own(&st, guild, s.user_id, &note, &touched).await;
     let version = saved?;
-    crate::layout::record_own(
-        &st,
-        guild,
-        s.user_id,
-        &format!("{section} channels"),
-        &touched,
-    )
-    .await;
     log_by(
         &st,
         &s,
@@ -1621,15 +1617,16 @@ pub async fn rollback(
     // Turning Tickets or Temporary voice on or off makes or removes their channels, as a save of
     // the section does. After every refusal above and before the transaction below, so a refused
     // rollback makes no channel and no save waits while Discord answers.
-    let (channels, touched) = crate::discord::recording(crate::sections::module_channels(
+    let (channels, touched) = crate::sections::module_channels_recorded(
         &st,
         guild,
+        s.user_id,
+        "settings rollback",
         b.expected_version,
         &now,
         &mut old,
-    ))
-    .await;
-    let channels = channels?;
+    )
+    .await?;
     let saved = async {
         let mut tx = st.db.begin().await?;
         let cur = store::read_permits(&mut tx, guild).await?;
@@ -1647,8 +1644,8 @@ pub async fn rollback(
     }
     .await;
     channels.done().await;
-    let version = saved?;
     crate::layout::record_own(&st, guild, s.user_id, "settings rollback", &touched).await;
+    let version = saved?;
     log_change(
         &st,
         guild,
@@ -1776,7 +1773,25 @@ pub async fn purge(
             "a lock, panic mode, anti-nuke revert or quarantine is running, and the purge would delete what it gives back: end it, release the quarantined members, then try again".into(),
         ));
     }
-    brim_core::db::purge_guild(&st.db, guild).await?;
+    // The person holds Brim's Manage Channels role until the end job has run.
+    let editing: bool = sqlx::query_scalar(
+        "select exists(select 1 from discord_edit where guild_id = $1 and state = 'on')
+             or exists(select 1 from scheduled_jobs where guild_id = $1 and kind = $2)",
+    )
+    .bind(guild)
+    .bind(brim_core::discord_edit::END_JOB)
+    .fetch_one(&st.db)
+    .await?;
+    if editing {
+        return Err(ApiError::BadRequest(
+            "Edit in Discord is on, and the purge would delete the record of the role it gave: end it on the Channel Setup page, then try again".into(),
+        ));
+    }
+    // Discord did not answer: a bot has the id of its application (but a very old one).
+    let bot = st.discord.bot_id().await;
+    let bot = bot.unwrap_or(st.discord.client_id.clone());
+    let bot = bot.parse().unwrap_or_default();
+    brim_core::db::purge_guild_in_use(&st.db, guild, bot).await?;
     // The bot rewrites `guild_owners` only on GuildCreate/GuildUpdate; without it the next owner
     // transfer looks like a first sight and skips the handover reset. The owner was just checked.
     sqlx::query(
@@ -2177,15 +2192,16 @@ pub async fn import(
     }
     // Turning Tickets or Temporary voice on makes their channels, as a save of the section does.
     // Before the config lock below: no save waits while Discord answers.
-    let (held, touched) = crate::discord::recording(crate::sections::module_channels(
+    let (held, touched) = crate::sections::module_channels_recorded(
         &st,
         guild,
+        s.user_id,
+        "settings import",
         b.expected_version,
         &now,
         &mut new,
-    ))
-    .await;
-    let held = held?;
+    )
+    .await?;
     let saved = async {
         let mut tx = st.db.begin().await?;
         if permits {
@@ -2198,8 +2214,8 @@ pub async fn import(
     }
     .await;
     held.done().await;
-    let version = saved?;
     crate::layout::record_own(&st, guild, s.user_id, "settings import", &touched).await;
+    let version = saved?;
     log_by(
         &st,
         &s,
@@ -4524,9 +4540,10 @@ pub(crate) mod g3_handler_tests {
     /// D47 (S1): the 30 s owner memo still names user 7, but the bot already moved the server on.
     #[tokio::test]
     async fn purge_waits_for_a_quarantine_and_keeps_the_owner_row() {
-        let Some((st, s, g)) = setup(9_893_000_000).await else {
+        let Some((mut st, s, g)) = setup(9_893_000_000).await else {
             return;
         };
+        st.discord.client_id = "42".into();
         let run = |q: &'static str| {
             let db = st.db.clone();
             async move { sqlx::query(q).bind(g).execute(&db).await.unwrap() }
@@ -4566,7 +4583,42 @@ pub(crate) mod g3_handler_tests {
             "the snapshot is kept"
         );
         run("delete from lock_snapshots where guild_id = $1").await;
+        run("insert into scheduled_jobs (guild_id, kind, run_at) values ($1, 'discord_edit_end', now())").await;
+        let r = purge(st.clone(), s.clone(), g).await;
+        assert!(
+            matches!(r, Err(ApiError::BadRequest(_))),
+            "the role of Edit in Discord is taken back first"
+        );
+        run("delete from scheduled_jobs where guild_id = $1").await;
+        run("insert into scheduled_jobs (guild_id, kind, payload, run_at) values ($1, 'unban', '{\"user\": 5}', now() + interval '1 day'), ($1, 'case_log', '{}', now())").await;
+        run("insert into auto_slowmode (channel_id, guild_id, prior_secs, set_secs) values ($1 + 1, $1, 5, 30)").await;
+        run("insert into automod_rule_approved (guild_id, rule_id, fingerprint, approved_by) values ($1, 6, 'f', 7), ($1, 5, 'f', 42)").await;
         let _ = purge(st.clone(), s.clone(), g).await.unwrap();
+        // A temp ban still ends, and the bot turns its AutoMod rule off.
+        let jobs: Vec<String> =
+            sqlx::query_scalar("select kind from scheduled_jobs where guild_id = $1 order by kind")
+                .bind(g)
+                .fetch_all(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(jobs, ["keyword_rule_sync", "unban"]);
+        let rules: Vec<i64> =
+            sqlx::query_scalar("select rule_id from automod_rule_approved where guild_id = $1")
+                .bind(g)
+                .fetch_all(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(rules, [5]);
+        let before: i32 =
+            sqlx::query_scalar("select prior_secs from auto_slowmode where guild_id = $1")
+                .bind(g)
+                .fetch_one(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(before, 5);
+        run("delete from auto_slowmode where guild_id = $1").await;
+        run("delete from scheduled_jobs where guild_id = $1").await;
+        run("delete from automod_rule_approved where guild_id = $1").await;
         let owner: Option<i64> =
             sqlx::query_scalar("select owner_id from guild_owners where guild_id = $1")
                 .bind(g)

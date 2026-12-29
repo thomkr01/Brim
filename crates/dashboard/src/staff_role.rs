@@ -74,6 +74,10 @@ async fn move_rows(st: &AppState, guild: i64, old: i64, new: i64) {
             "moving saved rows to a level role made again failed"
         );
     }
+    let r = brim_core::reaction_roles::redraw(&st.db, guild, &[new as u64]).await;
+    if let Err(e) = r {
+        tracing::warn!(?e, guild, "queueing the edit of reaction role posts failed");
+    }
     let r = brim_core::giveaways::relink_roles(&st.db, guild, old, new).await;
     if let Err(e) = r {
         tracing::warn!(
@@ -1063,9 +1067,35 @@ mod tests {
         .execute(&st.db)
         .await
         .unwrap();
+        // A feed pings the role, and members have it in their saved roles.
+        sqlx::query(
+            "insert into feeds (guild_id, kind, target, channel_id, ping_role, created_by) values ($1, 'rss', 'u', 5, 1000, 1)",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        sqlx::query("insert into member_roles (guild_id, user_id, roles, joined_at) values ($1, 5, array[1000, 9]::bigint[], now())")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
         let _ = super::make_again(&st, &s, g, crate::access::Level::Owner)
             .await
             .unwrap();
+        let ping: i64 = sqlx::query_scalar("select ping_role from feeds where guild_id = $1")
+            .bind(g)
+            .fetch_one(&st.db)
+            .await
+            .unwrap();
+        assert_eq!(ping, 1001);
+        let kept: Vec<i64> =
+            sqlx::query_scalar("select roles from member_roles where guild_id = $1")
+                .bind(g)
+                .fetch_one(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(kept, [1001, 9]);
         let saved: Value = sqlx::query_scalar("select message from embeds where guild_id = $1")
             .bind(g)
             .fetch_one(&st.db)

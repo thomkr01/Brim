@@ -17,17 +17,31 @@ pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>, im
         .filter(|(o, n)| o != n)
         .map(|(o, n)| (*o, *n))
         .collect();
+    let channels = channels(&map, image);
+    move_ids(app, gid, &map, &channels).await;
+}
+
+/// Channels that a Discard of Edit in Discord made again: what [`relink`] moves, and their locks.
+pub async fn made_again(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) {
+    let channels: Vec<u64> = map.keys().copied().collect();
+    move_ids(app, gid, map, &channels).await;
+    crate::lockdown::relink_channels(app, gid, map).await;
+    // A log channel made again is closed to members again.
+    crate::protected::lock_guild(app, gid).await;
+}
+
+async fn move_ids(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>, channels: &[u64]) {
     if map.is_empty() {
         return;
     }
-    crate::msgrules::relink(app, gid, &map).await;
-    crate::giveaways::relink(app, gid, &map).await;
-    crate::tickets::relink(app, gid, &map).await;
-    if let Err(e) = crate::feeds::relink(app, gid, &map).await {
+    crate::msgrules::relink(app, gid, map).await;
+    crate::giveaways::relink(app, gid, map).await;
+    crate::tickets::relink(app, gid, map).await;
+    if let Err(e) = crate::feeds::relink(app, gid, map).await {
         tracing::warn!(?e, %gid, "moving feeds to recreated channels failed");
     }
-    given_roles(app, gid, &map).await;
-    match run(app, gid, &map, &channels(&map, image)).await {
+    given_roles(app, gid, map).await;
+    match run(app, gid, map, channels).await {
         Ok(0) => {}
         Ok(n) => tracing::info!(%gid, n, "config ids moved to recreated objects"),
         Err(e) => tracing::warn!(?e, %gid, "moving config ids to recreated objects failed"),
@@ -114,10 +128,8 @@ async fn run(
     Ok(n)
 }
 
-/// The roles Brim gives or gives back name the new ids: reaction role menus, the roles of forms,
-/// quarantine's saved roles, the roles held for verification, sticky roles, the roles of a trigger and
-/// roles that wait in a job, and the texts that mention them. A job's payload holds numbers, so it
-/// is rebuilt.
+/// The rows that hold a role or channel id name the new ids (`roles::move_in_rows`, which the
+/// dashboard shares), and so do the channels of forms and the posted role menus.
 async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) {
     let g = gid.get() as i64;
     for (old, new) in map {
@@ -125,39 +137,15 @@ async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) {
         if let Err(e) = brim_core::roles::move_in_rows(&app.pool, g, *old, *new).await {
             tracing::warn!(?e, %gid, "moving the ids in saved rows and texts failed");
         }
-        // Each move alone: one failed move must not keep the others from running.
-        for q in [
-            "UPDATE quarantines SET saved_roles = array_replace(saved_roles, $2, $3) WHERE guild_id = $1",
-            "UPDATE rr_held_roles SET roles = array_replace(roles, $2, $3) WHERE guild_id = $1",
-            "UPDATE member_roles SET roles = array_replace(roles, $2, $3) WHERE guild_id = $1",
-            "UPDATE scheduled_jobs SET payload = jsonb_set(payload, '{roles}',
-                 to_jsonb(array_replace(ARRAY(SELECT jsonb_array_elements_text(payload->'roles')::bigint), $2, $3)))
-             WHERE guild_id = $1 AND kind IN ('restore_main_roles', 'sticky_restore')
-                 AND payload->'roles' @> to_jsonb($2::bigint)",
-            // A winner's role that ends later.
-            "UPDATE scheduled_jobs SET payload = jsonb_set(payload, '{role}', to_jsonb($3::bigint))
-             WHERE guild_id = $1 AND kind = 'giveaway_role_off' AND payload->'role' = to_jsonb($2::bigint)",
-            // Else the new id looks like another verification role, and the bot reads every member again.
-            "UPDATE verify_started SET roles = array_replace(roles, $2, $3),
-                 pass_roles = array_replace(pass_roles, $2, $3)
-             WHERE guild_id = $1 AND ($2 = ANY(roles) OR $2 = ANY(pass_roles))",
-            "UPDATE embeds SET channel_id = $3 WHERE guild_id = $1 AND channel_id = $2",
-            // The create channel of an open temporary channel: its buttons take the rights from it.
-            "UPDATE temp_voice_channels SET creator_id = $3 WHERE guild_id = $1 AND creator_id = $2",
-            "WITH o AS (DELETE FROM rr_picks WHERE guild_id = $1 AND role_id = $2 RETURNING *)
-             INSERT INTO rr_picks SELECT post_id, guild_id, user_id, $3 FROM o ON CONFLICT DO NOTHING",
-            "WITH o AS (DELETE FROM rr_given WHERE guild_id = $1 AND role_id = $2 RETURNING *)
-             INSERT INTO rr_given SELECT guild_id, $3, user_id FROM o ON CONFLICT DO NOTHING",
-            "WITH o AS (DELETE FROM rr_made_roles WHERE guild_id = $1 AND role_id = $2 RETURNING *)
-             INSERT INTO rr_made_roles SELECT guild_id, $3 FROM o ON CONFLICT DO NOTHING",
-            "WITH o AS (DELETE FROM rr_dropped_roles WHERE guild_id = $1 AND role_id = $2 RETURNING *)
-             INSERT INTO rr_dropped_roles SELECT guild_id, $3 FROM o ON CONFLICT DO NOTHING",
-        ] {
-            let r = sqlx::query(q).bind(g).bind(o).bind(n).execute(&app.pool).await;
-            if let Err(e) = r {
-                tracing::warn!(?e, %gid, "moving a given role to its recreated role failed");
-            }
+        // After the forms' bodies above, so the job reads the new picked channel.
+        if let Err(e) = brim_core::forms::moved(&app.pool, g, o, n).await {
+            tracing::warn!(?e, %gid, "moving a form to its recreated channel failed");
         }
+    }
+    // After the rows above, so the job reads the new ids.
+    let new: Vec<u64> = map.values().copied().collect();
+    if let Err(e) = brim_core::reaction_roles::redraw(&app.pool, g, &new).await {
+        tracing::warn!(?e, %gid, "queueing the edit of reaction role posts failed");
     }
 }
 
@@ -334,20 +322,20 @@ mod tests {
         };
         // Moved by `relink` or by what it calls, by `lockdown::relink_*`, or read again after it.
         let moved = "embeds.channel_id embeds.message bot_messages.message feeds.channel_id feeds.ping_role \
-            feeds.routes forms.body giveaway_plans.channel_id giveaway_plans.req giveaway_plans.extras \
+            feeds.message form_templates.body feeds.routes forms.body forms.channel_id giveaway_plans.channel_id giveaway_plans.req giveaway_plans.extras \
             giveaways.channel_id giveaways.req giveaways.extras guild_config.config level_roles.role_id \
             lock_snapshots.snapshot member_roles.roles message_rules.channel_id message_rules.spec \
-            permit_roles.role_id quarantines.saved_roles reaction_posts.menus rr_dropped_roles.role_id \
+            permit_roles.role_id quarantines.saved_roles reaction_posts.menus reaction_posts.message form_panels.message rr_dropped_roles.role_id \
             rr_given.role_id rr_held_roles.roles rr_made_roles.role_id rr_picks.role_id \
             scheduled_jobs.payload sticky_msgs.channel_id sticky_runs.channel_id tickets.channel_id \
             former_staff_roles.role_id verify_started.roles verify_started.pass_roles temp_voice_channels.creator_id";
         let stays = [
-            ("the message in Discord went with its channel", "form_panels.channel_id forms.channel_id \
+            ("the message in Discord went with its channel", "form_panels.channel_id \
                 message_sends.channel_id message_sends.body message_webhooks.channel_id giveaways.thread_id \
                 message_runs.channel_id message_tag_runs.channel_id embeds.message_channel embeds.published \
-                reaction_posts.channel_id reaction_posts.message ticket_panel_posts.channel_id \
+                reaction_posts.channel_id ticket_panel_posts.channel_id \
                 message_new_channels.channel_id temp_voice_channels.channel_id auto_slowmode.channel_id \
-                invite_links.channel_id nsfw_scans.channel_id form_panels.message"),
+                invite_links.channel_id nsfw_scans.channel_id"),
             ("a record of what was", "action_log.target_id action_log.inverse appeals.log_channel \
                 appeals.answers case_proofs.channel_id form_responses.review_channel form_responses.answers \
                 joingate_actions.filters mod_actions.target_id nuke_incidents.data jobs_given_up.payload \
@@ -363,8 +351,8 @@ mod tests {
             ("matched with the live server by name when it is read", "channel_drafts.draft \
                 channel_drafts.pushing channel_drafts.push_state server_layouts.image server_layouts.rules"),
             ("made again from what Discord says", "unpermittable_roles.role_id quarantine_overwrites.channel_id"),
-            ("no role and no channel", "embeds.webhook embeds.category_id feeds.target feeds.message \
-                feeds.last_post feeds.route_errors form_panels.forms form_templates.body \
+            ("no role and no channel", "embeds.webhook embeds.category_id feeds.target \
+                feeds.last_post feeds.route_errors form_panels.forms \
                 forms.channel_made forms.channel_panel forms.channel_issue giveaway_claims.place \
                 giveaway_plans.spec giveaways.winner_ids giveaways.past_winners giveaways.needs_repost \
                 heat_panic.raiders message_sends.posted_id owner_handovers.extra_owners \
@@ -471,6 +459,117 @@ mod tests {
         t.exec("DELETE FROM verify_started WHERE guild_id = $1")
             .await;
         t.exec("DELETE FROM temp_voice_channels WHERE guild_id = $1")
+            .await;
+        t.cleanup().await;
+    }
+
+    /// A form takes its channel made again, the picked one too: the job posts the button there.
+    #[tokio::test]
+    async fn a_relink_moves_the_channel_of_a_form() {
+        use brim_core::forms::{self as store, Choice, Mode};
+        let Some(t) = crate::test_support::T::new(705).await else {
+            return;
+        };
+        let g = t.g(0);
+        let id = g.get() as i64;
+        let (old, new) = (t.base * 100 + 1, t.base * 100 + 2);
+        t.server_config(0, t.owner(), json!({})).await;
+        for mode in [Mode::Made, Mode::Pick] {
+            let mut s = store::Starter::StaffApplication.setup();
+            let pick = (mode == Mode::Pick).then(|| Id::new(old));
+            s.body.channel = Choice { mode, id: pick };
+            s.description = format!("Read <#{old}> first");
+            s.body.questions[0].description = s.description.clone();
+            let form = store::create(&t.app.pool, id, 9, &s)
+                .await
+                .unwrap()
+                .unwrap();
+            let made = mode == Mode::Made;
+            store::record(&t.app.pool, form, Some(old as i64), made, Some(7))
+                .await
+                .unwrap();
+            t.take(store::CHANNEL_JOB).await;
+            relink(&t.app, g, &HashMap::from([(old, new)]), &img(&[old])).await;
+            let f = store::get(&t.app.pool, id, form).await.unwrap().unwrap();
+            assert_eq!(
+                (f.channel_id, f.channel_made, f.channel_panel),
+                (Some(new as i64), made, None),
+                "{mode:?}"
+            );
+            assert_eq!(f.body.channel.id, pick.map(|_| Id::new(new)));
+            assert_eq!(f.description, format!("Read <#{new}> first"));
+            assert_eq!(f.body.questions[0].description, f.description);
+            let jobs = t.take(store::CHANNEL_JOB).await;
+            assert_eq!(jobs.len(), 1, "{mode:?}");
+            assert_eq!(jobs[0].1["id"], json!(form));
+            assert!(store::delete(&t.app.pool, id, form)
+                .await
+                .unwrap()
+                .is_some());
+            t.take(store::CHANNEL_JOB).await;
+        }
+        t.cleanup().await;
+    }
+
+    /// The posted message of a drop-down menu gets the new role: its options hold role ids.
+    #[tokio::test]
+    async fn a_relink_edits_a_posted_drop_down_menu() {
+        use brim_core::reaction_roles::{self as store, Item, Menu, Style};
+        let Some(t) = crate::test_support::T::new(708).await else {
+            return;
+        };
+        let g = t.g(0);
+        let id = g.get() as i64;
+        let (old, new) = (t.base * 100 + 1, t.base * 100 + 2);
+        t.server_config(0, t.owner(), json!({})).await;
+        t.exec("DELETE FROM reaction_posts WHERE guild_id = $1")
+            .await;
+        let menu = Menu {
+            style: Style::Menu,
+            items: vec![Item {
+                role: Id::new(old),
+                label: "A".into(),
+                description: String::new(),
+                emoji: String::new(),
+            }],
+            ..Default::default()
+        };
+        let look = json!({"content": format!("Pick <@&{old}>")});
+        let mut posts = vec![];
+        // The second post's channel was deleted: Discord does not know its message.
+        for (name, message) in [("one", 11), ("two", 12)] {
+            let post = store::save(
+                &t.app.pool,
+                id,
+                None,
+                name,
+                Some(&look),
+                std::slice::from_ref(&menu),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            store::record_post(&t.app.pool, id, post, 500 + message, message)
+                .await
+                .unwrap();
+            posts.push(post);
+        }
+        t.set(|m| m.gone_messages.push(12));
+        relink(&t.app, g, &HashMap::from([(old, new)]), &img(&[])).await;
+        let jobs = t.take(store::POST_JOB).await;
+        assert_eq!(jobs.len(), 2);
+        for (_, p, _) in jobs {
+            crate::reaction_roles::react_job(&t.app, g, &p)
+                .await
+                .unwrap();
+        }
+        assert_eq!(t.calls("PATCH /channels/511/messages/11"), 1);
+        // The option, and the text's mention.
+        assert_eq!(t.calls(&format!("\"value\":\"{new}\"")), 2);
+        assert_eq!(t.calls(&format!("Pick <@&{new}>")), 2);
+        let gone = store::post(&t.app.pool, id, posts[1]).await.unwrap();
+        assert!(gone.unwrap().gone, "the Overview says it");
+        t.exec("DELETE FROM reaction_posts WHERE guild_id = $1")
             .await;
         t.cleanup().await;
     }

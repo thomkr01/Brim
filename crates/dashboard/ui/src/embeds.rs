@@ -886,6 +886,7 @@ fn ChainSteps(cur: RwSignal<Value>, at: String, parts: Parts) -> impl IntoView {
                     </select>
                     <Show when=move || action(i) == "answer">
                         <input aria-label="what this step says" maxlength="2000" placeholder="Answer"
+                            class:need=move || steps().get(i).is_some_and(lacks_answer)
                             prop:value=move || steps().get(i).map(|x| get_str(x, "/answer/content")).unwrap_or_default()
                             on:input=move |e| { let t = event_target_value(&e); edit(&|a| a[i]["answer"] = json!({"content": t})) } />
                     </Show>
@@ -1051,11 +1052,17 @@ fn preview_menu(e: ev::MouseEvent, answer: RwSignal<Option<(usize, usize)>>) {
     }
 }
 
-/// Whether the answer button at (row, button) says something: typed text or an embed, or a saved message.
-fn has_answer(c: &Value, r: usize, b: usize) -> bool {
-    let b = &c["body"]["components"][r]["components"][b];
+/// Whether an answer button, or a step of a chain, says something: typed text or an embed, or a
+/// saved message.
+fn says(b: &Value) -> bool {
     let text = b["answer"]["content"].as_str().is_some_and(|t| !t.trim().is_empty());
     text || b["answer"]["embeds"][0].is_object() || b["answer_from"].is_number()
+}
+
+/// Whether a button misses a private answer: its own, or one of a step of its chain.
+fn lacks_answer(b: &Value) -> bool {
+    let steps = b["actions"].as_array().into_iter().flatten();
+    std::iter::once(b).chain(steps).any(|s| s["action"] == "answer" && !says(s))
 }
 
 /// The private answer the preview shows for the button `b` of row `r`: its own text and embed, or a
@@ -1301,7 +1308,7 @@ fn pop_body(
                         prop:checked=move || cur.with(|c| c.pointer(&ptr("count")).is_some_and(|v| v == true))
                         on:change=move |e| { let on = event_target_checked(&e); cur.update(|c| if let Some(o) = c.pointer_mut(ptr("").trim_end_matches('/')).and_then(Value::as_object_mut) { if on { o.insert("count".into(), json!(true)); } else { o.remove("count"); } }) } />" One press for each member. A second press takes it back."</label></div>
                     <div class="row"><label>"Answer"</label>
-                    <button class="ans ghost" class:need=move || !has_answer(&cur.get(), r, b) on:click=move |_| pop.update(|p| if let Some((q, _, _)) = p { *q = Pop::Said(r, b) })>{crate::icons::icon("message")}"Edit the answer"</button></div>
+                    <button class="ans ghost" class:need=move || cur.with(|c| !says(&c["body"]["components"][r]["components"][b])) on:click=move |_| pop.update(|p| if let Some((q, _, _)) = p { *q = Pop::Said(r, b) })>{crate::icons::icon("message")}"Edit the answer"</button></div>
                 </Show>
                 <p class="muted small">{move || match action().as_str() {
                     "" => "A click opens the link.",
@@ -1876,7 +1883,7 @@ impl Editor {
                     let emo = move || cur.with(|c| c.pointer(&format!("/body/components/{r}/components/{b}/emoji")).cloned()).filter(|e| !e.is_null());
                     let ready = move || !get("action").is_empty();
                     let style = move || cur.with(|c| c.pointer(&format!("/body/components/{r}/components/{b}/style")).and_then(Value::as_u64));
-                    view! { <button class="dbtn link-b" data-b=format!("{r}:{b}") class:primary=move || style() == Some(1) class:success=move || style() == Some(3) class:need=move || get("label").trim().is_empty() || (!ready() && !https(&get("url"))) || (get("action") == "answer" && !cur.with(|c| has_answer(c, r, b))) on:click=move |e| open_pop(e, Pop::Button(r, b))>
+                    view! { <button class="dbtn link-b" data-b=format!("{r}:{b}") class:primary=move || style() == Some(1) class:success=move || style() == Some(3) class:need=move || get("label").trim().is_empty() || (!ready() && !https(&get("url"))) || cur.with(|c| lacks_answer(&c["body"]["components"][r]["components"][b])) on:click=move |e| open_pop(e, Pop::Button(r, b))>
                         {move || emo().map(|e| crate::msgparts::face(Some(e)))}
                         {move || { let l = get("label"); if l.is_empty() { "Button".to_string() } else { l } }}{move || (!ready()).then_some(" ↗")}</button> }
                 }).collect_view()}
@@ -2092,7 +2099,7 @@ pub fn Embeds(
         spawn_local(async move {
             match api("GET", &base(), None).await {
                 Ok(v) => {
-                    failed.try_set(None);
+                    crate::common::read_ok(failed);
                     loaded.try_set_value(true);
                     rows.set(v.as_array().cloned().unwrap_or_default())
                 }
@@ -2141,7 +2148,7 @@ pub fn Embeds(
     let no_buttons = "The ready-made buttons and their choices could not be loaded. Reload the page";
     // The ready-made buttons: one per ticket type that is on, and "I accept the rules" only while
     // verification gives its roles on a click (with a captcha on, the button is not offered).
-    spawn_local(async move {
+    let load_ready = move || spawn_local(async move {
         let c = match api(
             "GET",
             &format!("/api/guilds/{}/config", g.get_value()),
@@ -2172,7 +2179,10 @@ pub fn Embeds(
                 list.push((format!("info:{k}"), format!("Show info: {n}")));
             }
         }
-        parts.ready.set(list.clone());
+        // Read again, the whole list stays until the new one is here: a short one says that forms are gone.
+        if !parts.known.get_untracked() {
+            parts.ready.set(list.clone());
+        }
         let t = match api("GET", &targets, None).await {
             Ok(t) => t,
             Err(e) => return msg.err(format!("{no_buttons}: {e}")),
@@ -2204,6 +2214,8 @@ pub fn Embeds(
             .saved
             .set(names("messages").into_iter().map(|(i, n)| (i.to_string(), n)).collect());
     });
+    load_ready();
+    crate::modules::on_new_config(load_ready);
     let load_chans = move || {
         spawn_local(async move {
             match api("GET", &format!("{}/channels", base()), None).await {
@@ -2934,6 +2946,16 @@ fn channel_picker(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_empty_private_answer_is_marked_also_as_a_step() {
+        let empty = serde_json::json!({"action": "answer", "answer": {"content": " "}});
+        let typed = serde_json::json!({"action": "answer", "answer": {"content": "Hi"}});
+        assert!(super::lacks_answer(&empty) && !super::lacks_answer(&typed));
+        let chain = |last| serde_json::json!({"action": "chain", "actions": [typed, last]});
+        assert!(super::lacks_answer(&chain(empty)));
+        assert!(!super::lacks_answer(&chain(serde_json::json!({"action": "giveaway:1"}))));
+    }
+
     use super::*;
 
     /// A save stores what was sent: text typed while it ran stays on screen and counts as unsaved.

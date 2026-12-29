@@ -1311,6 +1311,36 @@ mod tests {
         t.cleanup().await;
     }
 
+    /// A staff note is the record itself, not an answer: "delete replies" leaves it.
+    #[tokio::test]
+    async fn delete_replies_leaves_a_ticket_note() {
+        let Some(t) = crate::test_support::T::new(639).await else {
+            return;
+        };
+        let msg = ticket_place(&t, json!({})).await;
+        let (gid, ch) = (t.g(0), msg.channel_id);
+        t.exec(
+            "INSERT INTO guild_config (guild_id, version, config)
+             VALUES ($1, 2, '{\"misc\": {\"delete_replies_secs\": 5}}')",
+        )
+        .await;
+        t.app.invalidate_guild(gid);
+        let here = Here {
+            number: 1,
+            user: Some(Id::new(9)),
+            panel: None,
+        };
+        let note = workflow::note(&t.app, gid, &here, &msg, "warned before", None);
+        let run = crate::cmdcfg::test_run(gid, ch);
+        let r = crate::cmdcfg::RUN.scope(run, note).await;
+        assert!(r.unwrap().is_ok());
+        assert_eq!(t.calls("warned before"), 1);
+        let queued =
+            "SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'delete_message'";
+        assert_eq!(t.count(queued).await, 0);
+        t.cleanup().await;
+    }
+
     /// A data delete leaves an open ticket with `user_id = 0`: nothing reaches a member, and every
     /// close still takes the channel.
     #[tokio::test]

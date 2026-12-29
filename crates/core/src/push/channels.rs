@@ -114,6 +114,10 @@ pub struct Item {
     /// `reset`): the Save of Edit in Discord never takes an overwrite made by hand.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub clean: bool,
+    /// The deleted channel this one stands in for (Discard of Edit in Discord): once it is made,
+    /// the settings that named the old one move here (`run::made_again`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was: Option<u64>,
 }
 
 /// Keeps an explicit `null` apart from a missing field.
@@ -630,6 +634,9 @@ pub fn validate(draft: &mut Draft, live: &[ChannelImg], ctx: &Ctx) -> Result<(),
             if kinds.get(p) != Some(&CATEGORY) {
                 return Err(format!("{key}: {p} is not a category"));
             }
+        }
+        if it.was.is_some_and(|w| by_id.contains_key(&w.to_string())) {
+            return Err(format!("{key}: the channel it stands in for is still here"));
         }
         if it.position.is_some_and(|p| !(0..=10_000).contains(&p)) {
             return Err(format!("{key}: position must be 0-10000"));

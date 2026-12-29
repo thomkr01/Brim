@@ -135,6 +135,8 @@ pub struct Logger {
     leaves: VecDeque<HeldLeave>,
     /// The voice channel each member is in, to tell joins, leaves and moves apart.
     voice: HashMap<(Id<GuildMarker>, Id<UserMarker>), Id<ChannelMarker>>,
+    /// The guilds whose voice states were seeded since the start.
+    seeded: HashSet<Id<GuildMarker>>,
     /// Recent polls, for the question and author of a delete. Memory only.
     polls: HashMap<(Id<GuildMarker>, Id<MessageMarker>), render::PollInfo>,
     poll_order: VecDeque<(Id<GuildMarker>, Id<MessageMarker>)>,
@@ -173,6 +175,7 @@ impl Logger {
             held: VecDeque::new(),
             leaves: VecDeque::new(),
             voice: HashMap::new(),
+            seeded: HashSet::new(),
             polls: HashMap::new(),
             poll_order: VecDeque::new(),
             ended: VecDeque::new(),
@@ -253,6 +256,11 @@ impl Logger {
         self.voice.get(&(guild, user)).copied()
     }
 
+    /// False after a start until the guild's `GuildCreate`: an empty channel means nothing yet.
+    pub fn knows_voice(&self, guild: Id<GuildMarker>) -> bool {
+        self.seeded.contains(&guild)
+    }
+
     /// The members the logger last saw in a voice channel.
     pub fn voice_members(
         &self,
@@ -304,6 +312,7 @@ impl Logger {
         guild: Id<GuildMarker>,
         members: impl IntoIterator<Item = (Id<UserMarker>, Id<ChannelMarker>)>,
     ) {
+        self.seeded.insert(guild);
         self.voice.retain(|k, _| k.0 != guild);
         self.voice
             .extend(members.into_iter().map(|(u, c)| ((guild, u), c)));

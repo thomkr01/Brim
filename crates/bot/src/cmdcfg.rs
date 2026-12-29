@@ -42,6 +42,16 @@ tokio::task_local! {
     pub static RUN: Run;
 }
 
+/// Tests: the settings of a command used in `channel`.
+#[cfg(test)]
+pub(crate) fn test_run(guild: Id<GuildMarker>, channel: Id<ChannelMarker>) -> Run {
+    Run {
+        guild: Some(guild),
+        channel: Some(channel),
+        ..Default::default()
+    }
+}
+
 /// The settings, for an answer posted in the channel the command was used in.
 fn here(channel: Id<ChannelMarker>) -> Option<Run> {
     RUN.try_with(|r| *r)

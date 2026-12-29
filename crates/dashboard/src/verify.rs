@@ -62,7 +62,7 @@ const HOLD: &str = r#"<span class="tag">Brim</span><h1>ON HOLD</h1><p class="sub
 
 /// Whether this member waits for staff, while the server verifies its members.
 async fn on_hold(st: &AppState, guild: i64, cfg: &Value, user: i64) -> Result<bool, ApiError> {
-    Ok(cfg["verification"]["enabled"] == true
+    Ok(crate::overview::on(cfg, "verification")
         && brim_core::verify_pass::waits_for_staff(&st.db, guild, user).await?)
 }
 
@@ -571,6 +571,13 @@ mod tests {
         );
         assert!(!held.contains("alt"), "{held}");
         assert!(!read(852).await.contains(&HOLD[40..]));
+        // With Server Joins off nothing holds anyone.
+        sqlx::query("update guild_config set config = config || '{\"modules\": {\"server_joins\": false}}' where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        assert!(!read(851).await.contains("ON HOLD"));
         // The answer to a pass: a quarantine that verifying cannot end gives no role. Verification's
         // join quarantine ends with the pass.
         sqlx::query(

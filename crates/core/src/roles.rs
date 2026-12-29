@@ -124,8 +124,8 @@ pub fn weave(base: &[u64], other: &[u64]) -> Vec<u64> {
     out
 }
 
-/// A role (or channel) that was made again: the rows that hold its id in JSON or in a saved text
-/// name the new one. The bot calls it after a restore, the dashboard after a Fix that makes a level
+/// A role (or channel) that was made again: the rows that hold its id name the new one, in JSON,
+/// saved texts, saved roles and waiting jobs. The bot calls it after a restore, the dashboard after a Fix that makes a level
 /// role again. A failed step keeps no other from running.
 pub async fn move_in_rows(pool: &sqlx::PgPool, guild: i64, old: u64, new: u64) -> sqlx::Result<()> {
     // A saved id is a quoted string, so a text swap cannot hit another number.
@@ -137,6 +137,13 @@ pub async fn move_in_rows(pool: &sqlx::PgPool, guild: i64, old: u64, new: u64) -
     for (table, column, ids) in [
         ("reaction_posts", "menus", &quoted),
         ("forms", "body", &quoted),
+        // The own texts of the reaction role posts and form panels.
+        ("reaction_posts", "message", &plain),
+        ("form_panels", "message", &plain),
+        // The questions and texts of a form.
+        ("forms", "body", &plain),
+        ("form_templates", "body", &plain),
+        ("feeds", "message", &plain),
         // The roles that may use a trigger, or not.
         ("message_rules", "spec", &quoted),
         // Mentions in texts (`<#id>`, `<@&id>`, a link to the channel).
@@ -156,6 +163,45 @@ pub async fn move_in_rows(pool: &sqlx::PgPool, guild: i64, old: u64, new: u64) -
         .bind(&ids[1])
         .execute(pool)
         .await;
+        res = res.and(r.map(drop));
+    }
+    for q in [
+        // Roles that Brim gives or gives back. A job's payload holds numbers, so it is rebuilt.
+        "UPDATE quarantines SET saved_roles = array_replace(saved_roles, $2, $3) WHERE guild_id = $1",
+        "UPDATE rr_held_roles SET roles = array_replace(roles, $2, $3) WHERE guild_id = $1",
+        "UPDATE feeds SET ping_role = $3 WHERE guild_id = $1 AND ping_role = $2",
+        "UPDATE member_roles SET roles = array_replace(roles, $2, $3) WHERE guild_id = $1",
+        "UPDATE scheduled_jobs SET payload = jsonb_set(payload, '{roles}',
+             to_jsonb(array_replace(ARRAY(SELECT jsonb_array_elements_text(payload->'roles')::bigint), $2, $3)))
+         WHERE guild_id = $1 AND kind IN ('restore_main_roles', 'sticky_restore')
+             AND payload->'roles' @> to_jsonb($2::bigint)",
+        // A winner's role that ends later.
+        "UPDATE scheduled_jobs SET payload = jsonb_set(payload, '{role}', to_jsonb($3::bigint))
+         WHERE guild_id = $1 AND kind = 'giveaway_role_off' AND payload->'role' = to_jsonb($2::bigint)",
+        // Else the new id looks like another verification role, and the bot reads every member again.
+        "UPDATE verify_started SET roles = array_replace(roles, $2, $3),
+             pass_roles = array_replace(pass_roles, $2, $3)
+         WHERE guild_id = $1 AND ($2 = ANY(roles) OR $2 = ANY(pass_roles))",
+        "UPDATE forms SET description = replace(description, ($2::bigint)::text, ($3::bigint)::text)
+         WHERE guild_id = $1 AND $2 <> $1",
+        "UPDATE embeds SET channel_id = $3 WHERE guild_id = $1 AND channel_id = $2",
+        // The create channel of an open temporary channel: its buttons take the rights from it.
+        "UPDATE temp_voice_channels SET creator_id = $3 WHERE guild_id = $1 AND creator_id = $2",
+        "WITH o AS (DELETE FROM rr_picks WHERE guild_id = $1 AND role_id = $2 RETURNING *)
+         INSERT INTO rr_picks SELECT post_id, guild_id, user_id, $3 FROM o ON CONFLICT DO NOTHING",
+        "WITH o AS (DELETE FROM rr_given WHERE guild_id = $1 AND role_id = $2 RETURNING *)
+         INSERT INTO rr_given SELECT guild_id, $3, user_id FROM o ON CONFLICT DO NOTHING",
+        "WITH o AS (DELETE FROM rr_made_roles WHERE guild_id = $1 AND role_id = $2 RETURNING *)
+         INSERT INTO rr_made_roles SELECT guild_id, $3 FROM o ON CONFLICT DO NOTHING",
+        "WITH o AS (DELETE FROM rr_dropped_roles WHERE guild_id = $1 AND role_id = $2 RETURNING *)
+         INSERT INTO rr_dropped_roles SELECT guild_id, $3 FROM o ON CONFLICT DO NOTHING",
+    ] {
+        let r = sqlx::query(q)
+            .bind(guild)
+            .bind(old as i64)
+            .bind(new as i64)
+            .execute(pool)
+            .await;
         res = res.and(r.map(drop));
     }
     res

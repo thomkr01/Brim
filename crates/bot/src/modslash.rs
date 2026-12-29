@@ -12,7 +12,7 @@ use twilight_util::builder::command::{
 };
 
 use crate::{
-    modcmds::{ModCmd, MAX_SLOWMODE, SMALL},
+    modcmds::{ModCmd, MAX_SLOWMODE, SMALL, TWO_MEMBERS},
     purge,
     slash::{int, role, string, user as user_opt},
 };
@@ -209,12 +209,14 @@ pub fn from_slash(name: &str, o: &[CommandDataOption]) -> Result<(ModCmd, Option
         "quarantine" => ModCmd::Quarantine { user: u()? },
         "unquarantine" => ModCmd::Unquarantine { user: u()? },
         "verify" => ModCmd::Verify { user: u()? },
-        "notalt" => ModCmd::NotAlt {
-            user: u()?,
-            other: user_opt(o, "other")
-                .map(|u| u.get())
-                .ok_or("missing other")?,
-        },
+        "notalt" => {
+            let user = u()?;
+            let other = user_opt(o, "other").ok_or("missing other")?.get();
+            if user == other {
+                return Err(TWO_MEMBERS.into());
+            }
+            ModCmd::NotAlt { user, other }
+        }
         "sanitize" => ModCmd::Sanitize { user: u()? },
         "purge" => ModCmd::Purge {
             count: int(o, "number")
@@ -246,6 +248,8 @@ pub fn from_slash(name: &str, o: &[CommandDataOption]) -> Result<(ModCmd, Option
                 return Err("Pick a subcommand".into());
             };
             let u = || user_opt(s, "user").map(|u| u.get()).ok_or("missing user");
+            // Ids are saved in lower case, and a phone types a capital first.
+            let id = || string(s, "note_id").map(str::to_lowercase);
             match name.as_str() {
                 "add" => ModCmd::NoteAdd {
                     user: u()?,
@@ -253,15 +257,15 @@ pub fn from_slash(name: &str, o: &[CommandDataOption]) -> Result<(ModCmd, Option
                 },
                 "view" => ModCmd::NoteList {
                     user: user_opt(s, "user").map(|u| u.get()),
-                    id: string(s, "note_id").map(String::from),
+                    id: id(),
                     by: user_opt(s, "mod").map(|u| u.get()),
                 },
                 "remove" => ModCmd::NoteRemove {
-                    id: string(s, "note_id").ok_or("missing note_id")?.into(),
+                    id: id().ok_or("missing note_id")?,
                     user: user_opt(s, "user").map(|u| u.get()),
                 },
                 "modify" => ModCmd::NoteModify {
-                    id: string(s, "note_id").ok_or("missing note_id")?.into(),
+                    id: id().ok_or("missing note_id")?,
                     text: string(s, "msg").ok_or("missing msg")?.into(),
                 },
                 "sweep" => ModCmd::NoteSweep {
@@ -322,7 +326,10 @@ mod tests {
             },
             CommandOptionType::Integer => CommandOptionValue::Integer(5),
             CommandOptionType::Boolean => CommandOptionValue::Boolean(true),
-            CommandOptionType::User => CommandOptionValue::User(Id::new(id)),
+            // `notalt` refuses the same member twice.
+            CommandOptionType::User => {
+                CommandOptionValue::User(Id::new(id + u64::from(opt.name == "other")))
+            }
             CommandOptionType::Role => CommandOptionValue::Role(Id::new(id)),
             CommandOptionType::Attachment => CommandOptionValue::Attachment(Id::new(id)),
             _ => return None,
@@ -371,6 +378,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The checks of the prefix form: two different members for `notalt`, and a note id in any case.
+    #[test]
+    fn slash_checks_what_the_prefix_parser_checks() {
+        let opt = |name: &str, value| CommandDataOption {
+            name: name.into(),
+            value,
+        };
+        let one = CommandOptionValue::User(Id::new(123_456_789_012_345_678));
+        let same = [opt("user", one.clone()), opt("other", one)];
+        assert_eq!(
+            from_slash("notalt", &same).unwrap_err(),
+            "Give the two members, as mentions or IDs"
+        );
+        let id = vec![opt("note_id", CommandOptionValue::String("Q413P9".into()))];
+        let remove = opt("remove", CommandOptionValue::SubCommand(id));
+        let (cmd, _) = from_slash("notes", &[remove]).unwrap();
+        assert_eq!(
+            cmd,
+            ModCmd::NoteRemove {
+                id: "q413p9".into(),
+                user: None
+            }
+        );
     }
 
     #[test]

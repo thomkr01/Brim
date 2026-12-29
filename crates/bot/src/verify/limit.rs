@@ -142,13 +142,14 @@ pub(super) async fn waits(
     Ok(())
 }
 
-/// They passed, or staff gave them the role: a wait for staff ends too.
+/// They passed, or staff gave them the role: a wait for staff ends too. True when they still had
+/// to verify.
 pub(super) async fn waits_no_more(
     pool: &PgPool,
     gid: Id<GuildMarker>,
     user: Id<UserMarker>,
-) -> sqlx::Result<()> {
-    sqlx::query(
+) -> sqlx::Result<bool> {
+    let done = sqlx::query(
         "WITH staff AS (DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $3
                           AND payload->>'user' = $2::bigint::text AND payload->>'staff' = 'true')
          DELETE FROM verify_waiting WHERE guild_id = $1 AND user_id = $2",
@@ -158,7 +159,7 @@ pub(super) async fn waits_no_more(
     .bind(DEADLINE)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(done.rows_affected() > 0)
 }
 
 /// Verification is off: nobody has a limit. Who is here then gets the role when it is on again, but

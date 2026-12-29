@@ -748,14 +748,13 @@ pub(crate) async fn raid_lock(app: &App, gid: Id<GuildMarker>, job: &jobs::Job) 
         gid,
         kind.clone(),
         Some(left),
-        lockdown::For::Job(job.id),
+        lockdown::For::Job(job.id, "join_raid"),
     )
     .await?
     {
         // Staff or panic hold that part already: their lock stays as it is.
         return Ok(());
     }
-    lockdown::count(app, gid, "lockdown", "join_raid", 1);
     // The report names the lock, as the timer lifts it at the same time.
     let code = p["code"].as_str().unwrap_or_default();
     sqlx::query(

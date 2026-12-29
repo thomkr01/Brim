@@ -54,6 +54,23 @@ impl Cfg {
     }
 }
 
+/// Runs `then` after each newer config of the server (a switch in the menu or on a banner, a save, a setup).
+/// A page that read a state the config decides reads it again here. `then` keeps what a person typed.
+pub(crate) fn on_new_config(then: impl Fn() + 'static) {
+    let Some(Cfg(cfg)) = use_context::<Cfg>() else {
+        return;
+    };
+    let version = Memo::new(move |_| cfg.with(|c| c["version"].as_i64()));
+    Effect::new(move |seen: Option<Option<i64>>| {
+        let v = version.get();
+        // The first config is the one the page's own reads saw.
+        if seen.flatten().is_some() {
+            untrack(&then);
+        }
+        v
+    });
+}
+
 /// Puts into `config` what a save of `section` stored: `value` as sent, then what the server stored in another way
 /// (`changed` of the answer: the channels it made, a module it turned on).
 pub fn apply_save(config: &mut Value, section: &str, value: &Value, answer: &Value) {
@@ -206,10 +223,11 @@ pub(crate) fn kept_on(cfg: &Value, part: &str) -> Option<&'static str> {
 /// Whether a part runs; `None` when it has no switch or the config is not loaded. A part of an off
 /// module shows off, so its switch does not ask to stop what already does not run.
 pub fn part_on(cfg: &Value, page: &str) -> Option<bool> {
+    let section = flag(page)?;
     if module_off(cfg, page).is_some() && cfg["config"].is_object() {
         return Some(false);
     }
-    cfg["config"][flag(page)?]["enabled"]
+    cfg["config"][section]["enabled"]
         .as_bool()
         .or_else(|| cfg["config"].is_object().then_some(false))
 }
@@ -724,6 +742,8 @@ mod tests {
         let c = json!({"config": {"modules": {"protection": false}, "catch": {"enabled": true}}});
         assert_eq!(module_off(&c, "catch"), Some("protection"));
         assert_eq!(part_on(&c, "catch"), Some(false));
+        // Panic Mode has no switch, in an off module too.
+        assert_eq!(part_on(&c, "panic"), None);
         assert_eq!(module_on(&c, "Protection"), Some(false));
     }
 }

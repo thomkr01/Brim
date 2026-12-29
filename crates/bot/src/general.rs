@@ -1642,8 +1642,11 @@ pub(crate) async fn answer(
         "roleinfo" | "info" => {
             let staff = *level != Level::None;
             let e = match arg {
-                Some("-server" | "-guild" | "-g") if staff => {
-                    return server_info(app, gid, invoker).await
+                Some("-server" | "-guild" | "-g") => {
+                    return match staff {
+                        true => server_info(app, gid, invoker).await,
+                        false => say("reply.error.no_permit_command").await,
+                    };
                 }
                 _ if name == "roleinfo" || arg.is_some_and(|a| a.starts_with("<@&")) => {
                     let id = arg
@@ -1736,6 +1739,33 @@ mod tests {
             .filter(|w| !reached(w))
             .collect();
         assert_eq!(lost, Vec::<&str>::new());
+    }
+
+    /// `/info server` without a permit says that it needs one, not that no member was found.
+    #[tokio::test]
+    async fn server_info_without_a_permit_is_refused() {
+        let Some(t) = crate::test_support::T::new(712).await else {
+            return;
+        };
+        let gid = t.g(0);
+        t.server_config(0, t.owner(), serde_json::json!({})).await;
+        let member = Id::new(t.base + 5);
+        let words = ["info", "-server"];
+        let (text, ..) = answer(
+            &t.app,
+            gid,
+            member,
+            &Level::None,
+            None,
+            true,
+            "info",
+            &words,
+        )
+        .await
+        .unwrap();
+        let want = crate::reply::say(&t.app, gid, "reply.error.no_permit_command", &[]).await;
+        assert_eq!(text, want.text);
+        t.cleanup().await;
     }
 
     /// A role Discord refuses part way: the log still says what was changed before it.

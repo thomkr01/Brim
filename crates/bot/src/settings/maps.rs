@@ -82,6 +82,13 @@ fn on(b: bool) -> String {
     if b { "Enabled" } else { "Disabled" }.into()
 }
 
+/// Whether Panic Mode runs, by either trigger ([`brim_core::sections::part_on`]).
+fn panic_on(c: &GuildCfg) -> bool {
+    let p = &c.panic;
+    let v = serde_json::json!({"executors": p.executors, "heat_algorithm": p.heat_algorithm});
+    brim_core::sections::part_on("panic", &v)
+}
+
 fn ms(v: i64) -> String {
     embed::duration(v / 1000)
 }
@@ -263,14 +270,14 @@ pub(super) static PANIC: Module = Module {
     per_page: 0,
     footer: "",
     rows: &[
-        r!("1", "Status", "panic.executors", Kind::Switch("3", "0"), |c| on(c.panic.executors > 0)),
+        r!("1", "Status", "panic.executors", Kind::Switch("3", "0"), |c| on(panic_on(c))),
         r!("2", "Heat Algorithm", "panic.heat_algorithm", Kind::Bool, |c| on(c.panic.heat_algorithm)),
         r!("3", "Lockdown Server On Trigger", "panic.lock_on_trigger", Kind::Bool, |c| on(c.panic.lock_on_trigger)),
         r!("4", "Unlock Server When Ending", "panic.unlock_when_ending", Kind::Bool, |c| on(c.panic.unlock_when_ending)),
         r!("5", "Warned Roles", "panic.warned_roles", Kind::Roles, |c| roles(&c.panic.warned_roles)),
         r!("6", "Whitelisted Categories", "panic.whitelisted_categories", Kind::Channels, |c| chans(&c.panic.whitelisted_categories)),
         r!("7", "Lock Mod Cmds On Trigger", "panic.lock_mod_commands", Kind::Bool, |c| on(c.panic.lock_mod_commands)),
-        r!("8", "Trigger", "panic.executors", Kind::Int(1, 50), |c| format!("{} quarantined staff", c.panic.executors)),
+        r!("8", "Trigger", "panic.executors", Kind::Int(1, 50), |c| match c.panic.executors { 0 => "Off".into(), n => format!("{n} quarantined staff") }),
         r!("9", "Panic Duration", "panic.duration_secs", Kind::Secs, |c| embed::duration(c.panic.duration_secs as i64)),
     ],
 };

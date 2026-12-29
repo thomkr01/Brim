@@ -4,7 +4,7 @@
 use crate::common::*;
 use crate::formedit::{FormEditor, MADE_NOTE};
 use crate::giveaway_plans::TemplateCard;
-use crate::giveaways::s;
+use crate::giveaways::{now, s};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
@@ -51,7 +51,7 @@ pub fn Forms(guild: String) -> impl IntoView {
             }
             match r {
                 Ok(v) => {
-                    failed.set(None);
+                    crate::common::read_ok(failed);
                     data.set(Some(v))
                 }
                 Err(e) => read_failed(e, data, failed, msg),
@@ -59,6 +59,8 @@ pub fn Forms(guild: String) -> impl IntoView {
         })
     };
     load();
+    // Whether Tickets are on.
+    crate::modules::on_new_config(load);
     crate::form::load_discord(g.get_value(), dc, move |e| msg.err(e));
     // One action at a time; the list reads again after it.
     let send = move |url: String, body: Value, done: &'static str| {
@@ -117,6 +119,9 @@ pub fn Forms(guild: String) -> impl IntoView {
         ];
         if waiting > 0 {
             line.push(format!("{waiting} waiting"));
+        }
+        if let Some(at) = x["opens_at"].as_i64().filter(|at| *at > now()) {
+            line.push(format!("opens {}", crate::recovery::when(at)));
         }
         let on = x["open"] == true;
         let made = x["channel"] == "made";

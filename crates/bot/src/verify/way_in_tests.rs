@@ -1061,3 +1061,29 @@ async fn a_press_of_a_member_on_hold_says_so() {
     assert!(!waits.unwrap(), "staff let them in");
     end(&t).await;
 }
+
+/// The reminder names what happens at the deadline: quarantined members stay in the server.
+#[tokio::test]
+async fn the_reminder_names_the_fail_action() {
+    let Some(t) = T::new(762).await else { return };
+    for (i, on_fail, said) in [
+        (0, "Kick", "or you will be removed from the server."),
+        (1, "Quarantine", "or you will be quarantined."),
+    ] {
+        let mut c = cfg();
+        c["verification"]["on_fail"] = json!(on_fail);
+        t.server_config(i, t.owner(), c).await;
+        let g = t.g(i).get();
+        t.set(|m| {
+            m.members.insert((g, 853), vec![]);
+        });
+        let job = Job {
+            kind: super::REMIND.into(),
+            payload: json!({"user": 853}),
+            ..grant(g)
+        };
+        super::remind(&t.app, t.g(i), &job).await.unwrap();
+        assert_eq!(t.calls(said), 1, "{on_fail}");
+    }
+    end(&t).await;
+}

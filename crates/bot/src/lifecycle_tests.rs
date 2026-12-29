@@ -1906,7 +1906,7 @@ async fn panic_takes_back_what_an_older_lock_gave_up() {
         .await
         .unwrap();
     crate::panic::start(&t.app, gid1, &cfg, None).await.unwrap();
-    crate::lockdown::unlock_now(&t.app, gid1, Some(&LockKind::Server))
+    crate::lockdown::unlock_now(&t.app, gid1, Some(&LockKind::Server), None)
         .await
         .unwrap();
     crate::panic::catch_up_waits(&t.app, gid1).await.unwrap();

@@ -127,6 +127,5 @@ main() {
   echo "Checked and ready: $tag ($commit). Now run: docker compose up -d --pull never"
 }
 
-# Sourced by tests/verify-release.sh, which sets VERIFY_RELEASE_SOURCE to run only the functions.
 # main is a function so the shell has read the whole file before git replaces it.
-[ -n "${VERIFY_RELEASE_SOURCE:-}" ] || { main "$@"; exit; }
+{ main "$@"; exit; }

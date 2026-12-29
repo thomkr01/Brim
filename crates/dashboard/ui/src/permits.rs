@@ -27,6 +27,8 @@ pub fn Permits(guild: String) -> impl IntoView {
     let dc = RwSignal::new(json!({}));
     let catalog = RwSignal::new(json!([]));
     let version = RwSignal::new(0i64);
+    // The stored permits of that version.
+    let seen = StoredValue::new(Value::Null);
     let msg = Msg::default();
     let need = step_up();
     let open = RwSignal::new(None::<i32>); // permit being edited
@@ -49,6 +51,7 @@ pub fn Permits(guild: String) -> impl IntoView {
                 // Old stored ranks may tie; the list order becomes the hierarchy from the first save.
                 let mut p = v["config"]["permits"].clone();
                 rank_by_order(&mut p);
+                seen.set_value(p.clone());
                 cfg.set(p.clone());
                 orig.set(p);
             }
@@ -57,6 +60,16 @@ pub fn Permits(guild: String) -> impl IntoView {
         match api("GET", "/api/permit-catalog", None).await {
             Ok(v) => catalog.set(v),
             Err(e) => msg.err(format!("The list of permits could not be loaded. Reload the page: {e}")),
+        }
+    });
+    let side = use_context::<crate::modules::Cfg>();
+    crate::modules::on_new_config(move || {
+        let Some(c) = side.map(|s| s.0.get_untracked()) else {
+            return;
+        };
+        let held = version.get_untracked();
+        if let Some(v) = seen.try_update_value(|seen| follow(&c, held, seen)).flatten() {
+            version.set(v);
         }
     });
     let access = expect_context::<Access>();
@@ -301,6 +314,24 @@ fn rank_by_order(c: &mut Value) {
     }
 }
 
+/// The version a page of permits takes from a newer config `c`: a switch in the menu saves a version that
+/// leaves the permits alone, and the next Save must not be refused for it. `seen` is the stored permits of
+/// the page's version `held`; other permits are another person's save, which the next Save must meet.
+fn follow(c: &Value, held: i64, seen: &mut Value) -> Option<i64> {
+    let v = c["version"].as_i64()?;
+    let mut now = c["config"]["permits"].clone();
+    if now.is_null() {
+        return None;
+    }
+    rank_by_order(&mut now);
+    // The page's own save: this is how the server stored it.
+    if v == held {
+        *seen = now;
+        return None;
+    }
+    crate::same::same(seen, &now).then_some(v)
+}
+
 /// Focuses permit row `i` once the rebuilt list is in (by place, so two permits with one name still work).
 fn focus_row(i: usize) {
     use wasm_bindgen::JsCast;
@@ -353,6 +384,18 @@ mod order_tests {
         assert_eq!(c["custom"][2]["rank"], 0);
         move_permit(&mut c, 0, 3);
         assert_eq!(c["custom"][0]["name"], "C", "out of range: no move");
+    }
+
+    #[test]
+    fn a_module_switch_is_followed_and_a_permit_change_is_not() {
+        let config = |v: i64, members: &[&str]| json!({"version": v, "config": {"permits": {"custom": [{"name": "A", "members": members}]}}});
+        let mut seen = config(1, &["1"])["config"]["permits"].clone();
+        rank_by_order(&mut seen);
+        assert_eq!(follow(&config(2, &["1"]), 1, &mut seen), Some(2));
+        assert_eq!(follow(&config(3, &["1", "2"]), 2, &mut seen), None);
+        // After the page's own save, its version holds what the server stored.
+        assert_eq!(follow(&config(4, &["3"]), 4, &mut seen), None);
+        assert_eq!(follow(&config(5, &["3"]), 4, &mut seen), Some(5));
     }
 }
 

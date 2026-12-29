@@ -39,13 +39,10 @@ pub fn Publish(guild: String, saved: RwSignal<u32>) -> impl IntoView {
     // Panel messages outside the public ticket channel, offered for deletion once it exists.
     let others = RwSignal::new(Vec::<(String, String)>::new());
     let g = StoredValue::new(guild);
-    let path = g.get_value();
-    spawn_local(async move {
-        match api("GET", &format!("/api/guilds/{path}/discord"), None).await {
-            Ok(d) => dc.set(d),
-            Err(e) => msg.err(format!("{}: {e}", crate::form::NAMES_FAILED)),
-        }
-    });
+    let names = move || crate::form::load_discord(g.get_value(), dc, move |e| msg.err(e));
+    names();
+    // Turning Tickets on makes channels.
+    crate::modules::on_new_config(names);
     // The saved panels, read again after each save: only enabled ones can be posted.
     Effect::new(move || {
         saved.track();

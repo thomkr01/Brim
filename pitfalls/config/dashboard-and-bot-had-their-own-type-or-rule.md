@@ -49,7 +49,15 @@ The bot takes `alt_ban_action` for a match with a banned member; the verify page
 
 The check wrote its own rule for "the golden channel runs" and kept a Moderation test from an older version. The bot no longer stops the golden channel when Moderation is off, so the check reported the channel's own access as a way around a lock. *Avoid:* every place that asks whether a section runs uses `overview::on`, the one rule from its switch and `sections::module_of`; never a copy with module keys typed in. *Check:* the test `golden_channel_is_checked_against_its_layout` in `crates/dashboard/src/lockdown.rs` holds Moderation off and Protection off; `grep -n '\["modules"\]' crates/dashboard/src` shows each place that reads a module key by hand.
 
+### The settings command saved what a dashboard save refuses.
+
+The dashboard got two new checks (which roles Brim may give to members, and one channel for both verification and quarantine) and the settings command in Discord did not. A verified role with Ban Members was saved and then given to nobody. *Avoid:* a new refusal of a save is made for the command too: ask `give_role::allowed`, or put the rule in `brim_core` and call it in `save_with`. Test: `refuses_what_a_dashboard_save_refuses`.
+
 ### The timeout command stored an inverse that no revert could read.
 
 It wrote `{"op":"untimeout"}` as JSON by hand, and `Inverse` had no such variant, so Revert failed with "unknown variant".
 *Avoid:* every written op is a variant; test `every_written_inverse_is_known` reads the sources.
+
+### Verification counted as on while its module was off
+
+With Server Joins off, the Overview, the website forms and the verify page read the stored `verification.enabled` and acted as if verification ran, so members were refused as unverified with nothing to verify them. *Avoid:* ask `overview::on` whether a part runs. Test: `no_member_is_unverified_while_server_joins_is_off`, `verification_in_an_off_module_has_no_rows`.

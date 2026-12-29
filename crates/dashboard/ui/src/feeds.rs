@@ -272,7 +272,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                 Ok(v) => {
                     max.set(v["max"].as_u64().unwrap_or(10) as usize);
                     gone.set(v["gone"].as_array().cloned().unwrap_or_default());
-                    failed.set(None);
+                    crate::common::read_ok(failed);
                     feeds.set(Some(v["feeds"].as_array().cloned().unwrap_or_default()))
                 }
                 Err(e) => {
@@ -423,11 +423,10 @@ pub fn Feeds(guild: String) -> impl IntoView {
                     }
                     match r {
                         Ok(v) => setup.set(Some(v)),
-                        Err(e) => {
-                            msg.refused(e);
-                            load()
-                        }
+                        Err(e) => msg.refused(e),
                     }
+                    // A new secret also clears the refusal on the feed's row.
+                    load()
                 })
             },
         )

@@ -421,7 +421,13 @@ async fn on_roles(app: &App, e: &AuditLogEntry) -> Result<()> {
             .await?
             .is_none()
     {
-        super::limit::waits_no_more(&app.pool, gid, target).await?;
+        // With no join quarantine, the wait tells that this hand is their pass.
+        if super::limit::waits_no_more(&app.pool, gid, target).await? {
+            match async { anyhow::Ok(app.http.user(target).await?.model().await?) }.await {
+                Ok(u) => super::passed(app, gid, v, &u).await,
+                Err(e) => tracing::warn!(?e, %gid, "reading a member verified by hand failed"),
+            }
+        }
         // The hand verification stands: nothing below takes the role back from this actor.
         super::give_held_back(app, gid, target).await;
     }

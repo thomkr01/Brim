@@ -49,7 +49,7 @@ pub async fn commit(
             &mut **tx,
             guild,
             user,
-            "**A protection was turned off**",
+            brim_core::protect::TURNED_OFF,
             &action,
         )
         .await

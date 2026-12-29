@@ -8,6 +8,10 @@ Seen: restore and undo.
 
 ## Cases
 
+### A backup lost the webhook picture of its messages
+
+The cleanup of uploaded pictures looked at the saved messages only, so it deleted the webhook picture that a stored backup still named, and a load brought the message back with a dead link. *Avoid:* a cleanup asks every place that can bring the item back. Pictures that only backups name have their own bound and no place in the upload limit. Test: `a_picture_of_a_backup_stays_and_takes_no_place`.
+
 ### A deleted object came back only from the newest backup.
 
 `backup::recreate` read only `latest`, so a backup that missed the object (taken mid-nuke, or after a delete not logged in time) made it unrecoverable, and the auto backup could run during a nuke or panic and save the damage as the newest image.

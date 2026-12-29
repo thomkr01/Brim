@@ -555,6 +555,46 @@ pub async fn record_post(
     Ok(())
 }
 
+/// The bot's job for a posted message: its reactions, and with `edit` the message itself.
+pub const POST_JOB: &str = "rr_react";
+
+/// Queues the edit of each posted message that names one of `ids` (roles or channels made again):
+/// the options of a drop-down menu hold role ids.
+pub async fn redraw(pool: &PgPool, guild: i64, ids: &[u64]) -> sqlx::Result<()> {
+    let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+    sqlx::query(
+        "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
+         SELECT $1, $2, jsonb_build_object('post', p.id, 'drop', '[]'::jsonb, 'edit', true), now()
+         FROM reaction_posts p
+         WHERE p.guild_id = $1 AND p.message_id IS NOT NULL AND NOT p.gone
+           AND EXISTS (SELECT 1 FROM unnest($3::text[]) n
+             WHERE strpos(p.menus::text, n) > 0 OR strpos(coalesce(p.message,
+               (SELECT message FROM bot_messages WHERE guild_id = $1 AND key = 'rr.post'))::text, n) > 0)",
+    )
+    .bind(guild)
+    .bind(POST_JOB)
+    .bind(ids)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The post as Discord gets it, with its own text, else the server's.
+pub async fn body(
+    pool: &PgPool,
+    guild: i64,
+    own: Option<&Value>,
+    menus: &[Menu],
+) -> sqlx::Result<Value> {
+    let saved: Option<Value> = sqlx::query_scalar(
+        "SELECT message FROM bot_messages WHERE guild_id = $1 AND key = 'rr.post'",
+    )
+    .bind(guild)
+    .fetch_optional(pool)
+    .await?;
+    Ok(post_message(own.or(saved.as_ref()), menus))
+}
+
 /// A post that somebody deleted in Discord (a delete event names the message).
 pub async fn mark_gone(pool: &PgPool, guild: i64, messages: &[i64]) -> Result<()> {
     sqlx::query(

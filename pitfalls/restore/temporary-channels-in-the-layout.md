@@ -8,6 +8,10 @@ Seen: Channel Setup and Auto Setup, dashboard server, restore and undo.
 
 ## Cases
 
+### A Fix that failed part way left its changes out of the saved layout
+
+An Overview Fix, a Lockdown Fix or a setup that Discord refused part way did not put its successful writes into the saved layout, so Channel Setup listed them as made in Discord. *Avoid:* call `layout::record_own` before the error of the write or of the save returns. Test: `a_fix_that_fails_part_way_is_taken_into_the_saved_layout`.
+
 ### A push's layout version was read after the push.
 
 `after_push` read the newest version once Discord was done, so an Owner's "Save again" became the base: the new channel was added twice and the "layout changed during the push" guard never fired. *Avoid:* read the base version at the start, inside the lock, and write with `HAVING max(version) = <that version>` (`layout::record`); a mismatch skips the write and says so. A push saves no version with a serious problem the saved layout did not have (`blocking` on both, compared by check id).

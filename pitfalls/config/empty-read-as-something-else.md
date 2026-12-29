@@ -1,6 +1,6 @@
 # An empty, null or missing setting was read in two ways
 
-When: You read or save a setting that can be blank, null or missing.
+When: You read or save a setting, or a row, that can be blank, null or missing.
 Do: Blank means the default, in the bot, the dashboard, MCP and the preview. The schema default equals the Rust `Default`. A feature that can be off has its own switch, not an empty number.
 Why: Each reader chose its own meaning for "nothing".
 Check: none for the whole kind, because each test covers one case. The cases name their tests.
@@ -29,6 +29,10 @@ Overview's switches guessed their own defaults and showed Anti Nuke and Join Rai
 
 The form saves an emptied field as its default, or `null` without one. Join Raid's `id_margin_ms` is a plain `i64`, so emptying it made every save fail. `schema::tests::number_fields_without_default_accept_null` checks every field, and `one_field_alone_deserializes` checks every section loads with one field set. Stepping an optional field back to 0 empties it: Join Raid's ID flag at 0 would flag every joiner in a raid. *Avoid:* give a page whose main action is a write `need(level)` in `access::page`, or disable the button with `Access::rank`.
 
+### A read of one row that was not there answered a database error.
+
+The MCP `case` and `guild_config` tools read a row with `fetch_one`, so a case or version that does not exist gave the error "no rows returned" and the null check after it never ran. *Avoid:* a query with no aggregate can give no row: read it with `fetch_optional`. Test: `read_only_role_and_tools`.
+
 ### A section struct without `#[serde(default)]` breaks the first save.
 
 `RaidCfg` had required fields, so turning Join Raid on for a server that never saved it was refused ("missing field `suspicious_only`"). *Avoid:* a config struct with a `Default` impl gets `#[serde(default)]` on the struct.
@@ -48,6 +52,10 @@ The dashboard API, import and MCP saved `""` or `" !"`; with `""`, `strip_prefix
 ### An empty settings field did not say what Brim does, and some showed less than the bot ran.
 
 A duration with no value showed "0 seconds". Empty number and text boxes had no hint. The appeal form showed no question while the bot asked "Appeal Message". Root cause: the schema defaults were written by hand next to the bot's own `Default`, and nothing compared the two. *Avoid:* a field without a schema default must read in the bot exactly as nothing saved, else give it the bot's value with `dv` from the bot's type. A text or number field that may be empty gets its grey hint with `em` (what Brim does then: "Off", "Never", the default text from its one constant). The shared `Field` shows the hint inside the box and in the duration chip, and an emptied list with a default goes back to it. Check: `schema::tests::an_empty_field_is_what_the_bot_runs_with_nothing_saved` (reads each empty field through the bot's types, `api::as_bot_reads`) and `every_empty_field_has_a_hint`.
+
+### An MCP save without a channel cleared the channel
+
+`Save.channel` was a plain option, so an MCP `embed_save` that changed only the text saved the message with no channel. *Avoid:* a field that a client may leave out tells a missing key from a null (`some_value`). Test: `a_save_without_a_channel_keeps_the_stored_one`.
 
 ### The MCP DM showed `"pings": null` for a save that keeps @everyone.
 

@@ -331,6 +331,25 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+        // A message they posted with /tag, one of staff, and a nuke that quarantined them.
+        sqlx::query(
+            "WITH e AS (INSERT INTO embeds (guild_id, name, updated_by, message) VALUES ($1, 'Rules', 1, '{}') RETURNING id)
+             INSERT INTO message_sends (embed_id, guild_id, channel_id, body, sent_by, detail)
+             SELECT id, $1, 1, '{}'::jsonb, x.u, x.d FROM e, (VALUES
+                 ($2::bigint, 'Sent by me with /tag rules'), ($3::bigint, 'Sent by other with /tag rules')) x (u, d)",
+        )
+        .bind(g)
+        .bind(me)
+        .bind(other)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO nuke_incidents (guild_id, case_id, data) VALUES ($1, 'c', $2)")
+            .bind(g)
+            .bind(json!({"quarantined": [me, other], "fragments": {me.to_string(): 2}}))
+            .execute(pool)
+            .await
+            .unwrap();
         let data = collect(pool, me).await.unwrap();
         assert_eq!(data["profile_snapshot.user_id"][0]["username"], "me");
         let case = &data["cases.user_id"][0];
@@ -381,7 +400,32 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(old["tickets"]["blocked"][0], "0");
+        let sent: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT sent_by, detail FROM message_sends WHERE guild_id = $1 ORDER BY sent_by",
+        )
+        .bind(g)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            sent,
+            [
+                (0, "Sent with /tag rules".to_string()),
+                (other, "Sent by other with /tag rules".to_string())
+            ]
+        );
+        let nuke: Value = sqlx::query_scalar("SELECT data FROM nuke_incidents WHERE guild_id = $1")
+            .bind(g)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            nuke,
+            json!({"quarantined": [0, other], "fragments": {"0": 2}})
+        );
         for q in [
+            "DELETE FROM embeds WHERE guild_id = $1",
+            "DELETE FROM nuke_incidents WHERE guild_id = $1",
             "DELETE FROM cases WHERE guild_id = $1",
             "DELETE FROM report_blacklist WHERE guild_id = $1",
             "DELETE FROM guild_config WHERE guild_id = $1",

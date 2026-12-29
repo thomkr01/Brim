@@ -138,15 +138,16 @@ fn edited(t: &[Value], d: &Value) -> Vec<Value> {
     let mut t = t.to_vec();
     for (id, it) in d["items"].as_object().into_iter().flatten() {
         let at = t.iter().position(|n| n["id"] == id.as_str()).or_else(|| {
-            it["kind"].is_u64().then(|| {
+            // A new one that is deleted again is in no list.
+            (it["kind"].is_u64() && it["delete"] != true).then(|| {
                 t.push(json!({"id": id, "name": it["name"], "kind": it["kind"], "parent": null}));
                 t.len() - 1
             })
         });
         let Some(row) = at.map(|i| &mut t[i]) else { continue };
-        for key in ["parent", "position"] {
+        for (key, as_key) in [("parent", "parent"), ("position", "position"), ("delete", "deleted")] {
             if let Some(v) = it.get(key) {
-                row[key] = v.clone();
+                row[as_key] = v.clone();
             }
         }
     }
@@ -221,8 +222,11 @@ fn on_grip(e: &web_sys::PointerEvent) -> bool {
         .is_some_and(|t| t.closest(".grip").ok().flatten().is_some())
 }
 
-/// Puts `id` at index `at` among the siblings in `parent` and renumbers the ones that moved.
-fn place(d: &mut Value, t: &[Value], id: &str, parent_id: Option<String>, at: usize) {
+// The screen can be one edit behind the draft, so a move names the rows above its place, not an index.
+
+/// Puts `id` among the siblings in `parent`, after the nearest row of `above` (on screen, top to bottom)
+/// that is in that list, else first. Renumbers the ones that moved.
+fn place(d: &mut Value, t: &[Value], id: &str, parent_id: Option<String>, above: &[String]) {
     let t = &edited(t, d);
     // A temporary channel never moves (the server drops such a move too).
     let Some(n) = find(t, id).filter(|n| n["temp"].is_null()) else {
@@ -231,7 +235,8 @@ fn place(d: &mut Value, t: &[Value], id: &str, parent_id: Option<String>, at: us
     let cat = is_cat(n);
     let mut list = siblings(t, parent_id.as_deref(), cat);
     list.retain(|x| x != id);
-    list.insert(at.min(list.len()), id.to_string());
+    let at = above.iter().rev().find_map(|a| list.iter().position(|x| x == a));
+    list.insert(at.map_or(0, |i| i + 1), id.to_string());
     list.sort_by_key(|x| find(t, x).is_some_and(is_voice));
     if !cat && parent(t, n) != parent_id {
         item(d, id)["parent"] = json!(parent_id);
@@ -243,26 +248,34 @@ fn place(d: &mut Value, t: &[Value], id: &str, parent_id: Option<String>, at: us
     }
 }
 
+/// The rows above the place of `id` after one press of Move up or Move down in its list.
+fn stepped(list: &[String], id: &str, down: bool) -> Vec<String> {
+    let at = list.iter().position(|x| x == id).unwrap_or(0);
+    let rest: Vec<String> = list.iter().filter(|x| *x != id).cloned().collect();
+    let n = if down { at + 1 } else { at.saturating_sub(1) };
+    rest[..n.min(rest.len())].to_vec()
+}
+
 /// Where a row dropped between two rows of the tree goes. `from`, `prev` and `next` are places in the tree's order:
 /// `prev` is the row right above the drop. A channel goes after `prev` in its category (first in it right after the
 /// category's row, last in the category above when dropped under its last channel); a category goes before the
-/// category of `next`, or last. None when it may not go there (a deleted category takes nothing).
+/// category of `next`, or last. The answer is its category and the rows above it there (for [`place`]).
+/// None when it may not go there (a deleted category takes nothing).
 fn landing_place(
     t: &[Value],
     from: usize,
     prev: Option<usize>,
     next: Option<usize>,
-) -> Option<(Option<String>, usize)> {
+) -> Option<(Option<String>, Vec<String>)> {
     let d = t.get(from)?;
     let dragged = s(&d["id"]);
     if is_cat(d) {
-        let cats = |end: usize| {
-            t[..end]
-                .iter()
-                .filter(|c| is_cat(c) && c["id"] != dragged.as_str())
-                .count()
-        };
-        return Some((None, cats(next.unwrap_or(t.len()).min(t.len()))));
+        let above = t[..next.unwrap_or(t.len()).min(t.len())]
+            .iter()
+            .filter(|c| is_cat(c) && c["id"] != dragged.as_str())
+            .map(|c| s(&c["id"]))
+            .collect();
+        return Some((None, above));
     }
     let p = prev.and_then(|p| t.get(p));
     let parent_id = p.and_then(|p| {
@@ -275,7 +288,7 @@ fn landing_place(
     if parent_id.as_deref().is_some_and(|c| gone(t, c)) {
         return None;
     }
-    let at = prev.map_or(0, |p| {
+    let above = prev.map_or_else(Vec::new, |p| {
         t[..=p.min(t.len() - 1)]
             .iter()
             .filter(|r| {
@@ -284,9 +297,10 @@ fn landing_place(
                     && r["temp"].is_null()
                     && parent(t, r) == parent_id
             })
-            .count()
+            .map(|r| s(&r["id"]))
+            .collect()
     });
-    Some((parent_id, at))
+    Some((parent_id, above))
 }
 
 /// Applies an issue's fix to the draft: `{strip: target}` adds the target to the item's strip list,
@@ -623,7 +637,8 @@ fn grid_view(
 struct MoveAsk {
     id: String,
     parent: Option<String>,
-    at: usize,
+    /// The rows above its place there (see `place`).
+    above: Vec<String>,
     /// How open the channel is now, and the new category.
     from: u8,
     to: u8,
@@ -884,26 +899,26 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             }
         })
     };
-    let move_to = move |id: String, parent_id: Option<String>, at: usize| {
-        edit(&move |d: &mut Value, t: &[Value]| place(d, t, &id, parent_id.clone(), at))
+    let move_to = move |id: String, parent_id: Option<String>, above: Vec<String>| {
+        edit(&move |d: &mut Value, t: &[Value]| place(d, t, &id, parent_id.clone(), &above))
     };
     // Into another category: ask what happens to the permissions unless both levels are the same.
     let moving = RwSignal::new(None::<MoveAsk>);
-    let ask_move = move |id: String, parent_id: Option<String>, at: usize| {
+    let ask_move = move |id: String, parent_id: Option<String>, above: Vec<String>| {
         let t = tree.get_untracked();
         let Some(n) = find(&t, &id) else { return };
         let cat = parent_id.as_deref().and_then(|p| find(&t, p));
         // A new channel always takes its category's permissions: nothing to ask.
         let (Some(c), false, false) = (cat, is_cat(n), n["new"] == true) else {
-            return move_to(id, parent_id, at);
+            return move_to(id, parent_id, above);
         };
         if parent(&t, n) == parent_id {
-            return move_to(id, parent_id, at);
+            return move_to(id, parent_id, above);
         }
         let m = MoveAsk {
             id: id.clone(),
             parent: parent_id.clone(),
-            at,
+            above: above.clone(),
             from: openness(n),
             to: openness(c),
             fixed: n["fixed"].as_str().map(String::from),
@@ -917,7 +932,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         };
         if m.fixed.is_none() && m.from == m.to && (m.from != 2 || roles(n) == roles(c)) {
             return edit(&move |d: &mut Value, t: &[Value]| {
-                place(d, t, &id, parent_id.clone(), at);
+                place(d, t, &id, parent_id.clone(), &above);
                 if let Some(o) = item(d, &id).as_object_mut() {
                     o.remove("keep");
                 }
@@ -931,7 +946,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         };
         moving.set(None);
         edit(&move |d: &mut Value, t: &[Value]| {
-            place(d, t, &m.id, m.parent.clone(), m.at);
+            place(d, t, &m.id, m.parent.clone(), &m.above);
             let it = item(d, &m.id);
             it["keep"] = json!(keep);
             it["reset"] = json!(!keep);
@@ -1037,9 +1052,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
 
     // A drop between two rows: the places are the rows' places in the tree.
     let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| {
-        if let Some((p, at)) = landing_place(&tree.get_untracked(), l.from, l.prev, l.next) {
+        if let Some((p, above)) = landing_place(&tree.get_untracked(), l.from, l.prev, l.next) {
             if let Some(d) = tree.get_untracked().get(l.from).map(|n| s(&n["id"])) {
-                ask_move(d, p, at)
+                ask_move(d, p, above)
             }
         }
     }));
@@ -1076,7 +1091,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         let ticket = temp.is_some();
         let step = move |id: String, p: Option<String>, down: bool| {
             if !ticket && ((down && at < last) || (!down && at > 0)) {
-                move_to(id, p, if down { at + 1 } else { at - 1 });
+                let list = siblings(&tree.get_untracked(), p.as_deref(), cat);
+                let above = stepped(&list, &id, down);
+                move_to(id, p, above);
                 // The tree is rebuilt: the moved row gets the focus back, for the next Alt+Arrow.
                 refocus(".cs-grid", rl.get_value());
             }
@@ -1108,8 +1125,8 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                             // A cancelled move does not rebuild the row, so the box shows the current category again; a done one does.
                             if v == pv.clone().unwrap_or_default() { return }
                             let np = (!v.is_empty()).then_some(v);
-                            let at = siblings(&tree.get_untracked(), np.as_deref(), false).len();
-                            ask_move(m3.clone(), np, at)
+                            let above = siblings(&tree.get_untracked(), np.as_deref(), false);
+                            ask_move(m3.clone(), np, above)
                         }) /></label> }
                 })}
                 <button on:click=move |e| { close(&e); set_delete(m5.clone(), true) }>"Delete"</button>
@@ -1711,8 +1728,9 @@ mod tests {
         let t: Vec<Value> = (0..).zip(["a", "b", "c", "d"]).map(|(i, id)| row(id, i)).collect();
         let mut d = json!({"items": {}});
         // Both to the end, one after the other.
-        place(&mut d, &t, "a", None, 3);
-        place(&mut d, &t, "b", None, 3);
+        let ids = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        place(&mut d, &t, "a", None, &ids(&["b", "c", "d"]));
+        place(&mut d, &t, "b", None, &ids(&["c", "d", "a"]));
         assert_eq!(siblings(&edited(&t, &d), None, false), ["c", "d", "a", "b"]);
         for (id, at) in [("c", 0), ("d", 1), ("a", 2), ("b", 3)] {
             assert_eq!(d["items"][id]["position"], at, "{id}");
@@ -1720,6 +1738,40 @@ mod tests {
         // A channel made just now is in the list for the next one.
         d["items"]["new-1"] = json!({"kind": 0, "name": "n", "parent": null, "position": 4});
         assert_eq!(siblings(&edited(&t, &d), None, false).len(), 5);
+    }
+
+    #[test]
+    fn a_deleted_new_channel_stays_out_of_the_list() {
+        let t = tree();
+        let d = json!({"items": {
+            "new-1": {"kind": 4, "name": "n", "parent": null, "position": 2, "delete": true},
+            "new-2": {"kind": 0, "name": "n", "parent": "c1", "position": 2, "delete": true},
+            "c2": {"delete": true},
+        }});
+        let e = edited(&t, &d);
+        assert_eq!(siblings(&e, None, true), ["c1", "c2"]);
+        assert_eq!(siblings(&e, Some("c1"), false), ["a", "b"]);
+        // A category that is deleted just now takes no new channel.
+        assert!(gone(&e, "c2"));
+    }
+
+    #[test]
+    fn a_drag_on_the_old_screen_goes_below_the_row_it_was_dropped_under() {
+        let row = |id: &str, at: u64| json!({"id": id, "name": id, "kind": 0, "parent": null, "position": at});
+        let t: Vec<Value> = (0..).zip(["a", "b", "c", "d"]).map(|(i, id)| row(id, i)).collect();
+        let mut d = json!({"items": {}});
+        // "a" goes to the end. Before the answer the screen still shows a b c d.
+        let all: Vec<String> = ["b", "c", "d"].map(String::from).into();
+        place(&mut d, &t, "a", None, &all);
+        let (p, above) = landing_place(&t, 2, Some(0), Some(1)).unwrap();
+        place(&mut d, &t, "c", p, &above);
+        assert_eq!(siblings(&edited(&t, &d), None, false), ["b", "d", "a", "c"]);
+        // Move down one press: below the row that is under it on screen.
+        let screen = siblings(&t, None, false);
+        assert_eq!(stepped(&screen, "c", true), ["a", "b", "d"]);
+        assert_eq!(stepped(&screen, "c", false), ["a"]);
+        place(&mut d, &t, "c", None, &stepped(&screen, "c", true));
+        assert_eq!(siblings(&edited(&t, &d), None, false), ["b", "d", "c", "a"]);
     }
 
     #[test]
@@ -1763,7 +1815,7 @@ mod tests {
         let m = |from, to, fixed: Option<&str>| MoveAsk {
             id: "1".into(),
             parent: None,
-            at: 0,
+            above: vec![],
             from,
             to,
             fixed: fixed.map(String::from),
@@ -1805,6 +1857,12 @@ mod tests {
         .unwrap()
     }
 
+    /// What `landing_place` answers: the category ("" for none) and the rows above.
+    fn at(parent: &str, above: &[&str]) -> Option<(Option<String>, Vec<String>)> {
+        let parent = (!parent.is_empty()).then(|| parent.to_string());
+        Some((parent, above.iter().map(|x| x.to_string()).collect()))
+    }
+
     #[test]
     fn siblings_follow_the_tree_and_treat_a_missing_category_as_none() {
         assert_eq!(siblings(&tree(), None, false), ["r", "o"]);
@@ -1818,16 +1876,13 @@ mod tests {
         t.push(json!({"id": "tk", "name": "ticket-1", "kind": 0, "parent": "c1", "position": 2, "temp": "Ticket"}));
         assert_eq!(siblings(&t, Some("c1"), false), ["a", "b"]);
         // Dropped under the ticket's row it goes last among the ones that are not temporary.
-        assert_eq!(
-            landing_place(&t, 0, Some(7), None),
-            Some((Some("c1".into()), 2))
-        );
+        assert_eq!(landing_place(&t, 0, Some(7), None), at("c1", &["a", "b"]));
         let mut d = json!({"items": {}});
-        place(&mut d, &t, "b", Some("c1".into()), 0);
+        place(&mut d, &t, "b", Some("c1".into()), &[]);
         assert!(d["items"].get("tk").is_none());
         // Moving the ticket row itself (Alt+Arrow, long press) changes nothing.
         let mut d = json!({"items": {}});
-        place(&mut d, &t, "tk", Some("c1".into()), 0);
+        place(&mut d, &t, "tk", Some("c1".into()), &[]);
         assert_eq!(d, json!({"items": {}}));
     }
 
@@ -1835,33 +1890,24 @@ mod tests {
     fn place_and_drop_renumber_only_what_moved() {
         let t = tree();
         let mut d = json!({"items": {}});
-        place(&mut d, &t, "b", Some("c1".into()), 0);
+        place(&mut d, &t, "b", Some("c1".into()), &[]);
         assert_eq!(d["items"]["b"]["position"], 0);
         assert_eq!(d["items"]["a"]["position"], 1);
         assert!(d["items"]["b"].get("parent").is_none());
         // A channel dropped right under a category's row goes first in it and changes parent.
-        assert_eq!(
-            landing_place(&t, 0, Some(5), Some(6)),
-            Some((Some("c2".into()), 0))
-        );
+        assert_eq!(landing_place(&t, 0, Some(5), Some(6)), at("c2", &[]));
         let mut d = json!({});
-        place(&mut d, &t, "r", Some("c2".into()), 0);
+        place(&mut d, &t, "r", Some("c2".into()), &[]);
         assert_eq!(d["items"]["r"]["parent"], "c2");
         assert_eq!(d["items"]["v"]["position"], 1);
         // A category dropped before the first category goes first; after the last it goes last.
-        assert_eq!(landing_place(&t, 5, Some(1), Some(2)), Some((None, 0)));
-        assert_eq!(landing_place(&t, 2, Some(6), None), Some((None, 1)));
+        assert_eq!(landing_place(&t, 5, Some(1), Some(2)), at("", &[]));
+        assert_eq!(landing_place(&t, 2, Some(6), None), at("", &["c2"]));
         // A channel dropped under the last channel of a category stays in that category.
-        assert_eq!(
-            landing_place(&t, 0, Some(4), Some(5)),
-            Some((Some("c1".into()), 2))
-        );
-        assert_eq!(
-            landing_place(&t, 4, Some(2), Some(3)),
-            Some((Some("c1".into()), 0))
-        );
+        assert_eq!(landing_place(&t, 0, Some(4), Some(5)), at("c1", &["a", "b"]));
+        assert_eq!(landing_place(&t, 4, Some(2), Some(3)), at("c1", &[]));
         // Above everything it is loose and first.
-        assert_eq!(landing_place(&t, 4, None, Some(0)), Some((None, 0)));
+        assert_eq!(landing_place(&t, 4, None, Some(0)), at("", &[]));
     }
 
     #[test]
@@ -1890,12 +1936,13 @@ mod tests {
         assert_eq!(siblings(&t, Some("c1"), false), ["a", "b", "w"]);
         // Put after the voice channel, a text channel still sorts above it.
         let mut d = json!({"items": {}});
-        place(&mut d, &t, "r", Some("c1".into()), 3);
+        let above: Vec<String> = ["a", "b", "w"].map(String::from).into();
+        place(&mut d, &t, "r", Some("c1".into()), &above);
         assert_eq!(d["items"]["r"]["position"], 2);
         assert_eq!(d["items"]["w"]["position"], 3);
         // A voice channel moved up stays below the text ones.
         let mut d = json!({"items": {}});
-        place(&mut d, &t, "w", Some("c1".into()), 0);
+        place(&mut d, &t, "w", Some("c1".into()), &[]);
         assert_eq!(d["items"], json!({}));
         assert_eq!(landing_place(&t, 0, Some(8), None), None);
         assert_eq!(landing_place(&t, 0, Some(9), None), None);

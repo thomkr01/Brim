@@ -82,6 +82,20 @@ const FORMS: &[&str] = &[
 ];
 const MEMBERS: &[&str] = &["member_join", "member_leave"];
 
+impl Topic {
+    /// The kinds a card of this topic keeps. Two parts of Brim count moderation under kinds of
+    /// their own: an accepted appeal undoes, and the Raider List also quarantines.
+    pub fn kinds_for(&self, cause: Option<&str>) -> &'static [&'static str] {
+        match cause {
+            Some("appeal") if self.id == "moderation" => &["unban", "untimeout"],
+            Some("raider_list") if self.id == "moderation" => {
+                &["ban", "kick", "timeout", "warn", "quarantine"]
+            }
+            _ => self.kinds,
+        }
+    }
+}
+
 /// The topic list. The groups come first (an empty `kinds` is "All actions": every kind that
 /// is not a level), then every single kind.
 pub const TOPICS: &[Topic] = &[

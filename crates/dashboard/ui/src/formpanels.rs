@@ -34,7 +34,7 @@ pub fn Panels(
         spawn_local(async move {
             match api("GET", &base(), None).await {
                 Ok(v) => {
-                    failed.try_set(None);
+                    crate::common::read_ok(failed);
                     panels.try_set(Some(v));
                 }
                 Err(e) => read_failed(e, panels, failed, msg),

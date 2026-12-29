@@ -459,10 +459,11 @@ async fn send(
     one: &[Embed],
     frame: bool,
 ) -> Result<()> {
-    send_files(app, ch, text, one, frame, &[]).await
+    let sent = send_files(app, ch, text, one, frame, &[]).await?;
+    crate::cmdcfg::sent(app, ch, sent, false).await
 }
 
-/// [`send`] with files on the message.
+/// [`send`] with files on the message. It stays: "delete replies" is for what [`send`] posts.
 async fn send_files(
     app: &App,
     ch: Id<ChannelMarker>,
@@ -470,7 +471,7 @@ async fn send_files(
     one: &[Embed],
     frame: bool,
     files: &[Attachment],
-) -> Result<()> {
+) -> Result<twilight_http::Response<Message>> {
     let framed = if frame {
         crate::reply::command_reply(app, false, text, one).await
     } else {
@@ -482,10 +483,9 @@ async fn send_files(
     if let Some(to) = crate::cmdcfg::reply_to(ch) {
         post = post.reply(to).fail_if_not_exists(false);
     }
-    let sent = post
+    Ok(post
         .allowed_mentions(Some(&AllowedMentions::default()))
-        .await?;
-    crate::cmdcfg::sent(app, ch, sent, false).await
+        .await?)
 }
 
 /// Every prefix word the ticket commands answer.

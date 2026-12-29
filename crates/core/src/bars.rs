@@ -246,8 +246,8 @@ pub fn turned_off(before: &Value, after: &Value) -> Vec<&'static str> {
     if on(&was(before, &["antinuke", "enabled"])) && !on(&was(after, &["antinuke", "enabled"])) {
         out.push("Anti-nuke");
     }
-    let executors = |v: &Value| was(v, &["panic", "executors"]).as_u64().unwrap_or(0);
-    if executors(before) > 0 && executors(after) == 0 {
+    let panic = |v: &Value| crate::sections::part_on("panic", &v["panic"]);
+    if panic(before) && !panic(after) {
         out.push("Panic mode");
     }
     if on(&was(before, &["backups", "enabled"])) && !on(&was(after, &["backups", "enabled"])) {
@@ -406,6 +406,12 @@ mod tests {
         let auto = json!({"antinuke": {"enabled": true}, "panic": {"executors": 3}, "backups": {"enabled": true, "auto": false}});
         assert_eq!(turned_off(&on, &auto), vec!["Automatic backups"]);
         assert!(turned_off(&off, &on).is_empty());
+        // Panic Mode runs on heat alone too, and goes off when its last trigger does.
+        let heat = json!({"panic": {"executors": 0, "heat_algorithm": true}});
+        let both = json!({"panic": {"executors": 3, "heat_algorithm": true}});
+        let quiet = json!({"panic": {"executors": 0, "heat_algorithm": false}});
+        assert_eq!(turned_off(&heat, &quiet), vec!["Panic mode"]);
+        assert!(turned_off(&both, &heat).is_empty());
         let q = |v: Value| json!({"misc": v});
         assert_eq!(
             turned_off(

@@ -131,7 +131,7 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
             json!({
                 "key": d.key, "name": d.name, "group": d.group, "locked": d.locked,
                 "area": area.0, "sub": area.1,
-                "security": d.security, "plain_facts": d.strict(), "details": d.details() && d.vars.contains(&"text"),
+                "security": d.security, "wide": botmsg::BOT_WIDE.contains(&d.key.as_str()), "plain_facts": d.strict(), "details": d.details() && d.vars.contains(&"text"),
                 "vars": vars, "important": important, "instead": (!instead.is_empty()).then_some(instead), "default": botmsg::to_public(&d.key, &d.template),
                 "sent": botmsg::sent_part(&d.key),
                 "buttons": added.get(d.key.as_str()),

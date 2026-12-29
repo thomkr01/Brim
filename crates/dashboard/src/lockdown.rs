@@ -684,12 +684,10 @@ pub(crate) async fn fix(
     require(&st, &s, guild, Level::Admin, true).await?;
     crate::sections::not_protecting(&st, guild).await?;
     let b = b.map(|b| b.0).unwrap_or_default();
-    // Brim's own change, not "made in Discord": the saved layout takes it. The Overview row's Fix
-    // is recorded by its caller.
+    // Brim's own change, not "made in Discord": the saved layout takes it, also what a Fix that
+    // stopped part way changed. The Overview row's Fix is recorded by its caller.
     let (out, t) = crate::discord::recording(run_fixes(&st, &s, guild, &b)).await;
-    if out.is_ok() {
-        crate::layout::record_own(&st, guild, s.user_id, "Lockdown Fix issues", &t).await;
-    }
+    crate::layout::record_own(&st, guild, s.user_id, "Lockdown Fix issues", &t).await;
     out
 }
 

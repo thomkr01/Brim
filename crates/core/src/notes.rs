@@ -2,6 +2,10 @@
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
+/// The length of a note's text, in characters.
+pub const NOTE_MIN: usize = 5;
+pub const NOTE_MAX: usize = 500;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NoteAction {

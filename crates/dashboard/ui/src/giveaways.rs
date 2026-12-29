@@ -176,7 +176,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
             reading.set(false);
             match r {
                 Ok((v, old, left)) => {
-                    failed.set(None);
+                    crate::common::read_ok(failed);
                     more.set(left);
                     want.set_value(old.len());
                     // The same answer again draws nothing again.
@@ -192,6 +192,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         })
     };
     load();
+    crate::modules::on_new_config(load);
     crate::form::load_discord(g.get_value(), dc, move |e| msg.err(e));
     let plans_url = move || format!("/api/guilds/{}/giveaway-plans", g.get_value());
     // One action at a time; the list reads again after it.
@@ -755,7 +756,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         <PageTabs tabs=vec![Tab::state("giveaways", "Giveaways"), Tab::state("messages", "Messages"), Tab::state("settings", "Settings")]
             active=Signal::derive(move || tab.get().to_string()) on_pick=Callback::new(move |k| tab.set(k)) />
         {move || match tab.get() {
-            "settings" => view! { <Section guild=g1.clone() name="giveaways".to_string() on_save=Callback::new(move |_| load()) /> }.into_any(),
+            "settings" => view! { <Section guild=g1.clone() name="giveaways".to_string() /> }.into_any(),
             "messages" => view! { <crate::botmsgs::MessageSwitch guild=g2.clone() keys=vec![("giveaway.running", "Running"), ("giveaway.ended", "Ended"), ("giveaway.winners", "Winners post"), ("giveaway.winner_dm", "Winner DM")] /> }.into_any(),
             _ => view! { {list}{form_view}{people_view} }.into_any(),
         }}

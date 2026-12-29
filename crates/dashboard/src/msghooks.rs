@@ -23,6 +23,9 @@ use sha2::{Digest, Sha256};
 /// Upload size, stored pictures per server, and the size a picture is cut down to.
 const MAX_BYTES: usize = 1 << 20;
 const MAX_STORED: i64 = 50;
+/// Pictures that only stored backups still name are kept beside those, the newest ones first: they
+/// take no place of the limit above, and old backups cannot fill the database.
+const MAX_BACKUP_ONLY: i64 = 100;
 const SIDE: u32 = 512;
 
 pub fn routes() -> Router<AppState> {
@@ -180,10 +183,15 @@ async fn upload(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>, bod
         .execute(&mut *tx)
         .await?;
     gc(&mut tx, guild).await?;
-    let stored: i64 = sqlx::query_scalar("select count(*) from media where guild_id = $1")
-        .bind(guild)
-        .fetch_one(&mut *tx)
-        .await?;
+    // A picture kept only for a backup is no longer the server's to remove, so it is not counted.
+    let stored: i64 = sqlx::query_scalar(
+        "select count(*) from media m where guild_id = $1 and (added_at >= now() - interval '1 day'
+         or exists (select 1 from embeds e where e.guild_id = $1
+                    and strpos(e.webhook->>'avatar', '/media/' || m.token || '.png') > 0))",
+    )
+    .bind(guild)
+    .fetch_one(&mut *tx)
+    .await?;
     let known: bool = sqlx::query_scalar(
         "select exists(select 1 from media where guild_id = $1 and sha256 = $2)",
     )
@@ -210,15 +218,26 @@ async fn upload(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>, bod
     Ok(Json(json!({"url": media_url(&st, &token)})))
 }
 
-/// Drops this server's uploads that no saved message uses. A fresh upload gets a day to be saved
-/// into a message first.
+/// Drops this server's uploads that no saved message and no stored backup uses (a load brings the
+/// message back with its picture), and the oldest backup-only ones past [`MAX_BACKUP_ONLY`]. A fresh
+/// upload gets a day to be saved into a message first.
 pub(crate) async fn gc(c: &mut sqlx::PgConnection, guild: i64) -> Result<(), ApiError> {
     sqlx::query(
-        "delete from media m where guild_id = $1 and added_at < now() - interval '1 day'
-         and not exists (select 1 from embeds e where e.guild_id = $1
-                         and strpos(e.webhook->>'avatar', '/media/' || m.token || '.png') > 0)",
+        "with named as (
+             select distinct x->'webhook'->>'avatar' as url
+             from backups b, jsonb_array_elements(b.messages->'embeds') x where b.guild_id = $1),
+         spare as (
+             select m.token, n.kept, row_number() over (partition by n.kept order by m.added_at desc) as nth
+             from media m, lateral (select exists(select 1 from named
+                 where strpos(url, '/media/' || m.token || '.png') > 0) as kept) n
+             where m.guild_id = $1 and m.added_at < now() - interval '1 day'
+             and not exists (select 1 from embeds e where e.guild_id = $1
+                             and strpos(e.webhook->>'avatar', '/media/' || m.token || '.png') > 0))
+         delete from media where guild_id = $1
+             and token in (select token from spare where not kept or nth > $2)",
     )
     .bind(guild)
+    .bind(MAX_BACKUP_ONLY)
     .execute(c)
     .await?;
     Ok(())
@@ -382,6 +401,66 @@ pub(crate) async fn forget_unused(st: &AppState, guild: i64) -> Result<(), ApiEr
 
 #[cfg(test)]
 mod tests {
+    /// A backup keeps its messages' pictures, a limited number of them, and they take no place of
+    /// the upload limit.
+    #[tokio::test]
+    async fn a_picture_of_a_backup_stays_and_takes_no_place() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_953_500_000).await else {
+            return;
+        };
+        let db = st.db.clone();
+        let wipe = || async {
+            for t in ["media", "embeds", "backups"] {
+                let sql = format!("delete from {t} where guild_id = $1");
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(g)
+                    .execute(&db)
+                    .await
+                    .unwrap();
+            }
+        };
+        wipe().await;
+        // One more backup-only picture than is kept, the first one the oldest.
+        let tokens: Vec<String> = (0..=super::MAX_BACKUP_ONLY)
+            .map(|_| crate::auth::token())
+            .collect();
+        for (i, token) in tokens.iter().enumerate() {
+            sqlx::query("insert into media (guild_id, sha256, png, added_by, token, added_at) values ($1, $2, '\\x00', 7, $3, now() - interval '30 days' + make_interval(mins => $4))")
+                .bind(g).bind(token).bind(token).bind(i as i32).execute(&db).await.unwrap();
+        }
+        let messages: Vec<_> = tokens
+            .iter()
+            .map(|t| serde_json::json!({"webhook": {"avatar": format!("https://x/media/{t}.png")}}))
+            .collect();
+        sqlx::query("insert into backups (guild_id, image, messages) values ($1, '{}', $2)")
+            .bind(g)
+            .bind(serde_json::json!({ "embeds": messages }))
+            .execute(&db)
+            .await
+            .unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let body = axum::body::Body::from(png.into_inner());
+        let _ = super::upload(
+            axum::extract::State(st.clone()),
+            s,
+            axum::extract::Path(g),
+            body,
+        )
+        .await
+        .unwrap();
+        let left: Vec<String> = sqlx::query_scalar("select token from media where guild_id = $1")
+            .bind(g)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(left.len() as i64, super::MAX_BACKUP_ONLY + 1);
+        assert!(!left.contains(&tokens[0]) && left.contains(&tokens[1]));
+        wipe().await;
+    }
+
     /// security review: a picture is served by its random link (and an older one by its hash
     /// link), and a saved message that uses the link keeps it from the cleanup.
     #[tokio::test]

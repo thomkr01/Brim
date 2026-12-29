@@ -96,6 +96,24 @@ async fn dispatch(app: &Arc<App>, job: &Job) -> Result<()> {
         jobs::retry(&app.pool, job.id, 60, false).await?;
         return Err(crate::channel_push::Held.into());
     }
+    // The voice states come with the server's GuildCreate. Until then a temporary channel only
+    // looks empty. After a day without one the job ends: `temp_voice::restart` queues it again.
+    let needs_voice = [
+        brim_core::temp_voice::END_JOB,
+        brim_core::temp_voice::CLAIM_JOB,
+    ];
+    if needs_voice.contains(&job.kind.as_str())
+        && !app
+            .logger
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .knows_voice(gid)
+    {
+        if jobs::retry_free(&app.pool, job.id, 15, jobs::WALK_SECS, None).await? {
+            return Err(crate::channel_push::Held.into());
+        }
+        return Ok(());
+    }
     // Protection first: Edit in Discord ends when Brim starts to protect the server.
     // One UPDATE, its error only logged: it never holds the protection job back.
     // A lock of one channel is none (`protect::why`): asked for, or finished after a cut off try.
@@ -157,15 +175,8 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
                 .or_else(|| p["channel"].as_str()?.parse().ok());
             let kind = kind_from(p["kind"].as_str().unwrap_or_default(), channel)
                 .context("job payload has no valid lock kind")?;
-            let locked = lockdown::lock_job(
-                app,
-                gid,
-                kind,
-                p["duration_s"].as_i64(),
-                lockdown::For::Asked,
-            )
-            .await?;
-            lockdown::count(app, gid, "lockdown", "staff", locked.into());
+            let secs = p["duration_s"].as_i64();
+            lockdown::lock_job(app, gid, kind, secs, lockdown::For::Asked("staff")).await?;
         }
         // Timed unlocks name their lock; older jobs and the dashboard's lift everything.
         "unlock" => {
@@ -175,13 +186,13 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
                 return Ok(true);
             }
             let staff = which.is_none() || !job.payload["by"].is_null();
-            let n = match job.payload["left"] == true {
+            // A start that could not go on with a cut-off unlock counted it before the restart.
+            let timer = (job.payload["counted"] != true).then_some("timer");
+            match job.payload["left"] == true {
                 true => lockdown::unlock_left(app, gid, which.as_ref()).await?,
                 false if staff => lockdown::unlock_by_staff(app, gid, which.as_ref()).await?,
-                false => lockdown::unlock(app, gid, which.as_ref()).await?,
+                false => lockdown::unlock_for(app, gid, which.as_ref(), timer).await?,
             };
-            let by = if staff { "staff" } else { "timer" };
-            lockdown::count(app, gid, "unlock", by, n);
         }
         "timeout_renew" => {
             let until = job.payload["until_secs"]

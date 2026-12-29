@@ -150,6 +150,18 @@ fn advanced_on(v: &Value) -> usize {
     .count()
 }
 
+/// Takes into `d` and `sent` the values the server stores in another way than they were sent (it drops
+/// a passed close time, or closes the form), so that the next save does not send the old ones back. A
+/// value typed since the save stays.
+fn take_stored(d: &mut Value, sent: &mut Value, stored: &Value) {
+    for k in ["open", "opens_at", "closes_at"] {
+        if d[k] == sent[k] {
+            d[k] = stored[k].clone();
+        }
+        sent[k] = stored[k].clone();
+    }
+}
+
 /// Number of Discord pop-ups the questions need: five parts each.
 fn pages(v: &Value) -> usize {
     qs(v).len().div_ceil(5).max(1)
@@ -189,7 +201,7 @@ pub fn FormEditor(
         })
     };
     let save = move || {
-        let sent = d.get_untracked();
+        let mut sent = d.get_untracked();
         let setup = to_setup(&sent);
         let url = id
             .get_untracked()
@@ -197,6 +209,14 @@ pub fn FormEditor(
         busy.set(true);
         spawn_local(async move {
             let r = api("POST", &url, Some(setup)).await;
+            // The stored form, read while Save is still off.
+            let stored = match &r {
+                Ok(v) if !busy.is_disposed() => match v["id"].as_i64().or_else(|| id.get_untracked()) {
+                    Some(i) => Some(api("GET", &format!("{}/{i}", base()), None).await),
+                    None => None,
+                },
+                _ => None,
+            };
             if busy.is_disposed() {
                 return;
             }
@@ -205,6 +225,17 @@ pub fn FormEditor(
                 Ok(v) => {
                     if id.get_untracked().is_none() {
                         id.set(v["id"].as_i64());
+                    }
+                    match stored {
+                        Some(Ok(f)) => {
+                            let mut now = d.get_untracked();
+                            take_stored(&mut now, &mut sent, &draft(f["setup"].clone()));
+                            if d.with_untracked(|d| *d != now) {
+                                d.set(now);
+                            }
+                        }
+                        Some(Err(e)) => msg.err(e),
+                        None => {}
                     }
                     orig.set(sent);
                     msg.done("Saved.");
@@ -1070,6 +1101,24 @@ fn DmPreview(d: RwSignal<Value>, guild: String) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_save_does_not_send_back_a_passed_close_time() {
+        let mut sent = json!({"name": "a", "open": true, "opens_at": null, "closes_at": "2026-01-01T00:00:00Z"});
+        // Staff typed another name while the save ran.
+        let mut d = sent.clone();
+        d["name"] = json!("b");
+        let stored = json!({"name": "a", "open": true, "opens_at": null, "closes_at": null});
+        take_stored(&mut d, &mut sent, &stored);
+        assert_eq!(d, json!({"name": "b", "open": true, "opens_at": null, "closes_at": null}));
+        assert_eq!(sent, stored);
+        // A time picked while the save ran stays.
+        d["closes_at"] = json!("2027-01-01T00:00:00Z");
+        take_stored(&mut d, &mut sent, &stored);
+        d["closes_at"] = json!("2028-01-01T00:00:00Z");
+        take_stored(&mut d, &mut sent, &stored);
+        assert_eq!(d["closes_at"], "2028-01-01T00:00:00Z");
+    }
 
     #[test]
     fn a_removed_question_id_does_not_come_back() {

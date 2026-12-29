@@ -120,13 +120,6 @@ impl GuildInfo {
             fetched: Instant::now(),
         }
     }
-
-    /// [`brim_core::roles::unfit`] for a role of this guild.
-    pub fn unfit(&self, gid: Id<GuildMarker>, role: Id<RoleMarker>) -> Option<&'static str> {
-        let rank = self.roles.get(&role).copied().unwrap_or(0);
-        let managed = self.managed.contains(&role);
-        brim_core::roles::unfit(gid.get(), role.get(), managed, rank, self.bot_top)
-    }
 }
 
 impl App {

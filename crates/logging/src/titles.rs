@@ -122,6 +122,11 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
         "Message Builder Webhook Deleted",
         "Custom message webhook deleted",
     ),
+    (
+        "webhook",
+        "Message Builder Webhook Moved",
+        "Custom message webhook moved",
+    ),
     ("webhook", "Feed Webhook Deleted", "Feed webhook deleted"),
     ("webhook", "Feed Webhook Moved", "Feed webhook moved"),
     ("webhook", "Feed Broken", "Feed broken"),

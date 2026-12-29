@@ -123,6 +123,9 @@ pub async fn locked_channels(db: &PgPool, guild: i64) -> sqlx::Result<Vec<u64>> 
 /// "Do all these"). Payload `{by, alert, action}`.
 pub const OWNER_NOTICE_JOB: &str = "owner_notice";
 
+/// The notice when `bars::turned_off` finds something.
+pub const TURNED_OFF: &str = "**A protection was turned off**";
+
 /// Queues an [`OWNER_NOTICE_JOB`] in `db` (a transaction: it goes with the change it tells of).
 pub async fn queue_owner_notice<'e>(
     db: impl sqlx::PgExecutor<'e>,

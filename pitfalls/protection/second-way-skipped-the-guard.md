@@ -1,7 +1,7 @@
 # A second way to do a staff action skipped its guards
 
 When: You add a button, dashboard route, job or retry that does what a command already does.
-Do: Call the same gate as the command (`commands::gated`, `appeals::mod_lock_guard`, `target`) before the first change. A new route needs at least the permit perm of its page.
+Do: Call the same gate as the command (`commands::gated`, `appeals::mod_lock_guard`, `target`) before the first change, and the same work after it (counts, messages). A new route needs at least the permit perm of its page.
 Why: The guard stood in the first way in, not in the action.
 Check: none for the whole kind, because each test covers one case. The cases name their tests.
 Seen: Channel Setup and Auto Setup, joins and verification, panic mode and lockdown, restore and undo, web app.
@@ -51,6 +51,10 @@ The Raider List alert's Allow button wrote the allow straight away, while Ban, K
 The open module's On/Off switch in the sidebar (`modules::ModuleSwitch`) saves with the same `PUT /config/<section>` as the General page, so the server's access and 2FA rules apply. It sends the module's whole stored section with `enabled` flipped, never a partial object (the PUT replaces the section).
 
 *Avoid:* a new module switch uses `switch_section` and `ModuleSwitch`; never add a separate route. The switch sits inside the module's link, so its click calls `prevent_default` and `stop_propagation`, and the checkbox follows only the saved config. Turning off asks first (`ask` with `.danger`); the toast, busy flag and 2FA state live in `App`, because the nav is rebuilt when the config changes.
+
+### A verification by hand did not greet or count the member.
+
+`/verify` called `verify::grant`, which only gives the roles. A role given by hand reached `verify::self_grant` too late to see a first pass, since the member held the role already, and with no join quarantine it reached nothing. *Avoid:* every hand way ends in `verify::passed` for a member who had not passed. Test: `a_hand_verification_greets_and_counts`.
 
 ### An old `restore_roles` undo row skipped the add roles filters.
 

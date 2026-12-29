@@ -467,12 +467,12 @@ fn build() -> Vec<Def> {
         RED,
         &format!("{TIMEOUT} You were timed out by automod{{why}}{{note}}"),
     ));
-    out.push(plain("dm.verify_reminder", "Verification reminder", g, &["guild.name", "time"], "Verification needed", ORANGE, &format!("{WARNING} You have not verified in `{{guild.name}}`, so you cannot see its channels. Verify in its verification channel within {{time}}, or you will be removed from the server.")));
+    out.push(plain("dm.verify_reminder", "Verification reminder", g, &["guild.name", "time", "penalty"], "Verification needed", ORANGE, &format!("{WARNING} You have not verified in `{{guild.name}}`, so you cannot see its channels. Verify in its verification channel within {{time}}, or you will be {{penalty}}.")));
     for (key, name, color) in [
         ("dm.appeal_approved", "Appeal approved", GREEN),
         ("dm.appeal_denied", "Appeal denied", RED),
     ] {
-        let text = &format!("{APPEAL} Your {{kind}} appeal (#{{id}}) was {{verdict}}.\n{REPLY} Reply from the staff: {{reply}}");
+        let text = &format!("{APPEAL} Your {{kind}} appeal (#{{id}}) was {{verdict}}.\n{REPLY} **Reply from the staff:** {{reply}}");
         out.push(plain(
             key,
             name,
@@ -736,7 +736,13 @@ fn common(d: &Def) -> &'static [&'static str] {
     let all = match () {
         _ if post => return &[],
         // A job sends it: only the server is known then.
-        _ if key == "reply.confirm.timed_out" => &TO_USER[3..],
+        _ if matches!(
+            key,
+            "reply.confirm.timed_out" | "reply.ticket.close_unfinished"
+        ) =>
+        {
+            &TO_USER[3..]
+        }
         _ if to_member => TO_MEMBER,
         _ if to_user => TO_USER,
         _ => return &[],
@@ -4477,13 +4483,6 @@ pub const SECURITY_ERRORS: &[(&str, &str, &[&str], &[&str], &str)] = &[
         "This change needs 2FA for this server. Open this server on the {dashboard}, choose Confirm 2FA in the account menu, then try again within 10 minutes.",
     ),
     (
-        "reply.settings.main_roles_owners",
-        "main roles are for the owners",
-        &[],
-        &[],
-        "Anti-nuke monitors the main roles, so only the owner and Extra Owners can change them",
-    ),
-    (
         "reply.settings.not_main_role",
         "cannot be a main role",
         &["target", "reason"],
@@ -5615,7 +5614,7 @@ fn forms(out: &mut Vec<Def>) {
         ("form.summary", "Form responses summary", &["form_title", "response_count"], "{e:docs} **{response_count}** new responses to **{form_title}** are waiting. Read them on the dashboard."),
         ("form.status_accepted", "Review post: accepted line", &["staff", "reason"], "{e:approve} Accepted by {staff}. {reason}"),
         ("form.status_denied", "Review post: denied line", &["staff", "reason"], "{e:deny} Denied by {staff}. {reason}"),
-        ("form.status_withdrawn", "Review post: withdrawn line", &[], "{e:x} Withdrawn by the member."),
+        ("form.status_withdrawn", "Review post: withdrawn line", &[], "{e:close} Withdrawn by the member."),
         ("form.withdrawn", "Form application withdrawn", &["form_title"], "{e:success} Your application to **{form_title}** is withdrawn. You can apply again."),
         ("form.ticket_opened", "Staff: ticket opened", &["channel"], "{e:success} The ticket is open: {channel}"),
         ("form.dm_started", "Form sent to DMs", &["form_title"], "{e:success} Check your DMs. Brim asks the questions of **{form_title}** there."),
@@ -6886,6 +6885,7 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
             "Webhook Update",
             "Webhook Delete",
             "Message Builder Webhook Deleted",
+            "Message Builder Webhook Moved",
             "Feed Webhook Deleted",
             "Feed Webhook Moved",
             "Feed Broken",
@@ -7575,6 +7575,11 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
         "ban",
         "How often it happened and how long the ban is",
         " 3 times in 24 hours, so you were banned for 7 days",
+    ),
+    (
+        "penalty",
+        "What happens if they do not verify",
+        "removed from the server",
     ),
     (
         "next",
@@ -9501,6 +9506,10 @@ mod tests {
             fill_common(key, &mut m, Some(5), "n", "S");
             assert_eq!(m["content"], left, "{key}");
         }
+        // A job posts these: it knows the server and no person.
+        for key in ["reply.confirm.timed_out", "reply.ticket.close_unfinished"] {
+            assert_eq!(find(key).unwrap().common, ["guild.name"], "{key}");
+        }
         for d in defs() {
             // Never two variables of one name, and none in a security text.
             let mut names: Vec<String> = d.vars.iter().map(|v| public_name(&d.key, v)).collect();
@@ -9551,6 +9560,13 @@ mod tests {
                 .count()
                 <= 4096
         );
+        // Staff may answer an appeal with no reply: its label goes too.
+        for key in ["dm.appeal_approved", "dm.appeal_denied"] {
+            let answer = |reply| render(key, None, &[("reply", reply)])["embeds"][0].clone();
+            let text = |v: Value| v["description"].as_str().unwrap().to_string();
+            assert!(text(answer("No.")).ends_with("Reply from the staff:** No."));
+            assert!(!text(answer("")).contains("Reply from the staff"), "{key}");
+        }
         let m = render("dm.automod_timeout", None, &[("why", ""), ("note", "")]);
         assert_eq!(
             m["embeds"][0]["description"],

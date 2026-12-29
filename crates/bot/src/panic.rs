@@ -671,7 +671,7 @@ async fn run_steps(
             if made.is_none() || created(app, gid, kind).await != *made {
                 continue;
             }
-            if let Err(e) = lockdown::unlock_now(app, gid, Some(kind)).await {
+            if let Err(e) = lockdown::unlock_now(app, gid, Some(kind), Some("panic")).await {
                 tracing::warn!(?e, "panic: lifting a lock after an early end failed");
             }
         }
@@ -1055,7 +1055,7 @@ async fn take_waited(
         drop_exemptions(app, gid, &opened).await;
     }
     if ended && made.is_some() && created(app, gid, &kind).await == made {
-        if let Err(e) = lockdown::unlock_now(app, gid, Some(&kind)).await {
+        if let Err(e) = lockdown::unlock_now(app, gid, Some(&kind), Some("panic")).await {
             tracing::warn!(?e, "panic: lifting a lock after the end failed");
         }
     }
@@ -1352,16 +1352,13 @@ pub async fn end(app: &App, gid: Id<GuildMarker>, payload: &Value) -> Result<()>
     for step in panic_end_plan((role || server) && payload["unlock"].as_bool().unwrap_or(false)) {
         if step == PanicStep::UnlockServer {
             // Both are tried, so a failed role unlock does not leave everyone muted.
+            let by = Some("panic");
             let r = match role {
-                true => lockdown::unlock(app, gid, Some(&LockKind::Role)).await,
+                true => lockdown::unlock_for(app, gid, Some(&LockKind::Role), by).await,
                 false => Ok(0),
             };
-            if let Ok(n) = &r {
-                lockdown::count(app, gid, "unlock", "panic", *n);
-            }
             if server {
-                let n = lockdown::unlock(app, gid, Some(&LockKind::Server)).await?;
-                lockdown::count(app, gid, "unlock", "panic", n);
+                lockdown::unlock_for(app, gid, Some(&LockKind::Server), by).await?;
             }
             r?;
         }
