@@ -8,6 +8,10 @@ Seen: web app.
 
 ## Cases
 
+### A module switch beside Permits or History made the next write a conflict
+
+Permits and History each kept the version of their first read, so a module switch in the side menu made the next permit Save or Roll back a conflict. *Avoid:* a page with its own version listens with `modules::on_new_config`. History reads again; Permits takes the new version only while the stored permits are unchanged. Test: `a_module_switch_is_followed_and_a_permit_change_is_not`.
+
 ### A rename, a delete, a permit save and a Staff role change left the menu on the old version
 
 Each saves a config version, but the menu did not read the config again, so the next press of a module switch was refused. *Avoid:* a write that saves a version on the server calls `modules::Cfg::reload` after it. Test: none, it needs a browser.

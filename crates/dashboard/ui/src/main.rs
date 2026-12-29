@@ -619,6 +619,24 @@ fn History(guild: String) -> impl IntoView {
         }
     };
     load();
+    // A switch in the menu saved a version: the list, and the one that Roll back and Diff compare with.
+    modules::on_new_config(move || {
+        load();
+        // On an older page the list read says nothing about the newest one.
+        if page.get_untracked() > 0 {
+            let path = format!("{}?page=0", base.get_value());
+            spawn_local(async move {
+                match api("GET", &path, None).await {
+                    Ok(v) if !version.is_disposed() => {
+                        version.set(v[0]["version"].as_i64().unwrap_or(0));
+                        current.set(v[0]["name"].as_str().unwrap_or_default().to_string());
+                    }
+                    Ok(_) => {}
+                    Err(e) => msg.err(format!("The history could not be loaded: {e}")),
+                }
+            })
+        }
+    });
     let (reads, set_reads) = signal(Vec::<Value>::new());
     let reads_read = RwSignal::new(false);
     // A good answer here must not clear the error of the reads beside it, so this is no `records::fetch`.
