@@ -1081,15 +1081,17 @@ pub async fn put_section(
         return Err(ApiError::BadRequest(e.into()));
     }
     // Turning Tickets or Temporary voice on is the whole setup: their channels are made here.
-    let (held, touched) = crate::discord::recording(crate::sections::module_channels(
+    let note = format!("{section} channels");
+    let (held, touched) = crate::sections::module_channels_recorded(
         &st,
         guild,
+        s.user_id,
+        &note,
         b.expected_version,
         &stored,
         &mut config,
-    ))
-    .await;
-    let held = held?;
+    )
+    .await?;
     let saved = async {
         let mut tx = st.db.begin().await?;
         let version = store::commit(&mut tx, guild, b.expected_version, &config, s.user_id).await?;
@@ -1098,15 +1100,9 @@ pub async fn put_section(
     }
     .await;
     held.done().await;
+    // Also after a failed save: the channels Brim made stay.
+    crate::layout::record_own(&st, guild, s.user_id, &note, &touched).await;
     let version = saved?;
-    crate::layout::record_own(
-        &st,
-        guild,
-        s.user_id,
-        &format!("{section} channels"),
-        &touched,
-    )
-    .await;
     log_by(
         &st,
         &s,
@@ -1621,15 +1617,16 @@ pub async fn rollback(
     // Turning Tickets or Temporary voice on or off makes or removes their channels, as a save of
     // the section does. After every refusal above and before the transaction below, so a refused
     // rollback makes no channel and no save waits while Discord answers.
-    let (channels, touched) = crate::discord::recording(crate::sections::module_channels(
+    let (channels, touched) = crate::sections::module_channels_recorded(
         &st,
         guild,
+        s.user_id,
+        "settings rollback",
         b.expected_version,
         &now,
         &mut old,
-    ))
-    .await;
-    let channels = channels?;
+    )
+    .await?;
     let saved = async {
         let mut tx = st.db.begin().await?;
         let cur = store::read_permits(&mut tx, guild).await?;
@@ -1647,8 +1644,8 @@ pub async fn rollback(
     }
     .await;
     channels.done().await;
-    let version = saved?;
     crate::layout::record_own(&st, guild, s.user_id, "settings rollback", &touched).await;
+    let version = saved?;
     log_change(
         &st,
         guild,
@@ -2177,15 +2174,16 @@ pub async fn import(
     }
     // Turning Tickets or Temporary voice on makes their channels, as a save of the section does.
     // Before the config lock below: no save waits while Discord answers.
-    let (held, touched) = crate::discord::recording(crate::sections::module_channels(
+    let (held, touched) = crate::sections::module_channels_recorded(
         &st,
         guild,
+        s.user_id,
+        "settings import",
         b.expected_version,
         &now,
         &mut new,
-    ))
-    .await;
-    let held = held?;
+    )
+    .await?;
     let saved = async {
         let mut tx = st.db.begin().await?;
         if permits {
@@ -2198,8 +2196,8 @@ pub async fn import(
     }
     .await;
     held.done().await;
-    let version = saved?;
     crate::layout::record_own(&st, guild, s.user_id, "settings import", &touched).await;
+    let version = saved?;
     log_by(
         &st,
         &s,

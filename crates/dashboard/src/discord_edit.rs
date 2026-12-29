@@ -210,12 +210,13 @@ async fn start(
     }
     tx.commit().await?;
     let (given, touched) = crate::discord::recording(give_role(&st, guild, s.user_id)).await;
-    if let Err(e) = given {
+    if given.is_err() {
         // The end takes off a role that was given before the error.
         mode::end(&st.db, guild, "Brim could not give the role", false).await?;
-        return Err(e);
     }
+    // Also after a refusal: the role stays.
     layout::record_own(&st, guild, s.user_id, "Edit in Discord role", &touched).await;
+    given?;
     let what = format!("turned on Edit in Discord for {} minutes", b.minutes);
     log_by(&st, &s, guild, &config, None, &what).await;
     Ok(Json(json!({"mode": m})))

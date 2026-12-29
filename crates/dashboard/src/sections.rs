@@ -1300,6 +1300,8 @@ async fn catch_channel(
     }
     .await;
     held.done().await;
+    // Also after a failed save: the channel Brim made stays.
+    crate::layout::record_own(&st, guild, s.user_id, "golden channel setup", &t).await;
     let version = saved?;
     api::log_by(
         &st,
@@ -1310,7 +1312,6 @@ async fn catch_channel(
         "set up the golden channel",
     )
     .await;
-    crate::layout::record_own(&st, guild, s.user_id, "golden channel setup", &t).await;
     let channel = &config["catch"]["channel"];
     Ok(Json(json!({"version": version, "channel": channel})))
 }
@@ -1346,8 +1347,8 @@ async fn tickets_setup(
     }
     .await;
     held.done().await;
-    let (version, log) = saved?;
     crate::layout::record_own(&st, guild, s.user_id, "Tickets setup", &touched).await;
+    let (version, log) = saved?;
     api::log_by(&st, &s, guild, &config, Some(version), "set up tickets").await;
     Ok(Json(json!({"version": version, "channel": log})))
 }
@@ -1614,6 +1615,28 @@ pub(crate) async fn module_channels(
     }
     .await;
     held.or_done(made).await
+}
+
+/// [`module_channels`] with what it wrote, for [`crate::layout::record_own`] after the save. When it fails
+/// part way, the saved layout takes what it made by then here.
+pub(crate) async fn module_channels_recorded(
+    st: &AppState,
+    guild: i64,
+    user: i64,
+    note: &str,
+    expected: i32,
+    stored: &Value,
+    config: &mut Value,
+) -> Result<(Held, crate::discord::Touched), ApiError> {
+    let (held, touched) =
+        crate::discord::recording(module_channels(st, guild, expected, stored, config)).await;
+    match held {
+        Ok(held) => Ok((held, touched)),
+        Err(e) => {
+            crate::layout::record_own(st, guild, user, note, &touched).await;
+            Err(e)
+        }
+    }
 }
 
 /// What [`module_channels`] makes or removes between two configs.
@@ -2311,11 +2334,13 @@ pub(crate) async fn log_setup(
     api::require(&st, &s, guild, Level::Admin, true).await?;
     crate::sections::not_protecting(&st, guild).await?;
     let held = log_lock(&st, guild, b.expected_version).await?;
+    let mut touched = Default::default();
     let made = async {
         let (_, mut config) = store::current(&st.db, guild).await?;
         let before = config.clone();
-        let (created, touched) =
+        let (created, t) =
             crate::discord::recording(setup_logs(&st, guild, &mut config, b.logs)).await;
+        touched = t;
         let created = created?;
         // A deleted channel of a quiet event only leaves the settings: that is saved too.
         if created.is_empty() && config == before {
@@ -2326,11 +2351,12 @@ pub(crate) async fn log_setup(
         let mut tx = st.db.begin().await?;
         let version = store::commit(&mut tx, guild, b.expected_version, &config, s.user_id).await?;
         tx.commit().await?;
-        Ok((version, created, config, touched))
+        Ok((version, created, config))
     }
     .await;
     held.done().await;
-    let (version, created, config, touched) = made?;
+    crate::layout::record_own(&st, guild, s.user_id, "log channel setup", &touched).await;
+    let (version, created, config) = made?;
     api::log_by(
         &st,
         &s,
@@ -2343,7 +2369,6 @@ pub(crate) async fn log_setup(
         },
     )
     .await;
-    crate::layout::record_own(&st, guild, s.user_id, "log channel setup", &touched).await;
     Ok(Json(json!({"version": version, "created": created})))
 }
 
