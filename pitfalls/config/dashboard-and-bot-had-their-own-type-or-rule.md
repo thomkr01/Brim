@@ -53,3 +53,7 @@ The check wrote its own rule for "the golden channel runs" and kept a Moderation
 
 It wrote `{"op":"untimeout"}` as JSON by hand, and `Inverse` had no such variant, so Revert failed with "unknown variant".
 *Avoid:* every written op is a variant; test `every_written_inverse_is_known` reads the sources.
+
+### Verification counted as on while its module was off
+
+With Server Joins off, the Overview, the website forms and the verify page read the stored `verification.enabled` and acted as if verification ran, so members were refused as unverified with nothing to verify them. *Avoid:* ask `overview::on` whether a part runs. Test: `no_member_is_unverified_while_server_joins_is_off`, `verification_in_an_off_module_has_no_rows`.

@@ -1165,6 +1165,28 @@ mod tests {
         assert_eq!(row["page"], "reaction_roles");
     }
 
+    /// Verification does not run while Server Joins is off, so no row speaks of it.
+    #[tokio::test]
+    async fn verification_in_an_off_module_has_no_rows() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_953_200_000).await else {
+            return;
+        };
+        let mut l = live(roles(8), json!([]), setup());
+        l.guild = json!({"features": ["MEMBER_VERIFICATION_GATE_ENABLED"]});
+        for (module, shown) in [(true, true), (false, false)] {
+            let config =
+                json!({"modules": {"server_joins": module}, "verification": {"enabled": true}});
+            let rows = crate::reaction_roles::overview_rows(&st, g, &config, &l)
+                .await
+                .unwrap();
+            assert_eq!(
+                rows.iter().any(|r| r["id"] == "rr_rules_screen"),
+                shown,
+                "{rows:?}"
+            );
+        }
+    }
+
     /// One server with each problem: a log channel a role reads, deleted and
     /// wrong-kind picks, and Brim without Administrator shut out of the log channel.
     #[test]

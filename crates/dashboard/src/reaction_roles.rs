@@ -550,7 +550,7 @@ pub(crate) async fn overview_rows(
             vec![],
         ));
     }
-    if config["verification"]["enabled"] == true && !l.image.roles.is_empty() {
+    if crate::overview::on(config, "verification") && !l.image.roles.is_empty() {
         let onboarding: Vec<i64> = sqlx::query_scalar(
             "select role_id from unpermittable_roles where guild_id = $1 and source = $2 order by role_id",
         )
