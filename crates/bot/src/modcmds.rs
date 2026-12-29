@@ -1355,7 +1355,13 @@ pub async fn run(
                     }
                 }
                 if crate::verify::has_safe_role(app, gid, &cfg.verification).await? {
-                    crate::verify::grant(app, gid, Id::new(user), &cfg.verification).await?;
+                    let v = &cfg.verification;
+                    // With verification off, the join greeted them.
+                    if v.enabled {
+                        crate::verify::self_grant(app, gid, Id::new(user), v).await?;
+                    } else {
+                        crate::verify::grant(app, gid, Id::new(user), v).await?;
+                    }
                     ("verify", user, None, None, format!("Verified <@{user}>"))
                 } else if held.is_some() {
                     // The quarantine ended, so it goes on record as `unquarantine` does.

@@ -1093,6 +1093,118 @@ async fn verify_lifts_only_a_join_quarantine_and_admin_roles_need_staff() {
     t.cleanup().await;
 }
 
+/// A verification by hand, by `/verify` or by the role, greets and counts as the button does. A
+/// member who holds the roles already, or a bot, is neither greeted nor counted.
+#[tokio::test]
+async fn a_hand_verification_greets_and_counts() {
+    let Some(t) = T::new(634).await else { return };
+    crate::invites::set_app(&t.app);
+    const HI: u64 = 4242;
+    let mut v = web_verification();
+    for (i, held) in [(0, false), (1, true)] {
+        v["quarantine_on_join"] = json!(held);
+        let hi = json!({"enabled": true, "channel": HI.to_string()});
+        let an = json!({"quarantine_role": Q.to_string()});
+        let cfg = json!({"verification": v, "greetings": hi, "antinuke": an});
+        server(&t, i, cfg).await;
+    }
+    let (by_command, holds, by_role, held) = (
+        t.base * 10 + 1,
+        t.base * 10 + 2,
+        t.base * 10 + 3,
+        t.base * 10 + 4,
+    );
+    let staff = t.base * 10 + 5;
+    let bot = t.base * 10 + 6;
+    t.exec("INSERT INTO permits (id, guild_id, name, perms) VALUES ($1 + 1, $1, 'V', '{verify}'), ($1 + 2, $1 + 1, 'V', '{verify}')")
+        .await;
+    t.exec("INSERT INTO permit_members (permit_id, guild_id, user_id) VALUES ($1 + 1, $1, $1 * 10 + 5), ($1 + 2, $1 + 1, $1 * 10 + 5)")
+        .await;
+    for (i, u) in [(0, by_command), (0, by_role), (1, held)] {
+        sqlx::query("INSERT INTO verify_waiting (guild_id, user_id) VALUES ($1, $2)")
+            .bind(t.g(i).get() as i64)
+            .bind(u as i64)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO quarantines (guild_id, user_id, saved_roles, on_join) VALUES ($1, $2, '{}', true)")
+        .bind(t.g(1).get() as i64)
+        .bind(held as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    t.set(|m| {
+        m.members.insert((t.g(0).get(), staff), vec![]);
+        m.members.insert((t.g(1).get(), staff), vec![]);
+        m.members.insert((t.g(0).get(), by_command), vec![]);
+        m.members.insert((t.g(0).get(), bot), vec![]);
+        m.bots.push(bot);
+        m.members.insert((t.g(0).get(), holds), vec![VERIFIED]);
+        m.members.insert((t.g(0).get(), by_role), vec![VERIFIED]);
+        m.members.insert((t.g(1).get(), held), vec![Q, VERIFIED]);
+    });
+    let owner = Id::new(t.owner());
+    for user in [by_command, holds, bot] {
+        let r = Box::pin(crate::modcmds::run(
+            &t.app,
+            t.g(0),
+            owner,
+            (owner, &brim_core::permits::Level::Owner),
+            Id::new(LOGS),
+            crate::modcmds::ModCmd::Verify { user },
+            (None, None),
+            false,
+        ));
+        r.await.unwrap();
+    }
+    let by_hand = role_added(&t, staff, by_role, VERIFIED);
+    crate::verify::given::on_audit(&t.app, &by_hand)
+        .await
+        .unwrap();
+    let mut by_hand = role_added(&t, staff, held, VERIFIED);
+    by_hand.guild_id = Some(t.g(1));
+    crate::antinuke::on_audit(&t.app, &by_hand).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let greeted: Vec<String> = t
+        .mock
+        .lock()
+        .unwrap()
+        .log
+        .iter()
+        .filter(|l| l.starts_with("POST") && l.contains(&format!("channels/{HI}/messages")))
+        .cloned()
+        .collect();
+    let greetings = |u: u64| {
+        greeted
+            .iter()
+            .filter(|l| l.contains(&format!("<@{u}>")))
+            .count()
+    };
+    assert_eq!(
+        [by_command, holds, bot, by_role, held].map(greetings),
+        [1, 0, 0, 1, 1],
+        "{greeted:?}"
+    );
+    let passed: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(n), 0)::bigint FROM stat_daily
+         WHERE guild_id IN ($1, $2) AND kind = 'verify_passed'",
+    )
+    .bind(t.g(0).get() as i64)
+    .bind(t.g(1).get() as i64)
+    .fetch_one(&t.app.pool)
+    .await
+    .unwrap();
+    assert_eq!(passed, 3);
+    for sql in [
+        "DELETE FROM stat_daily WHERE guild_id = $1",
+        "DELETE FROM verify_waiting WHERE guild_id = $1",
+    ] {
+        t.exec(sql).await;
+    }
+    t.cleanup().await;
+}
+
 /// An audit entry: `actor` added `role` to `target`.
 /// A verify permit who gives the verified role in Discord verifies the member: the sticky roles and
 /// the join question roles that waited come back, as with `/verify`. Without the permit they wait.

@@ -785,10 +785,9 @@ pub(crate) async fn self_grant(
 ) -> Result<()> {
     let on_join = crate::antinuke::quarantine_kind(app, gid, user).await?;
     anyhow::ensure!(on_join != Some(false), QUARANTINED);
-    let greet = match app.cfg(gid.get()).await {
-        Ok(c) if c.greetings.enabled => first_pass(app, gid, user, v).await,
-        _ => None,
-    };
+    // Read before the grant: afterwards they hold the roles. A member in a join quarantine did not
+    // pass yet, also when a hand gave them the role already.
+    let first = first_pass(app, gid, user, v, on_join == Some(true)).await;
     if let Err(e) = grant(app, gid, user, v).await {
         // Not the member's fault, and it stops everyone: the time limits begin again.
         if e.to_string() == NO_ROLE || crate::http_err::forbidden_any(&e) {
@@ -800,18 +799,18 @@ pub(crate) async fn self_grant(
         }
         return Err(e);
     }
-    count(
-        app,
-        gid,
-        "verify_passed",
-        &format!("{:?}", v.verify.mode),
-        1,
-    );
-    // Greeted on their own pass, never from the mass grant (`grant_all` calls `grant`).
-    if let Some(u) = greet {
-        crate::greetings::on_join(app, gid, &u).await;
+    if let Some(u) = first {
+        passed(app, gid, v, &u).await;
     }
     Ok(())
+}
+
+/// A member's first pass: counted in the stats and greeted. Never from the mass grant, which
+/// calls [`grant`].
+async fn passed(app: &App, gid: Id<GuildMarker>, v: &VerificationCfg, user: &User) {
+    let mode = format!("{:?}", v.verify.mode);
+    count(app, gid, "verify_passed", &mode, 1);
+    crate::greetings::on_join(app, gid, user).await;
 }
 
 /// [`self_grant`] at the member's own press. One who waits for staff waits on, also when the server
@@ -827,17 +826,21 @@ async fn own_grant(
     self_grant(app, gid, user, v).await
 }
 
-/// The member, when they lack a role verification gives: a first pass. A member greeted at the
-/// join (no verification needed), or verified again, holds them all and is not greeted twice.
+/// The member, when this is their first pass: they are `held` for it, or lack a role verification
+/// gives. A member greeted at the join (no verification needed), or verified again, holds them all
+/// and is not greeted twice. Never a bot.
 async fn first_pass(
     app: &App,
     gid: Id<GuildMarker>,
     user: Id<UserMarker>,
     v: &VerificationCfg,
-) -> Option<twilight_model::user::User> {
+    held: bool,
+) -> Option<User> {
     let (roles, _) = safe_roles(app, gid, v).await.ok()?;
     match async { anyhow::Ok(app.http.guild_member(gid, user).await?.model().await?) }.await {
-        Ok(m) => roles.iter().any(|r| !m.roles.contains(r)).then_some(m.user),
+        Ok(m) => (held || roles.iter().any(|r| !m.roles.contains(r)))
+            .then_some(m.user)
+            .filter(|u| !u.bot),
         Err(e) => {
             tracing::warn!(?e, %gid, "reading a verified member's roles failed");
             None
