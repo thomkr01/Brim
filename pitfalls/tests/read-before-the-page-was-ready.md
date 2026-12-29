@@ -22,6 +22,10 @@ The nightly deep sweep failed once with "none overview: hidden but content shown
 
 When the fixed waits of `dashboard.js` became `settle()`, two checks failed: the captcha preview redraws after a short timer, which `settle()` does not wait for, and "Log out everywhere" loads a new page, which ended the page that `settle()` read. The deep sweep then showed the same kind on the overview, tickets and verification pages: the dashboard starts glides and redraws with short `setTimeout` timers, and `settle()` returned before they ran. *Avoid:* `settle()` also waits for every timer of up to 1 s that has not run yet (counted in the window that `context()` makes); a result that comes later or from the server is read again with `until()`; `settle()` starts again on the new page when a step loads one. *Check:* the sweep fails such a check; break the page side of a changed check once to see that it still goes red.
 
+### A key was pressed before the app had started.
+
+`putback.js` failed once with "a new order shows no save bar". Between the load of the page and the start of the app no request was open and no loading sign showed, so `settle` ended. The key then went to a permit row that was still hidden, and a hidden row takes no focus. *Avoid:* `settle` also waits until the app has started (`body[data-up]`). *Check:* `settle` in `tests/e2e/settle.js`, used by every browser test.
+
 ### A lint that knows only some reads leaves holes.
 
 The lint looked only at a check line right after a step, so a value read into a variable and checked later, a text or value read, an `evaluate` read, an absence check before the page was drawn and a fixed wait all went through. *Avoid:* in a finished test file every read comes after `settle()` since the last step, or inside `until()` or `waitForFunction()`; `gone()` comes after `settle()`; there is no fixed wait. In-page code that changes the page counts as a step. *Check:* `tools/e2e-lint.mjs` applies these rules to each file in `STRICT`; a file goes into `STRICT` when it passes them.
