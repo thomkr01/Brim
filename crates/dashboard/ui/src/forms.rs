@@ -59,6 +59,8 @@ pub fn Forms(guild: String) -> impl IntoView {
         })
     };
     load();
+    // Whether Tickets are on.
+    crate::modules::on_new_config(load);
     crate::form::load_discord(g.get_value(), dc, move |e| msg.err(e));
     // One action at a time; the list reads again after it.
     let send = move |url: String, body: Value, done: &'static str| {

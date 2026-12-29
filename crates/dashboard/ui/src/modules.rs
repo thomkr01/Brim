@@ -54,6 +54,23 @@ impl Cfg {
     }
 }
 
+/// Runs `then` after each newer config of the server (a switch in the menu or on a banner, a save, a setup).
+/// A page that read a state the config decides reads it again here. `then` keeps what a person typed.
+pub(crate) fn on_new_config(then: impl Fn() + 'static) {
+    let Some(Cfg(cfg)) = use_context::<Cfg>() else {
+        return;
+    };
+    let version = Memo::new(move |_| cfg.with(|c| c["version"].as_i64()));
+    Effect::new(move |seen: Option<Option<i64>>| {
+        let v = version.get();
+        // The first config is the one the page's own reads saw.
+        if seen.flatten().is_some() {
+            untrack(&then);
+        }
+        v
+    });
+}
+
 /// Puts into `config` what a save of `section` stored: `value` as sent, then what the server stored in another way
 /// (`changed` of the answer: the channels it made, a module it turned on).
 pub fn apply_save(config: &mut Value, section: &str, value: &Value, answer: &Value) {

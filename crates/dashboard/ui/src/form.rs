@@ -413,6 +413,11 @@ pub(crate) fn load_discord(guild: String, dc: RwSignal<Value>, fail: impl FnOnce
     });
 }
 
+/// [`load_discord`] again for a form on the page: a refused read keeps the names it has.
+fn read_names(guild: String, dc: RwSignal<Value>, msg: Msg) {
+    load_discord(guild, dc, move |e| msg.err(e));
+}
+
 /// (id, label) pairs from `/discord` for `key`: "channels" (no categories), "categories" or "roles".
 pub(crate) fn items(dc: &Value, key: &str) -> Vec<(String, String)> {
     let (list, pre) = match key {
@@ -1647,6 +1652,8 @@ pub fn Section(
             val.set(cur);
             orig.set(before);
             version.set(v);
+            // A part turned on elsewhere can have made channels and roles.
+            read_names(gs.get_value(), dc, msg);
         });
     }
     let saving = RwSignal::new(false);
@@ -1711,6 +1718,8 @@ pub fn Section(
                         // Only then: the boxes are drawn again after each change of them.
                         if last["changed"].as_object().is_some_and(|c| !c.is_empty()) {
                             val.try_update(|v| crate::modules::take_changed(v, &cur, &last));
+                            // The new ids need their names.
+                            read_names(g.clone(), dc, msg);
                         }
                         if let Some(sd) = side {
                             sd.saved(s, &cur[s.as_str()], &last);

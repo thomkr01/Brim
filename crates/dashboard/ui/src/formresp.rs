@@ -88,6 +88,8 @@ pub fn Responses(
         again.track();
         load();
     });
+    // Whether Tickets are on.
+    crate::modules::on_new_config(load);
     let pick = move |f: &'static str| {
         filter.set(f);
         page.set(0);

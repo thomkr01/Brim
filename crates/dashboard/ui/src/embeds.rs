@@ -2141,7 +2141,7 @@ pub fn Embeds(
     let no_buttons = "The ready-made buttons and their choices could not be loaded. Reload the page";
     // The ready-made buttons: one per ticket type that is on, and "I accept the rules" only while
     // verification gives its roles on a click (with a captcha on, the button is not offered).
-    spawn_local(async move {
+    let load_ready = move || spawn_local(async move {
         let c = match api(
             "GET",
             &format!("/api/guilds/{}/config", g.get_value()),
@@ -2172,7 +2172,10 @@ pub fn Embeds(
                 list.push((format!("info:{k}"), format!("Show info: {n}")));
             }
         }
-        parts.ready.set(list.clone());
+        // Read again, the whole list stays until the new one is here: a short one says that forms are gone.
+        if !parts.known.get_untracked() {
+            parts.ready.set(list.clone());
+        }
         let t = match api("GET", &targets, None).await {
             Ok(t) => t,
             Err(e) => return msg.err(format!("{no_buttons}: {e}")),
@@ -2204,6 +2207,8 @@ pub fn Embeds(
             .saved
             .set(names("messages").into_iter().map(|(i, n)| (i.to_string(), n)).collect());
     });
+    load_ready();
+    crate::modules::on_new_config(load_ready);
     let load_chans = move || {
         spawn_local(async move {
             match api("GET", &format!("{}/channels", base()), None).await {

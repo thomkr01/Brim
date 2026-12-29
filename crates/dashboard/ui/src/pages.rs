@@ -1512,9 +1512,12 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
     // None: not known yet, and the page waits: the button came after the page showed and moved it down.
     let set_up = RwSignal::new(None::<bool>);
     let g3 = guild.clone();
+    // Turning Tickets on elsewhere makes both too, and so can a save of the form.
+    let switched = RwSignal::new(0u32);
+    crate::modules::on_new_config(move || switched.update(|n| *n += 1));
     Effect::new(move |_| {
         fresh.track();
-        saved.track();
+        switched.track();
         let g = g3.clone();
         spawn_local(async move {
             let (c, d) = config_and_discord(&g).await;
