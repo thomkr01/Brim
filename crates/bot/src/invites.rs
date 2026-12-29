@@ -397,6 +397,9 @@ impl Actor {
             new = self.fetch().await;
             raced = self.settle().await;
         }
+        if let (Some(base), Ok(new)) = (&mut self.base, &new) {
+            name_gone(&self.app, self.gid, base, new).await;
+        }
         let ins: Vec<JoinIn> = joins.iter().map(|j| j.0).collect();
         let me = self.app.me.get();
         let out = match &new {
@@ -504,13 +507,7 @@ async fn fetch(app: &App, gid: u64) -> Result<Baseline, &'static str> {
         return Err("missing_uses");
     }
     let codes: Vec<String> = list.iter().map(|i| i.code.clone()).collect();
-    // Without the owners a Brim link names the bot, which resolves to unknown, never wrong.
-    let owners = store::link_owners(&app.pool, gid as i64, &codes)
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!(?e, "reading invite link owners failed");
-            HashMap::new()
-        });
+    let owners = link_owners(app, gid, &codes).await;
     Ok(list
         .into_iter()
         .map(|i| {
@@ -528,6 +525,32 @@ async fn fetch(app: &App, gid: u64) -> Result<Baseline, &'static str> {
             )
         })
         .collect())
+}
+
+/// The member of each of these codes that Brim made. Without them a Brim link names the bot, which
+/// resolves to unknown, never wrong.
+async fn link_owners(app: &App, gid: u64, codes: &[String]) -> HashMap<String, i64> {
+    store::link_owners(&app.pool, gid as i64, codes)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(?e, "reading invite link owners failed");
+            HashMap::new()
+        })
+}
+
+/// A Brim link that was used up before any list read has only its event, which names the bot as the
+/// owner: its saved row names the member.
+async fn name_gone(app: &App, gid: u64, base: &mut Baseline, new: &Baseline) {
+    let gone = base.keys().filter(|c| !new.contains_key(*c));
+    let gone: Vec<String> = gone.cloned().collect();
+    if gone.is_empty() {
+        return;
+    }
+    for (code, owner) in link_owners(app, gid, &gone).await {
+        if let Some(c) = base.get_mut(&code) {
+            c.owner = Some(owner as u64);
+        }
+    }
 }
 
 /// Ties a batch of joins to an invite: only when exactly one code grew, by exactly the number
@@ -963,6 +986,34 @@ mod tests {
         observe(&t.app, &Event::MemberAdd(Box::new(m)));
         let r = row(&t, 802, |present, joins| present && joins == 2).await;
         assert_eq!(r.0, "unknown", "the invite did not grow for 802");
+        t.cleanup().await;
+    }
+
+    /// A one-use link of `/invites create` that a join used up before any list read names its
+    /// member, not the bot that made it.
+    #[tokio::test]
+    async fn a_used_up_link_of_brim_credits_its_member() {
+        let Some(t) = T::new(638).await else { return };
+        t.server_config(0, t.owner(), json!({})).await;
+        uses(&t, 4);
+        seed(&t).await;
+        let g = t.g(0).get();
+        let code_info = Code {
+            uses: Some(0),
+            owner: Some(t.app.me.get()),
+            max_uses: Some(1),
+            expires_ms: None,
+            deleted: false,
+        };
+        let code = "one".to_string();
+        send(&t.app, g, Msg::Created { code, code_info });
+        store::save_link(&t.app.pool, g as i64, "one", 600, 1, 1, None)
+            .await
+            .unwrap();
+        let m = member_add(&t, 821, "2026-01-01T00:00:00.000000+00:00");
+        observe(&t.app, &Event::MemberAdd(Box::new(m)));
+        let r = row(&t, 821, |present, _| present).await;
+        assert_eq!((r.0.as_str(), r.1), ("single", Some(600)));
         t.cleanup().await;
     }
 
