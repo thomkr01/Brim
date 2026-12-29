@@ -145,6 +145,9 @@ pub enum ModCmd {
     },
 }
 
+/// The answer to a `notalt` without two different members.
+pub(crate) const TWO_MEMBERS: &str = "Give the two members, as mentions or IDs";
+
 /// Numbers below this are case numbers / counts, not snowflakes.
 pub(crate) const SMALL: u64 = 1_000_000;
 pub(crate) const MAX_SLOWMODE: u64 = 21_600;
@@ -378,7 +381,7 @@ pub fn from_prefix(p: &Parsed, resolved: Option<u64>) -> Result<ModCmd, String> 
             let mut two = p.targets.iter().copied().filter(|t| *t >= SMALL);
             match (two.next(), two.next()) {
                 (Some(user), Some(other)) if user != other => ModCmd::NotAlt { user, other },
-                _ => return Err("Give the two members, as mentions or IDs".into()),
+                _ => return Err(TWO_MEMBERS.into()),
             }
         }
         "sanitize" | "dehoist" => ModCmd::Sanitize { user: need_user()? },
