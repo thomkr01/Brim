@@ -577,10 +577,10 @@ pub fn BotMessages(
             return view! { <p><Working /></p> }.into_any();
         };
         let edited = all.iter().filter(|r| r["message"].is_object()).count();
-        // Revert all leaves the security texts (the server does too).
+        // Revert all leaves the security texts and the bot-wide messages (the server does too).
         let revertable = all
             .iter()
-            .filter(|r| r["message"].is_object() && r["security"] != true)
+            .filter(|r| r["message"].is_object() && r["security"] != true && r["wide"] != true)
             .count();
         let areas = by_area(&all);
         view! {
