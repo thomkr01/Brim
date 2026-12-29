@@ -184,8 +184,9 @@ async fn one(st: &State, sql: impl sqlx::SqlSafeStr, g: i64, n: i64) -> Result<V
     Ok(sqlx::query_scalar::<_, Option<Value>>(sql)
         .bind(g)
         .bind(n)
-        .fetch_one(&st.db)
+        .fetch_optional(&st.db)
         .await?
+        .flatten()
         .unwrap_or(Value::Null))
 }
 

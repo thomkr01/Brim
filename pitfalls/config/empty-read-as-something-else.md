@@ -1,6 +1,6 @@
 # An empty, null or missing setting was read in two ways
 
-When: You read or save a setting that can be blank, null or missing.
+When: You read or save a setting, or a row, that can be blank, null or missing.
 Do: Blank means the default, in the bot, the dashboard, MCP and the preview. The schema default equals the Rust `Default`. A feature that can be off has its own switch, not an empty number.
 Why: Each reader chose its own meaning for "nothing".
 Check: none for the whole kind, because each test covers one case. The cases name their tests.
@@ -28,6 +28,10 @@ Overview's switches guessed their own defaults and showed Anti Nuke and Join Rai
 ### A number field without a schema default must be optional in the config struct.
 
 The form saves an emptied field as its default, or `null` without one. Join Raid's `id_margin_ms` is a plain `i64`, so emptying it made every save fail. `schema::tests::number_fields_without_default_accept_null` checks every field, and `one_field_alone_deserializes` checks every section loads with one field set. Stepping an optional field back to 0 empties it: Join Raid's ID flag at 0 would flag every joiner in a raid. *Avoid:* give a page whose main action is a write `need(level)` in `access::page`, or disable the button with `Access::rank`.
+
+### A read of one row that was not there answered a database error.
+
+The MCP `case` and `guild_config` tools read a row with `fetch_one`, so a case or version that does not exist gave the error "no rows returned" and the null check after it never ran. *Avoid:* a query with no aggregate can give no row: read it with `fetch_optional`. Test: `read_only_role_and_tools`.
 
 ### A section struct without `#[serde(default)]` breaks the first save.
 

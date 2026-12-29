@@ -208,6 +208,17 @@ async fn read_only_role_and_tools() {
         tool(&st, "config_history", json!({"guild_id": g.to_string()})).await[0]["version"],
         1
     );
+    // Nothing to show is an empty answer, not a database error.
+    for (name, args) in [
+        ("case", json!({"guild_id": g, "case_no": 999})),
+        ("guild_config", json!({"guild_id": g, "version": 999})),
+        (
+            "guild_config",
+            json!({"guild_id": "1", "section": "automod"}),
+        ),
+    ] {
+        assert_eq!(tool(&st, name, args).await, serde_json::Value::Null);
+    }
     assert!(tool(&st, "guilds", json!({}))
         .await
         .as_array()
