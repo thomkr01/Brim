@@ -814,7 +814,9 @@ struct Save {
     body: Option<Value>,
     /// One embed, as saved before the Message Builder (MCP `embed_save`).
     embed: Option<Value>,
-    channel: Option<String>,
+    /// A channel id, null or "" for none; absent keeps the stored one (MCP).
+    #[serde(default, deserialize_with = "some_value")]
+    channel: Option<Value>,
     /// "none", "named" or "all"; absent keeps the stored setting (MCP and older pages).
     pings: Option<String>,
     /// Send as: `{"name", "avatar"?}` for a webhook, null for Brim; absent keeps the stored one.
@@ -964,16 +966,13 @@ async fn save(
     if !rows(&given).is_empty() {
         body["components"] = json!(rows(&given));
     }
-    let channel = match b
-        .channel
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-    {
-        Some(c) => Some(
-            c.parse::<i64>()
-                .map_err(|_| ApiError::BadRequest("bad channel".into()))?,
-        ),
+    let bad_channel = || ApiError::BadRequest("bad channel".into());
+    let channel = match &b.channel {
+        Some(Value::Null) => Some(None),
+        Some(c) => match c.as_str().ok_or_else(bad_channel)?.trim() {
+            "" => Some(None),
+            c => Some(Some(c.parse::<i64>().map_err(|_| bad_channel())?)),
+        },
         None => None,
     };
     // Before the row lock: this reads Discord once per staff member.
@@ -982,10 +981,10 @@ async fn save(
     }
     let mut tx = st.db.begin().await?;
     // Read under a row lock, so a ping switched on a moment earlier cannot slip past the check.
-    let stored: Option<(String, Option<Value>)> = match b.id {
+    let stored: Option<(String, Option<Value>, Option<i64>)> = match b.id {
         Some(id) => {
             sqlx::query_as(
-                "select pings, webhook from embeds where id = $1 and guild_id = $2 for update",
+                "select pings, webhook, channel_id from embeds where id = $1 and guild_id = $2 for update",
             )
             .bind(id)
             .bind(guild)
@@ -994,8 +993,11 @@ async fn save(
         }
         None => None,
     };
-    let (stored_pings, stored_hook) = stored.unzip();
-    let stored_hook = stored_hook.flatten();
+    let (stored_pings, stored_hook, stored_channel) = match stored {
+        Some((p, w, c)) => (Some(p), w, c),
+        None => (None, None, None),
+    };
+    let channel = channel.unwrap_or(stored_channel);
     let pings = b
         .pings
         .clone()
@@ -2309,6 +2311,45 @@ mod tests {
             matches!(e, crate::ApiError::BadRequest(ref m) if m.contains("100")),
             "{e:?}"
         );
+        sqlx::query("delete from embeds where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+    }
+
+    /// A save that names no channel (MCP) keeps the stored one; a null channel clears it.
+    #[tokio::test]
+    async fn a_save_without_a_channel_keeps_the_stored_one() {
+        use super::{save, Save};
+        use axum::extract::{Path, State};
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_953_600_000).await else {
+            return;
+        };
+        let id: i64 = sqlx::query_scalar(
+            "insert into embeds (guild_id, name, message, updated_by, channel_id) values ($1, 'n', '{}', 7, 801) returning id",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        for (more, kept) in [(json!({}), Some(801)), (json!({"channel": null}), None)] {
+            let mut b = json!({"id": id, "name": "n", "body": {"content": "new"}});
+            b.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let b: Save = serde_json::from_value(b).unwrap();
+            let _ = save(State(st.clone()), s.clone(), Path(g), axum::Json(b))
+                .await
+                .unwrap();
+            let now: Option<i64> =
+                sqlx::query_scalar("select channel_id from embeds where id = $1")
+                    .bind(id)
+                    .fetch_one(&st.db)
+                    .await
+                    .unwrap();
+            assert_eq!(now, kept);
+        }
         sqlx::query("delete from embeds where guild_id = $1")
             .bind(g)
             .execute(&st.db)
