@@ -140,6 +140,10 @@ pub async fn move_in_rows(pool: &sqlx::PgPool, guild: i64, old: u64, new: u64) -
         // The own texts of the reaction role posts and form panels.
         ("reaction_posts", "message", &plain),
         ("form_panels", "message", &plain),
+        // The questions and texts of a form.
+        ("forms", "body", &plain),
+        ("form_templates", "body", &plain),
+        ("feeds", "message", &plain),
         // The roles that may use a trigger, or not.
         ("message_rules", "spec", &quoted),
         // Mentions in texts (`<#id>`, `<@&id>`, a link to the channel).
@@ -178,6 +182,8 @@ pub async fn move_in_rows(pool: &sqlx::PgPool, guild: i64, old: u64, new: u64) -
         "UPDATE verify_started SET roles = array_replace(roles, $2, $3),
              pass_roles = array_replace(pass_roles, $2, $3)
          WHERE guild_id = $1 AND ($2 = ANY(roles) OR $2 = ANY(pass_roles))",
+        "UPDATE forms SET description = replace(description, ($2::bigint)::text, ($3::bigint)::text)
+         WHERE guild_id = $1 AND $2 <> $1",
         "UPDATE embeds SET channel_id = $3 WHERE guild_id = $1 AND channel_id = $2",
         // The create channel of an open temporary channel: its buttons take the rights from it.
         "UPDATE temp_voice_channels SET creator_id = $3 WHERE guild_id = $1 AND creator_id = $2",

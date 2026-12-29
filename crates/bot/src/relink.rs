@@ -322,7 +322,7 @@ mod tests {
         };
         // Moved by `relink` or by what it calls, by `lockdown::relink_*`, or read again after it.
         let moved = "embeds.channel_id embeds.message bot_messages.message feeds.channel_id feeds.ping_role \
-            feeds.routes forms.body forms.channel_id giveaway_plans.channel_id giveaway_plans.req giveaway_plans.extras \
+            feeds.message form_templates.body feeds.routes forms.body forms.channel_id giveaway_plans.channel_id giveaway_plans.req giveaway_plans.extras \
             giveaways.channel_id giveaways.req giveaways.extras guild_config.config level_roles.role_id \
             lock_snapshots.snapshot member_roles.roles message_rules.channel_id message_rules.spec \
             permit_roles.role_id quarantines.saved_roles reaction_posts.menus reaction_posts.message form_panels.message rr_dropped_roles.role_id \
@@ -351,8 +351,8 @@ mod tests {
             ("matched with the live server by name when it is read", "channel_drafts.draft \
                 channel_drafts.pushing channel_drafts.push_state server_layouts.image server_layouts.rules"),
             ("made again from what Discord says", "unpermittable_roles.role_id quarantine_overwrites.channel_id"),
-            ("no role and no channel", "embeds.webhook embeds.category_id feeds.target feeds.message \
-                feeds.last_post feeds.route_errors form_panels.forms form_templates.body \
+            ("no role and no channel", "embeds.webhook embeds.category_id feeds.target \
+                feeds.last_post feeds.route_errors form_panels.forms \
                 forms.channel_made forms.channel_panel forms.channel_issue giveaway_claims.place \
                 giveaway_plans.spec giveaways.winner_ids giveaways.past_winners giveaways.needs_repost \
                 heat_panic.raiders message_sends.posted_id owner_handovers.extra_owners \
@@ -478,6 +478,8 @@ mod tests {
             let mut s = store::Starter::StaffApplication.setup();
             let pick = (mode == Mode::Pick).then(|| Id::new(old));
             s.body.channel = Choice { mode, id: pick };
+            s.description = format!("Read <#{old}> first");
+            s.body.questions[0].description = s.description.clone();
             let form = store::create(&t.app.pool, id, 9, &s)
                 .await
                 .unwrap()
@@ -495,6 +497,8 @@ mod tests {
                 "{mode:?}"
             );
             assert_eq!(f.body.channel.id, pick.map(|_| Id::new(new)));
+            assert_eq!(f.description, format!("Read <#{new}> first"));
+            assert_eq!(f.body.questions[0].description, f.description);
             let jobs = t.take(store::CHANNEL_JOB).await;
             assert_eq!(jobs.len(), 1, "{mode:?}");
             assert_eq!(jobs[0].1["id"], json!(form));

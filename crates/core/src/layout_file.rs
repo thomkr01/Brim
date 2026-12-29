@@ -461,14 +461,18 @@ pub fn needs(f: &LayoutFile) -> Vec<&'static str> {
     out
 }
 
-/// Replaces every id in `map` (string or number value, or object key); returns how many.
+/// Replaces every id in `map` (string or number value, object key, or a mention in a text: see
+/// [`topic_mapped`]); returns how many values changed.
 pub fn swap_ids(v: &mut Value, map: &std::collections::HashMap<u64, u64>) -> usize {
     let hit = |s: &str| s.parse::<u64>().ok().and_then(|i| map.get(&i)).copied();
     match v {
-        Value::String(s) => hit(s).map_or(0, |n| {
-            *s = n.to_string();
-            1
-        }),
+        Value::String(s) => {
+            let new = hit(s).map(|n| n.to_string());
+            new.or_else(|| topic_mapped(s, map)).map_or(0, |new| {
+                *s = new;
+                1
+            })
+        }
         Value::Number(x) => match x.as_u64().and_then(|i| map.get(&i)) {
             Some(n) => {
                 *v = Value::from(*n);
@@ -526,8 +530,8 @@ pub fn lay_over(doc: &mut Value, part: &Value) {
     }
 }
 
-/// `topic` with its channel and role mentions moved to this server's ids; `None` when nothing
-/// changed.
+/// `topic` (or another text) with its channel and role mentions and its custom emojis moved to this
+/// server's ids; `None` when nothing changed.
 pub fn topic_mapped(topic: &str, map: &std::collections::HashMap<u64, u64>) -> Option<String> {
     let mut out = String::with_capacity(topic.len());
     let mut rest = topic;
@@ -535,11 +539,15 @@ pub fn topic_mapped(topic: &str, map: &std::collections::HashMap<u64, u64>) -> O
     while let Some(at) = rest.find('<') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let prefix = ["<#", "<@&"].into_iter().find(|p| rest.starts_with(p));
-        let swapped = prefix.and_then(|p| {
-            let end = rest.find('>')?;
-            let id: u64 = rest[p.len()..end].parse().ok()?;
-            Some((format!("{p}{}>", map.get(&id)?), end + 1))
+        let swapped = rest.find('>').and_then(|end| {
+            let tag = &rest[..end];
+            let id = match tag.strip_prefix("<#").or(tag.strip_prefix("<@&")) {
+                Some(id) => id,
+                None if tag.starts_with("<:") || tag.starts_with("<a:") => tag.rsplit_once(':')?.1,
+                None => return None,
+            };
+            let new = map.get(&id.parse().ok()?)?;
+            Some((format!("{}{new}>", &tag[..end - id.len()]), end + 1))
         });
         match swapped {
             Some((s, len)) => {
@@ -749,6 +757,12 @@ mod tests {
             "logging": {"fallback": GENERAL.to_string(), "mod": TICKET.to_string()},
             "automod": {"exempt_roles": [MOD.to_string()], "limit": 9}
         });
+        let greeting =
+            json!({"tickets": {"greeting": format!("Read <#{GENERAL}> or ask <@&{MOD}>")}});
+        assert_eq!(
+            mapped_settings(&greeting, &map)["tickets"]["greeting"],
+            format!("Read <#{}> or ask <@&{}>", 7 * G, 8 * G)
+        );
         let mapped = mapped_settings(&part, &map);
         // The ticket channel did not load: its setting goes, it never points at nothing.
         assert_eq!(
@@ -782,6 +796,13 @@ mod tests {
             Some(format!("See <#7> or ask <@&8> <@{PERSON}> <#x> <").as_str())
         );
         assert_eq!(topic_mapped("no mentions", &map), None);
+        assert_eq!(
+            topic_mapped(
+                &format!("<:gift:{GENERAL}><a:hi:{MOD}> <t:{GENERAL}:R>"),
+                &map
+            ),
+            Some(format!("<:gift:7><a:hi:8> <t:{GENERAL}:R>"))
+        );
     }
 
     #[test]
