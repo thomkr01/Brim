@@ -20,6 +20,10 @@ Failed closes were only logged, and `metrics::serve` returned on the first `acce
 
 A refused role edit returned at once, before the log with the old permissions, and a second run skips the roles that comply. *Avoid:* stop the loop, send the log, then return the error. Test: `a_lockdown_check_that_fails_part_way_logs_its_changes`.
 
+### A chain of empty private answers answered nothing.
+
+The send check read the answer of an answer button only, not of the answer steps of a chain, so a button with empty steps was posted. A press skipped each step and sent an edit with no text, which Discord refuses. *Avoid:* a check of a button reads its steps too, and a joined answer with nothing in it says a short line. Tests: `an_empty_answer_step_is_not_ready`, `a_chain_joins_its_steps_and_stops_at_a_refusal`.
+
 ### A command with no valid target said it succeeded.
 
 `t!warn @role` resolved no member and still replied "All members were warned!". *Avoid:* the shared target loop in `commands.rs` returns early with no targets and asks for a member when no name failed (a failed name was already answered). It is the one loop every mod command uses.

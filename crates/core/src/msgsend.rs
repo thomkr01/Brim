@@ -218,8 +218,10 @@ pub fn missing_in(m: &Value, answer: bool) -> Option<String> {
             return Some("Every menu option needs a name and an answer.".into());
         }
     }
+    // A button and each step of its chain answer alike.
     for b in links
         .iter()
+        .flat_map(|b| std::iter::once(*b).chain(b["actions"].as_array().into_iter().flatten()))
         .filter(|b| b["action"] == "answer" && b["answer_from"].is_null())
     {
         if let Some(why) = missing_in(&b["answer"], true) {
@@ -1325,5 +1327,25 @@ mod tests {
         server_buttons_out(&mut body);
         let kept = json!([{"type": 1, "components": [link]}]);
         assert_eq!(body["components"], kept);
+    }
+
+    /// An answer step of a chain needs text or an embed, as an answer button does.
+    #[test]
+    fn an_empty_answer_step_is_not_ready() {
+        let msg = |second: Value| {
+            json!({"content": "hi", "components": [{"type": 1, "components": [
+                {"type": 2, "style": 1, "label": "x", "action": "chain", "actions": [
+                    {"action": "answer", "answer": {"content": "a"}}, second]}]}]})
+        };
+        let empty = msg(json!({"action": "answer", "answer": {"content": " "}}));
+        assert!(missing(&empty).unwrap().contains("private answer"));
+        assert!(missing(&msg(json!({"action": "answer"}))).is_some());
+        for ok in [
+            json!({"action": "answer", "answer": {"content": "b"}}),
+            json!({"action": "answer", "answer_from": 4}),
+            json!({"action": "info:me"}),
+        ] {
+            assert_eq!(missing(&msg(ok)), None);
+        }
     }
 }

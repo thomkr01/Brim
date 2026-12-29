@@ -537,6 +537,14 @@ async fn run_chain(app: &App, i: &Interaction, steps: &[Value]) -> Out {
         }
     }
     out.content = lines.join("\n");
+    // Discord takes no empty answer: steps of an older copy can all be empty.
+    if out.content.is_empty()
+        && out.embeds.is_empty()
+        && out.rows.is_empty()
+        && out.picture.is_none()
+    {
+        return refusal(app, i.guild_id, "reply.menu.button_unused").await;
+    }
     out
 }
 
@@ -926,7 +934,10 @@ mod tests {
             {"type": 2, "style": 1, "label": "Stop", "action": "chain", "actions": [
                 {"action": "answer", "answer": {"content": "Before the stop"}},
                 {"action": "giveaway:987654321"},
-                {"action": "answer", "answer": {"content": "Never shown"}}]}]}]});
+                {"action": "answer", "answer": {"content": "Never shown"}}]},
+            {"type": 2, "style": 1, "label": "Empty", "action": "chain", "actions": [
+                {"action": "answer", "answer": {"content": ""}},
+                {"action": "answer"}]}]}]});
         let send: i64 = sqlx::query_scalar(
             "INSERT INTO message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail)
              VALUES ($1, $2, 1, $3, $4, 1, '') RETURNING id")
@@ -953,6 +964,14 @@ mod tests {
             0,
             "the chain stopped at the giveaway"
         );
+        // A copy sent with nothing in its steps: Discord takes no empty answer.
+        super::handle(
+            &t.app,
+            &press(g, 3, post, &format!("mb:{e}:{send}:0:b2"), &[]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(t.calls("This button is no longer in use"), 1);
         t.exec("DELETE FROM embeds WHERE guild_id = $1").await;
         t.cleanup().await;
     }
