@@ -206,7 +206,7 @@ const LOCK_AGAIN: i64 = 10;
 
 /// Locks the server now, or leaves it to [`LOCK_JOB`]. A failure is only logged.
 pub(crate) async fn auto_lock(app: &App, gid: Id<GuildMarker>, lock: AutoLock) {
-    let Err(e) = auto_lock_now(app, gid, &lock, lockdown::For::Asked).await else {
+    let Err(e) = auto_lock_now(app, gid, &lock, None).await else {
         return;
     };
     tracing::warn!(?e, "an automatic lockdown failed, its job tries again");
@@ -236,23 +236,26 @@ pub(crate) async fn auto_lock_job(
 ) -> Result<()> {
     let lock: AutoLock =
         serde_json::from_value(job.payload.clone()).context("bad auto_lock payload")?;
-    auto_lock_now(app, gid, &lock, lockdown::For::Job(job.id)).await
+    auto_lock_now(app, gid, &lock, Some(job.id)).await
 }
 
 async fn auto_lock_now(
     app: &App,
     gid: Id<GuildMarker>,
     lock: &AutoLock,
-    who: lockdown::For<'_>,
+    job: Option<i64>,
 ) -> Result<()> {
-    if !lockdown::lock_job(app, gid, lock.kind.clone(), None, who).await? {
-        return Ok(());
-    }
     let cause = match lock.cause.as_str() {
         "discord_automod" => "discord_automod",
         _ => "automod",
     };
-    lockdown::count(app, gid, "lockdown", cause, 1);
+    let who = match job {
+        Some(id) => lockdown::For::Job(id, cause),
+        None => lockdown::For::Asked(cause),
+    };
+    if !lockdown::lock_job(app, gid, lock.kind.clone(), None, who).await? {
+        return Ok(());
+    }
     if let Some((member, reason)) = &lock.why {
         let whole = !lockdown::is_cut(app, gid, &lock.kind)
             .await

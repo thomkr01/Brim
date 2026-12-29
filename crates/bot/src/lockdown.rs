@@ -169,30 +169,29 @@ pub async fn lock_for(
     kind: LockKind,
     secs: Option<i64>,
 ) -> Result<bool> {
-    lock_saving(app, gid, kind, secs, &mut false).await
-}
-
-/// [`lock_for`] that sets `saved` once this call saved its snapshot: an error after that leaves a
-/// (half applied) lock of this call's, an error before it leaves none.
-pub async fn lock_saving(
-    app: &App,
-    gid: Id<GuildMarker>,
-    kind: LockKind,
-    secs: Option<i64>,
-    saved: &mut bool,
-) -> Result<bool> {
-    lock_marked(app, gid, kind, secs, saved, For::Asked).await
+    lock_marked(app, gid, kind, secs, &mut false, For::Asked("staff")).await
 }
 
 /// Who a lock is for ([`lock_marked`]).
 #[derive(Clone, Copy)]
 pub(crate) enum For<'a> {
-    /// Whoever asked for it now.
-    Asked,
+    /// Whoever asked for it now, by the cause that the stats count.
+    Asked(&'static str),
     /// Panic mode: the key that marks the lock as its own (`panic::own_lock`).
     Panic(&'a str),
-    /// The scheduled job with this id. An unlock that took the job away ended what it was for.
-    Job(i64),
+    /// The scheduled job with this id, and the cause. An unlock that took the job away ended what
+    /// it was for.
+    Job(i64, &'static str),
+}
+
+impl For<'_> {
+    /// The cause of this lock in the stats.
+    fn cause(self) -> &'static str {
+        match self {
+            For::Asked(cause) | For::Job(_, cause) => cause,
+            For::Panic(_) => "panic",
+        }
+    }
 }
 
 /// [`lock_for`] for a job. Once the lock is saved, or meets one that Discord cut off, its `finish`
@@ -224,9 +223,11 @@ pub(crate) async fn is_cut(app: &App, gid: Id<GuildMarker>, kind: &LockKind) -> 
     Ok(cut.any(|k| k.overlaps(kind)))
 }
 
-/// [`lock_saving`] that, for panic mode, marks the lock as panic's own right after its snapshot is
-/// saved, while no other lock or unlock of the guild can run: an unlock or a second lock then
-/// always sees the mark.
+/// [`lock_for`] that sets `saved` once this call saved its snapshot: an error after that leaves a
+/// (half applied) lock of this call's, an error before it leaves none. A saved lock is counted here,
+/// once, also when it is cut off and finished later. For panic mode it marks the lock as panic's
+/// own right after its snapshot is saved, while no other lock or unlock of the guild can run: an
+/// unlock or a second lock then always sees the mark.
 pub(crate) async fn lock_marked(
     app: &App,
     gid: Id<GuildMarker>,
@@ -246,6 +247,7 @@ pub(crate) async fn lock_marked(
             brim_core::jobs::enqueue(&app.pool, gid.get() as i64, "unlock", job, now_secs() + d)
                 .await?;
         }
+        count(app, gid, "lockdown", who.cause(), 1);
         return Ok(true);
     }
     // A lock of the server is protection (`protect::why`): Edit in Discord ends. A lock of one
@@ -255,7 +257,7 @@ pub(crate) async fn lock_marked(
     }
     // Held until the lock is applied: a second lock waits, then sees this one as active.
     let _one = exclusive(app, gid).await;
-    if let For::Job(id) = who {
+    if let For::Job(id, _) = who {
         let there = "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE id = $1)";
         let there: bool = sqlx::query_scalar(there)
             .bind(id)
@@ -300,6 +302,7 @@ pub(crate) async fn lock_marked(
     forget_locks(gid.get());
     r?;
     *saved = true;
+    count(app, gid, "lockdown", who.cause(), 1);
     if let For::Panic(key) = who {
         crate::panic::own_lock(app, gid, key, true).await;
     }
@@ -311,9 +314,6 @@ pub(crate) async fn lock_marked(
         finish_later(app, gid, &kind).await?;
     }
     locked(app, gid, &kind, plan.kept, &done?).await?;
-    if matches!(who, For::Panic(_)) {
-        count(app, gid, "lockdown", "panic", 1);
-    }
     Ok(true)
 }
 
@@ -414,8 +414,9 @@ async fn tell_visible(app: &App, gid: Id<GuildMarker>, channels: &[u64]) {
     }
 }
 
-/// Counts a lock or unlock (`what`) in the stats, by its cause: `staff`, `panic`, `join_raid`.
-pub(crate) fn count(app: &App, gid: Id<GuildMarker>, what: &'static str, cause: &str, n: usize) {
+/// Counts a lock or unlock (`what`) in the stats, by its cause: `staff`, `timer`, `panic`,
+/// `join_raid`, `automod` or `discord_automod`.
+fn count(app: &App, gid: Id<GuildMarker>, what: &'static str, cause: &str, n: usize) {
     brim_core::stats::spawn(&app.pool, gid.get() as i64, what, cause, n as i64, None);
 }
 
@@ -946,7 +947,10 @@ pub async fn resume(app: &App) -> Result<()> {
             if unlocking {
                 return match snap.is_left() {
                     true => unlock_left(app, gid, snap.kind.as_ref()).await.map(drop),
-                    false => unlock(app, gid, snap.kind.as_ref()).await.map(drop),
+                    // Counted when it was claimed, before the restart.
+                    false => unlock_for(app, gid, snap.kind.as_ref(), None)
+                        .await
+                        .map(drop),
                 };
             }
             let _one = exclusive(app, gid).await;
@@ -959,8 +963,9 @@ pub async fn resume(app: &App) -> Result<()> {
             let later = match unlocking {
                 true => {
                     let mut job = json!({ "lock": k });
-                    if snap.is_left() {
-                        job["left"] = json!(true);
+                    match snap.is_left() {
+                        true => job["left"] = json!(true),
+                        false => job["counted"] = json!(true),
                     }
                     let (db, at) = (&app.pool, now_secs() + FINISH_AGAIN);
                     let job = brim_core::jobs::enqueue(db, guild as i64, "unlock", job, at);
@@ -1716,13 +1721,25 @@ async fn move_lock_rows(
 
 /// Lifts the active locks that overlap `which`, or all of them; returns how many were lifted.
 /// A lock lifted during panic that covered a part panic does not hold is taken again by panic.
-pub async fn unlock(app: &App, gid: Id<GuildMarker>, which: Option<&LockKind>) -> Result<usize> {
-    let (n, lifted) = unlock_now(app, gid, which).await?;
+/// `by`: the cause that the stats count, None for an unlock that is counted already.
+pub(crate) async fn unlock_for(
+    app: &App,
+    gid: Id<GuildMarker>,
+    which: Option<&LockKind>,
+    by: Option<&'static str>,
+) -> Result<usize> {
+    let (n, lifted) = unlock_now(app, gid, which, by).await?;
     crate::panic::relock(app, gid, which, &lifted).await;
     Ok(n)
 }
 
-/// [`unlock`] that staff asked for: it also ends the wait of a lock that a rule or a raid still wants
+/// [`unlock_for`] of a timer.
+#[cfg(test)]
+pub async fn unlock(app: &App, gid: Id<GuildMarker>, which: Option<&LockKind>) -> Result<usize> {
+    unlock_for(app, gid, which, Some("timer")).await
+}
+
+/// [`unlock_for`] that staff asked for: it also ends the wait of a lock that a rule or a raid still wants
 /// to make ([`crate::automod::auto_lock`], [`crate::joingate::raid_lock`]). The end of panic mode or of a timer does not.
 pub(crate) async fn unlock_by_staff(
     app: &App,
@@ -1730,7 +1747,7 @@ pub(crate) async fn unlock_by_staff(
     which: Option<&LockKind>,
 ) -> Result<usize> {
     crate::automod::forget_waiting_locks(app, gid, which).await?;
-    unlock(app, gid, which).await
+    unlock_for(app, gid, which, Some("staff")).await
 }
 
 /// How often Brim tries a part of an unlock that Discord refuses, and the wait in between. A try
@@ -1748,14 +1765,15 @@ pub(crate) async fn unlock_left(
     let _one = exclusive(app, gid).await;
     let mut all = store::locks(&app.pool, gid.get()).await?;
     all.retain(|s| s.is_left() && s.kind.as_ref() == kind);
-    Ok(lift(app, gid, all).await?.0)
+    Ok(lift(app, gid, all, None).await?.0)
 }
 
-/// [`unlock`] without panic taking anything back: how many locks it lifted, and their kinds.
+/// [`unlock_for`] without panic taking anything back: how many locks it lifted, and their kinds.
 pub(crate) async fn unlock_now(
     app: &App,
     gid: Id<GuildMarker>,
     which: Option<&LockKind>,
+    by: Option<&'static str>,
 ) -> Result<(usize, Vec<LockKind>)> {
     let _one = exclusive(app, gid).await;
     keep_stopped(app, gid).await?;
@@ -1770,10 +1788,13 @@ pub(crate) async fn unlock_now(
         if lock_thread(app, gid, k, false).await? {
             forget_timers(app, gid, k).await;
             done_by_hand(app, gid, vec![k.clone()]).await;
+            if let Some(by) = by {
+                count(app, gid, "unlock", by, 1);
+            }
             return Ok((1, vec![k.clone()]));
         }
     }
-    let (n, lifted) = lift(app, gid, all).await?;
+    let (n, lifted) = lift(app, gid, all, by).await?;
     let done = lifted.iter().chain(which).cloned().collect();
     done_by_hand(app, gid, done).await;
     Ok((n, lifted))
@@ -1876,11 +1897,14 @@ impl Rest {
     }
 }
 
-/// Undoes these locks. Run under [`exclusive`].
+/// Undoes these locks. A lock that was on is counted for `by` as soon as it is claimed: an unlock
+/// that stops here goes on as what is left of it, which is not counted again. Run under
+/// [`exclusive`].
 async fn lift(
     app: &App,
     gid: Id<GuildMarker>,
     locks: Vec<Snapshot>,
+    by: Option<&'static str>,
 ) -> Result<(usize, Vec<LockKind>)> {
     // `failed`: what Discord refused of a lock that was on.
     let (mut lifted, mut failed, mut some_left) = (0, 0, false);
@@ -1894,6 +1918,9 @@ async fn lift(
         forget_locks(gid.get());
         if !took? {
             continue;
+        }
+        if let Some(by) = by.filter(|_| !snap.is_left()) {
+            count(app, gid, "unlock", by, 1);
         }
         // The lock is claimed now, so one failed step must not leave the rest locked. A deleted
         // channel or role has nothing to restore.
@@ -2499,8 +2526,7 @@ pub async fn command(
         };
         return Ok(match unlock_by_staff(app, gid, kind.as_ref()).await? {
             0 => fail_key(app, gid, lift, "reply.lock.nothing_to_unlock", &[]).await,
-            n => {
-                count(app, gid, "unlock", "staff", n);
+            _ => {
                 finished(kind.as_ref(), name, lift, start.elapsed(), actor_id)
                     .own(app, gid)
                     .await
@@ -2521,7 +2547,6 @@ pub async fn command(
         .rest(&holding(app, gid).await?)
         .unwrap_or_else(|| kind.clone());
     Ok(if lock_for(app, gid, kind.clone(), duration_s).await? {
-        count(app, gid, "lockdown", "staff", 1);
         finished(
             Some(&took),
             type_name(&took),

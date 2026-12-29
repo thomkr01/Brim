@@ -808,6 +808,37 @@ async fn a_lock_job_that_failed_halfway_never_locks_again() {
     end(&t).await;
 }
 
+/// A lock counts once, when it is saved, also when Discord cuts it off. Its unlock counts once,
+/// also when a part of it is tried again.
+#[tokio::test]
+async fn a_lock_and_its_unlock_count_once() {
+    let Some(t) = T::new(711).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let counted = async || {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let sql = "SELECT kind || ' ' || feature || ' ' || n FROM stat_daily
+            WHERE guild_id = $1 AND kind IN ('lockdown', 'unlock') ORDER BY 1";
+        let q = sqlx::query_scalar::<_, String>(sql).bind(gid.get() as i64);
+        q.fetch_all(&t.app.pool).await.unwrap()
+    };
+    no_answer(&t, true);
+    lock_for(&t.app, gid, LockKind::Server, None)
+        .await
+        .unwrap_err();
+    no_answer(&t, false);
+    // The second press only finishes it.
+    lock_for(&t.app, gid, LockKind::Server, None).await.unwrap();
+    assert_eq!(counted().await, ["lockdown staff 1"]);
+    t.set(|m| m.fail_role_edit = true);
+    unlock_by_staff(&t.app, gid, None).await.unwrap();
+    t.set(|m| m.fail_role_edit = false);
+    let jobs = t.take("unlock").await;
+    assert_eq!(work(&t, gid, "unlock", jobs[0].1.clone(), 1).await, None);
+    assert_eq!(counted().await, ["lockdown staff 1", "unlock staff 1"]);
+    t.exec("DELETE FROM stat_daily WHERE guild_id = $1").await;
+    end(&t).await;
+}
+
 /// Discord is down at the end of a lock: no try counts, and nothing that must be put back is
 /// given up. When Discord answers again, everything is as before.
 #[tokio::test]
@@ -1326,7 +1357,7 @@ async fn an_unlock_without_its_database_puts_nothing_back_twice() {
             }
             gone.pool.close().await;
         };
-        let (r, ()) = tokio::join!(unlock_now(&gone, gid, None), away);
+        let (r, ()) = tokio::join!(unlock_now(&gone, gid, None, None), away);
         r.unwrap_err();
         assert_eq!(state(&t, gid), before, "away after {n}");
         // Staff take writing from the members for good.
