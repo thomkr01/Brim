@@ -480,7 +480,7 @@ async fn events(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
     let repo = repo_of_feed(r);
     if latest {
         // Send latest: the newest event of a kind this feed posts, now, even if it was posted
-        // before. Then every listed event is remembered, so the timer does not post them again.
+        // before. It is remembered, so the timer does not post it again (`remember_latest`).
         // A followed repository's pushes in the list are late: its newest commit stands in.
         let mut pick: Option<(feedhooks::Out, String, String)> = None;
         for e in list.iter().take(LATEST_TRIES) {
@@ -520,6 +520,7 @@ async fn events(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
             }
         }
         let sent = pick.is_some();
+        let picked = pick.as_ref().map(|p| p.1.clone());
         if let Some((out, id, _)) = pick {
             // A new delivery key each time, so a second Send latest posts again.
             let key = format!("gh:{id}:latest:{}", chrono::Utc::now().timestamp_millis());
@@ -532,14 +533,9 @@ async fn events(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
         }
         // A webhook feed's `primed` means "connected", and its events come by webhook: no list.
         if !r.hook {
-            for e in &new {
-                remember(format!("gh:{}", e["id"].as_str().unwrap_or("")))
-                    .await
-                    .map_err(db)?;
-            }
-            sqlx::query("update feeds set primed = true where id = $1")
-                .bind(r.id)
-                .execute(&st.db)
+            let picked = picked.as_deref();
+            let mut conn = st.db.acquire().await.map_err(db)?;
+            remember_latest(&mut conn, r, &new, picked)
                 .await
                 .map_err(db)?;
         }
@@ -610,7 +606,8 @@ async fn events(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
         .await
         .map_err(db)?;
     }
-    if let Some(t) = tag {
+    // Send latest left events unread: the next check must get the list, not "not changed".
+    if let Some(t) = tag.filter(|_| !(latest && r.primed)) {
         etags.insert((r.id, false), t);
     }
     Ok(())
@@ -656,6 +653,29 @@ fn push_of(r: &Due, branch: &str, new: &[&Value]) -> Value {
             head.get(..12).unwrap_or(head)
         ),
     })
+}
+
+/// What Send latest remembers of the events list. A feed that has read the list before keeps the
+/// other new events for the next check; the first read takes them all, as a timed check does.
+async fn remember_latest(
+    db: &mut sqlx::PgConnection,
+    r: &Due,
+    new: &[&Value],
+    picked: Option<&str>,
+) -> sqlx::Result<()> {
+    let ids = new.iter().filter_map(|e| e["id"].as_str());
+    for id in ids.filter(|id| !r.primed || picked == Some(*id)) {
+        sqlx::query("insert into feed_seen (feed_id, item) values ($1, $2) on conflict do nothing")
+            .bind(r.id)
+            .bind(format!("gh:{id}"))
+            .execute(&mut *db)
+            .await?;
+    }
+    sqlx::query("update feeds set primed = true where id = $1")
+        .bind(r.id)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// The commit that Send latest posted is not new to [`commits`]. Only for a feed that has read the
@@ -915,6 +935,44 @@ mod tests {
         remember_sent_commit(&mut *tx, -11, "bbb").await.unwrap();
         let got: Vec<String> = sqlx::query_scalar(seen).fetch_all(&mut *tx).await.unwrap();
         assert_eq!(got, ["c:aaa", "c:bbb"]);
+    }
+
+    /// Send latest posts one event: the other new ones stay for the next check. A first read
+    /// takes them all.
+    #[tokio::test]
+    async fn send_latest_keeps_the_waiting_events() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let db = brim_core::db::connect(&url).await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        for (id, primed) in [(-13, true), (-14, false)] {
+            sqlx::query(
+                "insert into feeds (id, guild_id, channel_id, kind, target, created_by, primed)
+                 values ($1, 9710000013, 1, 'github', 'a/b', 1, $2)",
+            )
+            .bind(id)
+            .bind(primed)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        let feeds = due(&mut *tx, 60.0).await.unwrap();
+        let list = [json!({"id": "2"}), json!({"id": "1"})];
+        let new: Vec<&Value> = list.iter().collect();
+        for (id, want) in [(-13, vec!["gh:2"]), (-14, vec!["gh:1", "gh:2"])] {
+            let feed = feeds.iter().find(|d| d.id == id).unwrap();
+            remember_latest(&mut tx, feed, &new, Some("2"))
+                .await
+                .unwrap();
+            let got: Vec<String> =
+                sqlx::query_scalar("select item from feed_seen where feed_id = $1 order by item")
+                    .bind(id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .unwrap();
+            assert_eq!(got, want, "{id}");
+        }
     }
 
     /// A push read from the list makes the webhook's push post.
