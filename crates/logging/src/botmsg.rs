@@ -4483,13 +4483,6 @@ pub const SECURITY_ERRORS: &[(&str, &str, &[&str], &[&str], &str)] = &[
         "This change needs 2FA for this server. Open this server on the {dashboard}, choose Confirm 2FA in the account menu, then try again within 10 minutes.",
     ),
     (
-        "reply.settings.main_roles_owners",
-        "main roles are for the owners",
-        &[],
-        &[],
-        "Anti-nuke monitors the main roles, so only the owner and Extra Owners can change them",
-    ),
-    (
         "reply.settings.not_main_role",
         "cannot be a main role",
         &["target", "reason"],

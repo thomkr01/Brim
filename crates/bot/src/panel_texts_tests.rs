@@ -489,7 +489,6 @@ fn settings_errors_name_what_went_wrong() {
     let old = [
         ("reply.settings.needs_2fa", format!("This change needs 2FA for this server. Open this server on the {link}, choose Confirm 2FA in the account menu, then try again within 10 minutes.")),
         ("reply.settings.needs_2fa_dashboard", format!("This setting needs 2FA, so change it on the {link}")),
-        ("reply.settings.main_roles_owners", s("Anti-nuke monitors the main roles, so only the owner and Extra Owners can change them")),
         ("reply.settings.not_main_role", s("<@&5> cannot be a main role: why")),
         ("reply.settings.ta_usage", s("[10] Trusted Admins: use `USER ?add 10` or `USER ?remove 10`")),
         ("reply.settings.ta_owners", s("Only the owner and Extra Owners can change Trusted Admins")),
