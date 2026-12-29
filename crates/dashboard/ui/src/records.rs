@@ -969,7 +969,7 @@ pub fn NoteList(guild: String) -> impl IntoView {
     view! {
         <div class="card row">
             {crate::form::one_member(q)}
-            <input placeholder="New note" aria-label="new note" maxlength="500" prop:value=text on:input=move |e| text.set(event_target_value(&e)) />
+            <input placeholder="New note" aria-label="new note" title="5 to 500 characters" maxlength="500" class:need=move || text.with(|t| short_note(t)) prop:value=text on:input=move |e| text.set(event_target_value(&e)) />
             <AddButton label="Add note" attr:disabled=move || busy.get() on:click=move |_| add() />
             <button class="ghost" on:click=move |_| { ask(Ask::new("Remove every note of this user?").yes("Sweep user").danger(), move |_| post("/sweep".into(), json!({"user_id": q.get_untracked()}), busy, None)) }>"Sweep user"</button>
             <button class="ghost" on:click=move |_| { ask(Ask::new("Remove every note in this server?").text("This cannot be undone.").yes("Sweep server").danger(), move |_| post("/sweep".into(), json!({"all": true}), busy, None)) }>"Sweep server"</button>
@@ -1005,7 +1005,7 @@ pub fn NoteList(guild: String) -> impl IntoView {
                     {(!edits.is_empty()).then(|| view! { <details><summary>{format!("History ({})", edits.len())}<crate::common::FoldArrow /></summary><ul>
                         {edits.iter().map(|e| view! { <li><span class="muted">{format!("{} by ", s(&e["at"]))}{by_name(names, &e["by"], &e["ai_client"])}": "</span>{s(&e["old"])}" → "{s(&e["new"])}</li> }).collect_view()}
                     </ul></details> })}
-                    <div class="row"><input maxlength="500" aria-label="note text" prop:value=body on:input=move |e| body.set(event_target_value(&e)) />
+                    <div class="row"><input maxlength="500" aria-label="note text" title="5 to 500 characters" class:need=move || body.with(|t| short_note(t)) prop:value=body on:input=move |e| body.set(event_target_value(&e)) />
                         <button on:click=move |_| save()>"Save"</button>
                         <button class="ghost" on:click=move |_| { let del = del.clone(); ask(Ask::new("Delete this note?").yes("Delete").danger(), move |_| post(format!("/{del}/delete"), json!({}), busy, None)) }>"Delete"</button></div>
                 </div> }
@@ -1013,6 +1013,12 @@ pub fn NoteList(guild: String) -> impl IntoView {
         </For>
         {pager(page, move || rows.get().len(), load)}
     }
+}
+
+/// A typed note that the server refuses as too short (`brim_core::notes::NOTE_MIN`). An empty box is not wrong yet.
+fn short_note(text: &str) -> bool {
+    let n = text.trim().chars().count();
+    n > 0 && n < 5
 }
 
 /// Whether a report can be dismissed or opened again here: one that was actioned in Discord stays as it was recorded.
@@ -1556,4 +1562,14 @@ fn reports_have_channel(v: &Value) -> bool {
     let l = &v["config"]["logging"];
     let set = |x: &Value| !(x.is_null() || x == "");
     v["config"].is_null() || set(&l["routes"]["report"]) || set(&l["fallback"])
+}
+
+#[cfg(test)]
+mod note_tests {
+    #[test]
+    fn a_note_of_one_to_four_characters_is_marked() {
+        for (text, short) in [("", false), ("   ", false), ("x", true), (" abcd ", true), ("abcde", false), ("æøåæø", false)] {
+            assert_eq!(super::short_note(text), short, "{text:?}");
+        }
+    }
 }
