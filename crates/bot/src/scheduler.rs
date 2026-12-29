@@ -96,6 +96,24 @@ async fn dispatch(app: &Arc<App>, job: &Job) -> Result<()> {
         jobs::retry(&app.pool, job.id, 60, false).await?;
         return Err(crate::channel_push::Held.into());
     }
+    // The voice states come with the server's GuildCreate. Until then a temporary channel only
+    // looks empty. After a day without one the job ends: `temp_voice::restart` queues it again.
+    let needs_voice = [
+        brim_core::temp_voice::END_JOB,
+        brim_core::temp_voice::CLAIM_JOB,
+    ];
+    if needs_voice.contains(&job.kind.as_str())
+        && !app
+            .logger
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .knows_voice(gid)
+    {
+        if jobs::retry_free(&app.pool, job.id, 15, jobs::WALK_SECS, None).await? {
+            return Err(crate::channel_push::Held.into());
+        }
+        return Ok(());
+    }
     // Protection first: Edit in Discord ends when Brim starts to protect the server.
     // One UPDATE, its error only logged: it never holds the protection job back.
     // A lock of one channel is none (`protect::why`): asked for, or finished after a cut off try.

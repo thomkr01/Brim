@@ -997,6 +997,54 @@ mod tests {
         t.cleanup().await;
     }
 
+    /// After a restart the voice states come with the server's GuildCreate. A due job waits for
+    /// them without a counted try: the channel only looks empty.
+    #[tokio::test]
+    async fn a_job_waits_for_the_voice_states_after_a_restart() {
+        let Some(t) = T::new(709).await else { return };
+        server(&t, json!({})).await;
+        let owner = member(&t, 1);
+        voice(&t, owner, Some(CREATE)).await;
+        wait_for(&t, 1).await;
+        voice(&t, owner, Some(first(&t))).await;
+        voice(&t, owner, None).await;
+        t.take(END_JOB).await;
+        sqlx::query("UPDATE temp_voice_channels SET empty_since = now() - interval '61 seconds' WHERE guild_id = $1")
+            .bind(t.g(0).get() as i64)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        // The restart: nothing is known of the voice channels.
+        *t.app.logger.lock().unwrap() = brim_logging::Logger::new(t.app.me);
+        let g = t.g(0).get() as i64;
+        let payload = json!({"channel": first(&t)});
+        let later = crate::app::now_secs() + 86_400;
+        let id = jobs::enqueue(&t.app.pool, g, END_JOB, payload.clone(), later)
+            .await
+            .unwrap();
+        let job = || jobs::Job {
+            id,
+            guild_id: g,
+            kind: END_JOB.into(),
+            payload: payload.clone(),
+            attempts: 1,
+        };
+        let delete = format!("DELETE /channels/{}", first(&t));
+        crate::scheduler::run_claimed(&t.app, vec![job()]).await;
+        assert_eq!(t.calls(&delete), 0, "the owner may be inside");
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM scheduled_jobs WHERE id = $1")
+            .bind(id)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 1, "the job waits");
+        // The GuildCreate: nobody is inside.
+        t.app.logger.lock().unwrap().seed_voice(t.g(0), []);
+        crate::scheduler::run_claimed(&t.app, vec![job()]).await;
+        assert_eq!(t.calls(&delete), 1);
+        t.cleanup().await;
+    }
+
     #[tokio::test]
     async fn who_joins_an_emptied_channel_of_another_member_can_claim_it() {
         let Some(t) = T::new(662).await else { return };
