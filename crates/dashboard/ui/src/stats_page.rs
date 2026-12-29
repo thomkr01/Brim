@@ -98,7 +98,8 @@ impl Item {
             return ChartData::default();
         };
         let all = self.one_kind().is_some();
-        let keep = |k: &str| all || t.kinds.is_empty() || t.kinds.contains(&k);
+        let kinds = t.kinds_for(self.cause.as_deref());
+        let keep = |k: &str| all || kinds.is_empty() || kinds.contains(&k);
         let d = if t.levels {
             ChartData::from_levels(answer, keep)
         } else {
@@ -182,10 +183,11 @@ impl Layout {
         let counted = |it: &Item| {
             !it.premade
                 || topic(&it.topic).is_some_and(|t| {
-                    if t.kinds.is_empty() {
+                    let kinds = t.kinds_for(it.cause.as_deref());
+                    if kinds.is_empty() {
                         !ever.is_empty()
                     } else {
-                        t.kinds.iter().any(|k| ever.iter().any(|e| e == k))
+                        kinds.iter().any(|k| ever.iter().any(|e| e == k))
                     }
                 })
         };
@@ -903,6 +905,39 @@ mod tests {
         // A topic that is not in the list any more draws nothing.
         e.topic = "gone".into();
         assert!(e.item("a".into()).data(&answer).series.is_empty());
+    }
+
+    #[test]
+    fn every_premade_card_with_a_cause_draws_what_is_counted_under_it() {
+        // The kinds the bot counts under each cause, for the cards' topics.
+        let counted: [(&str, &[&str]); 8] = [
+            ("automod", &["ban", "kick", "timeout", "warn"]),
+            ("discord_automod", &["warn", "timeout"]),
+            ("warn_points", &["ban", "kick", "timeout"]),
+            ("staff", &["ban", "kick", "timeout", "warn"]),
+            ("appeal", &["unban", "untimeout"]),
+            ("joingate", &["ban", "kick", "timeout", "warn"]),
+            ("join_raid", &["raid", "raid_caught", "raid_stopped", "lockdown"]),
+            ("raider_list", &["ban", "kick", "quarantine"]),
+        ];
+        for p in PREMADE {
+            let Some(cause) = p.cause else { continue };
+            let (_, kinds) = counted.iter().find(|c| c.0 == cause).expect(cause);
+            let answer: serde_json::Map<String, Value> = kinds
+                .iter()
+                .map(|k| (k.to_string(), json!({"gauge": false, "series": [1]})))
+                .collect();
+            let card = Item::premade(p);
+            let drawn = card.data(&json!({ "kinds": answer }));
+            assert_eq!(drawn.series.len(), kinds.len(), "{}", p.id);
+            // A copy of the card that a server saved draws the same.
+            let copy = Item::from_json(&card.to_json()).unwrap();
+            assert_eq!(copy.data(&json!({ "kinds": answer })).series, drawn.series, "{}", p.id);
+            // The card shows when only its own counts exist.
+            let ever: Vec<String> = kinds.iter().map(|k| k.to_string()).collect();
+            let shown = Layout::default().shown(&ever, false);
+            assert!(shown.iter().any(|c| c.id == p.id), "{}", p.id);
+        }
     }
 
     #[test]
