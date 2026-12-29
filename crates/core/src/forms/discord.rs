@@ -522,7 +522,7 @@ pub fn page_buttons(form: i64, page: usize, hash: &str) -> serde_json::Value {
 /// The Withdraw button under the member's own answer to an application.
 pub fn withdraw_button(form: i64) -> serde_json::Value {
     serde_json::json!({"type": 1, "components": [
-        button("Withdraw", &format!("fm:w:{form}"), 4, "{e:x}"),
+        button("Withdraw", &format!("fm:w:{form}"), 4, "{e:close}"),
     ]})
 }
 

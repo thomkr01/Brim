@@ -710,7 +710,7 @@ async fn send_form(
         Ok(sent) => {
             let mut r = done(Some(sent_text(app, gid, &dd.name, sent).await));
             if store::waits(&app.pool, g, form, uid).await? {
-                let row = json!({"type": 1, "components": [button("Withdraw", format!("fd:w:{form}"), 4, "{e:x}")]});
+                let row = json!({"type": 1, "components": [button("Withdraw", format!("fd:w:{form}"), 4, "{e:close}")]});
                 if let Some(d) = r.data.as_mut() {
                     d.components = Some(vec![component(row)]);
                 }

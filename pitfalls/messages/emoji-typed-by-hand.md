@@ -8,6 +8,10 @@ Seen: Message Builder, message limits and logs.
 
 ## Cases
 
+### A tag named an icon that does not exist
+
+`{e:x}` stood on the withdrawn line of a form and on the Withdraw button, and there is no `x.svg`: the line had no icon and the button no emoji, with no error. *Avoid:* name an icon that is in `assets/icons`. Test: `every_emoji_tag_in_the_code_has_an_icon`.
+
 ### An icon file held a hidden `<metadata>` block.
 
 The program that saved `join_gate.svg` added a signed manifest with its own name in it, so the file grew to 8 KB and named the tool that wrote it. The emoji check failed it only by chance (on decimals and size). *Avoid:* `tools/emojis.mjs check` now fails any `<metadata>` element and any extra `xmlns:` name. Write a picture as plain SVG text and run the check before the commit.

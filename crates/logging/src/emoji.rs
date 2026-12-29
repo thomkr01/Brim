@@ -485,4 +485,36 @@ mod tests {
             assert!(std::path::Path::new(&path).exists(), "{n}.svg missing");
         }
     }
+
+    /// The bot uploads one emoji for each icon file, so a `{e:name}` tag with no file shows
+    /// nothing. Looks at every text and button in the code of the crates that post on Discord.
+    #[test]
+    fn every_emoji_tag_in_the_code_has_an_icon() {
+        fn walk(dir: &std::path::Path, root: &str) {
+            for f in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()) {
+                if f.is_dir() {
+                    walk(&f, root);
+                    continue;
+                }
+                let code = std::fs::read_to_string(&f).unwrap();
+                // Tests name tags that do not exist, on purpose.
+                let code = code.split("\n#[cfg(test)]\nmod ").next().unwrap();
+                for line in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                    for tag in line.split("{e:").skip(1) {
+                        let Some((n, _)) = tag.split_once('}') else {
+                            continue;
+                        };
+                        if !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+                            let icon = format!("{root}/assets/icons/{n}.svg");
+                            assert!(std::path::Path::new(&icon).exists(), "{f:?}: {{e:{n}}}");
+                        }
+                    }
+                }
+            }
+        }
+        let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+        for c in ["core", "logging", "bot", "dashboard"] {
+            walk(format!("{root}/crates/{c}/src").as_ref(), &root);
+        }
+    }
 }
