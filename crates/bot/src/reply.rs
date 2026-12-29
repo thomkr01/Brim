@@ -1237,7 +1237,12 @@ pub async fn run_delete(app: &App, payload: &Value) -> Result<()> {
 pub const PURGE_RECENT_SECS: i64 = 5 * 60;
 
 /// Bulk delete `user`'s messages of the last [`PURGE_RECENT_SECS`] among the channel's last 100.
-pub async fn purge_user(app: &App, channel: Id<ChannelMarker>, user: Id<UserMarker>) -> Result<()> {
+/// Returns the deleted ids.
+pub async fn purge_user(
+    app: &App,
+    channel: Id<ChannelMarker>,
+    user: Id<UserMarker>,
+) -> Result<Vec<Id<MessageMarker>>> {
     let msgs = app.http.channel_messages(channel).limit(100).await?;
     let cutoff = now_secs() - PURGE_RECENT_SECS;
     let ids: Vec<_> = msgs
@@ -1247,7 +1252,8 @@ pub async fn purge_user(app: &App, channel: Id<ChannelMarker>, user: Id<UserMark
         .filter(|m| m.author.id == user && m.timestamp.as_secs() > cutoff)
         .map(|m| m.id)
         .collect();
-    delete_batch(app, channel, &ids).await
+    delete_batch(app, channel, &ids).await?;
+    Ok(ids)
 }
 
 /// Deletes tracked (channel, message) pairs, one bulk delete per channel; too old ones are skipped.

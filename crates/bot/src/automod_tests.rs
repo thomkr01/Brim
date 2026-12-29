@@ -146,6 +146,56 @@ async fn a_heat_timeout_is_counted_as_automod_heat() {
     t.cleanup().await;
 }
 
+/// The purge of the channel reaches its last 100 messages only: a tracked message past them is
+/// deleted on its own, and every deleted message is counted.
+#[tokio::test]
+async fn a_heat_purge_deletes_and_counts_every_tracked_message() {
+    let Some(t) = T::new(636).await else { return };
+    let gid = t.g(0);
+    let user = t.base + 5;
+    t.server_config(
+        0,
+        t.owner(),
+        json!({"automod": {"enabled": true}, "misc": {"purge_last_100": true}}),
+    )
+    .await;
+    let cfg = t.app.cfg(gid.get()).await.unwrap();
+    let now = crate::app::now_secs();
+    let id = |n: u64| (((now * 1000 - 1_420_070_400_000) as u64) << 22) + n;
+    let (listed, older) = (id(1), id(2));
+    let sent = twilight_model::util::Timestamp::from_secs(now).unwrap();
+    t.set(|m| {
+        m.members.insert((gid.get(), user), vec![]);
+        m.recent = vec![json!({"id": listed.to_string(), "channel_id": "7",
+            "author": {"id": user.to_string(), "username": "x", "discriminator": "0", "avatar": null},
+            "content": "spam", "timestamp": sent.iso_8601().to_string(), "type": 0, "attachments": [],
+            "embeds": [], "mentions": [], "mention_roles": [], "mention_everyone": false,
+            "pinned": false, "tts": false})];
+    });
+    let mut history = brim_automod::heat::UserHistory::default();
+    history.track(7, listed);
+    history.track(7, older);
+    let state = (Default::default(), history);
+    t.app.heat.lock().unwrap().insert((gid.get(), user), state);
+    let spammer = (Id::new(user), "x");
+    let _ = strike_member(&t.app, &cfg, gid, spammer, Id::new(7), None, None).await;
+    assert_eq!(t.calls(&format!("DELETE /channels/7/messages/{older}")), 1);
+    // The count is written by a task of its own.
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let n = t
+        .count("SELECT coalesce(sum(n), 0)::bigint FROM stat_daily WHERE guild_id = $1 AND kind = 'purged_messages'")
+        .await;
+    assert_eq!(n, 2);
+    for sql in [
+        "DELETE FROM automod_strikes WHERE guild_id = $1",
+        "DELETE FROM mod_actions WHERE guild_id = $1",
+        "DELETE FROM stat_daily WHERE guild_id = $1",
+    ] {
+        t.exec(sql).await;
+    }
+    t.cleanup().await;
+}
+
 /// The restore job belongs to its membership, and a member who left or waits for verification
 /// gets nothing (and no retried job).
 #[tokio::test]

@@ -17,6 +17,10 @@ A refused delete in Discord was only a warning in the log. The row was gone, so 
 
 The Join Gate sent its DM before it looked at Brim's permission, so each joiner was told of a ban and stayed. *Avoid:* a DM before a punishment asks `refusing` and `permitted` first. Test: `the_join_gate_tells_no_punishment_it_cannot_do`.
 
+### A heat purge dropped the messages that it did not delete.
+
+After the purge of the channel, Auto Mod dropped every tracked message of that channel from its list. The purge reads the last 100 only and can fail, so spam stayed, and what the purge deleted was not counted. *Avoid:* `reply::purge_user` returns the deleted ids; only those leave the list, and their number is counted. Test: `a_heat_purge_deletes_and_counts_every_tracked_message`.
+
 ### A log named members and messages that nothing happened to
 
 `voice remove` logged everyone that was picked, also those it skipped, and logged nothing when the list was full after the first. A giveaway whose first post failed was logged as deleted when the later post worked.

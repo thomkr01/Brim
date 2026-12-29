@@ -1189,13 +1189,18 @@ async fn strike_member(
             s.value = 0.0;
         }
     }
+    let mut deleted = 0;
     if cfg.misc.purge_last_100 || act.purge {
-        if let Err(e) = reply::purge_user(app, ch, user).await {
-            tracing::warn!(?e, "automod purge failed");
+        match reply::purge_user(app, ch, user).await {
+            // What it did not reach stays tracked and is deleted below.
+            Ok(gone) => {
+                deleted = gone.len();
+                msgs.retain(|&(c, m)| c != ch.get() || !gone.iter().any(|id| id.get() == m));
+            }
+            Err(e) => tracing::warn!(?e, "automod purge failed"),
         }
-        msgs.retain(|&(c, _)| c != ch.get());
     }
-    let deleted = reply::purge_ids(app, &msgs).await;
+    deleted += reply::purge_ids(app, &msgs).await;
     brim_core::stats::spawn(
         &app.pool,
         gid.get() as i64,
