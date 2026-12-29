@@ -36,3 +36,7 @@ A cancel on Discord's consent screen (no `code`), a second login tab (state mism
 ### The Update page showed "Newest: Could not reach GitHub right now." and an empty release list after a release, with nothing in the log.
 
 `update::get_json` turned every failure (no connection, the hourly limit of 60 unauthenticated calls per server address, a bad answer) into `None` with no log, and `builds` kept no list, so one failed refresh emptied the page. The limit is shared with the GitHub feeds and with the compare and pull request calls of one page load. *Avoid:* log a failed call (WARN with the url and reason) and send its reason to the page (`error`); name the limit with its reset time; keep the last good release list on a failed refresh, and do not retry a failed refresh for 30 s. `GITHUB_TOKEN` (public read only, already passed to the dashboard) is sent to api.github.com calls only, never to the registry. Every GitHub call of the dashboard is in `update.rs` (`get_json`, attestation check, which returns its own error) and `feedfollow.rs` (already names its limit).
+
+### The verification reminder said the member is removed with every fail action.
+
+With "If they do not verify" set to Quarantine, the reminder DM threatened removal, but the member is quarantined and stays. *Avoid:* a text about a later action takes the action from the setting, in a variable. Test: `the_reminder_names_the_fail_action`.

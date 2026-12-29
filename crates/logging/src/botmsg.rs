@@ -467,7 +467,7 @@ fn build() -> Vec<Def> {
         RED,
         &format!("{TIMEOUT} You were timed out by automod{{why}}{{note}}"),
     ));
-    out.push(plain("dm.verify_reminder", "Verification reminder", g, &["guild.name", "time"], "Verification needed", ORANGE, &format!("{WARNING} You have not verified in `{{guild.name}}`, so you cannot see its channels. Verify in its verification channel within {{time}}, or you will be removed from the server.")));
+    out.push(plain("dm.verify_reminder", "Verification reminder", g, &["guild.name", "time", "penalty"], "Verification needed", ORANGE, &format!("{WARNING} You have not verified in `{{guild.name}}`, so you cannot see its channels. Verify in its verification channel within {{time}}, or you will be {{penalty}}.")));
     for (key, name, color) in [
         ("dm.appeal_approved", "Appeal approved", GREEN),
         ("dm.appeal_denied", "Appeal denied", RED),
@@ -7576,6 +7576,11 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
         "ban",
         "How often it happened and how long the ban is",
         " 3 times in 24 hours, so you were banned for 7 days",
+    ),
+    (
+        "penalty",
+        "What happens if they do not verify",
+        "removed from the server",
     ),
     (
         "next",

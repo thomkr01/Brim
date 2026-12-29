@@ -1551,7 +1551,15 @@ pub(crate) async fn remind(
     }
     let server = guild_name(app, gid).await;
     let time = period(v.verify.time_limit_ms);
-    let vars = [("guild.name", server.as_str()), ("time", time.as_str())];
+    let penalty = match v.verify.on_fail {
+        FailAction::Quarantine => "quarantined",
+        _ => "removed from the server",
+    };
+    let vars = [
+        ("guild.name", server.as_str()),
+        ("time", time.as_str()),
+        ("penalty", penalty),
+    ];
     crate::reply::dm_msg(app, Some(gid), user, "dm.verify_reminder", &vars, &[]).await;
     Ok(())
 }
