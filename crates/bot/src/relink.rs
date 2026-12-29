@@ -177,6 +177,11 @@ async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) {
             }
         }
     }
+    // After the rows above, so the job reads the new ids.
+    let new: Vec<u64> = map.values().copied().collect();
+    if let Err(e) = brim_core::reaction_roles::redraw(&app.pool, g, &new).await {
+        tracing::warn!(?e, %gid, "queueing the edit of reaction role posts failed");
+    }
 }
 
 /// The old ids in `map` that were channels in the image.
@@ -355,7 +360,7 @@ mod tests {
             feeds.routes forms.body forms.channel_id giveaway_plans.channel_id giveaway_plans.req giveaway_plans.extras \
             giveaways.channel_id giveaways.req giveaways.extras guild_config.config level_roles.role_id \
             lock_snapshots.snapshot member_roles.roles message_rules.channel_id message_rules.spec \
-            permit_roles.role_id quarantines.saved_roles reaction_posts.menus rr_dropped_roles.role_id \
+            permit_roles.role_id quarantines.saved_roles reaction_posts.menus reaction_posts.message form_panels.message rr_dropped_roles.role_id \
             rr_given.role_id rr_held_roles.roles rr_made_roles.role_id rr_picks.role_id \
             scheduled_jobs.payload sticky_msgs.channel_id sticky_runs.channel_id tickets.channel_id \
             former_staff_roles.role_id verify_started.roles verify_started.pass_roles temp_voice_channels.creator_id";
@@ -363,9 +368,9 @@ mod tests {
             ("the message in Discord went with its channel", "form_panels.channel_id \
                 message_sends.channel_id message_sends.body message_webhooks.channel_id giveaways.thread_id \
                 message_runs.channel_id message_tag_runs.channel_id embeds.message_channel embeds.published \
-                reaction_posts.channel_id reaction_posts.message ticket_panel_posts.channel_id \
+                reaction_posts.channel_id ticket_panel_posts.channel_id \
                 message_new_channels.channel_id temp_voice_channels.channel_id auto_slowmode.channel_id \
-                invite_links.channel_id nsfw_scans.channel_id form_panels.message"),
+                invite_links.channel_id nsfw_scans.channel_id"),
             ("a record of what was", "action_log.target_id action_log.inverse appeals.log_channel \
                 appeals.answers case_proofs.channel_id form_responses.review_channel form_responses.answers \
                 joingate_actions.filters mod_actions.target_id nuke_incidents.data jobs_given_up.payload \
@@ -534,6 +539,69 @@ mod tests {
                 .is_some());
             t.take(store::CHANNEL_JOB).await;
         }
+        t.cleanup().await;
+    }
+
+    /// The posted message of a drop-down menu gets the new role: its options hold role ids.
+    #[tokio::test]
+    async fn a_relink_edits_a_posted_drop_down_menu() {
+        use brim_core::reaction_roles::{self as store, Item, Menu, Style};
+        let Some(t) = crate::test_support::T::new(708).await else {
+            return;
+        };
+        let g = t.g(0);
+        let id = g.get() as i64;
+        let (old, new) = (t.base * 100 + 1, t.base * 100 + 2);
+        t.server_config(0, t.owner(), json!({})).await;
+        t.exec("DELETE FROM reaction_posts WHERE guild_id = $1")
+            .await;
+        let menu = Menu {
+            style: Style::Menu,
+            items: vec![Item {
+                role: Id::new(old),
+                label: "A".into(),
+                description: String::new(),
+                emoji: String::new(),
+            }],
+            ..Default::default()
+        };
+        let look = json!({"content": format!("Pick <@&{old}>")});
+        let mut posts = vec![];
+        // The second post's channel was deleted: Discord does not know its message.
+        for (name, message) in [("one", 11), ("two", 12)] {
+            let post = store::save(
+                &t.app.pool,
+                id,
+                None,
+                name,
+                Some(&look),
+                std::slice::from_ref(&menu),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            store::record_post(&t.app.pool, id, post, 500 + message, message)
+                .await
+                .unwrap();
+            posts.push(post);
+        }
+        t.set(|m| m.gone_messages.push(12));
+        relink(&t.app, g, &HashMap::from([(old, new)]), &img(&[])).await;
+        let jobs = t.take(store::POST_JOB).await;
+        assert_eq!(jobs.len(), 2);
+        for (_, p, _) in jobs {
+            crate::reaction_roles::react_job(&t.app, g, &p)
+                .await
+                .unwrap();
+        }
+        assert_eq!(t.calls("PATCH /channels/511/messages/11"), 1);
+        // The option, and the text's mention.
+        assert_eq!(t.calls(&format!("\"value\":\"{new}\"")), 2);
+        assert_eq!(t.calls(&format!("Pick <@&{new}>")), 2);
+        let gone = store::post(&t.app.pool, id, posts[1]).await.unwrap();
+        assert!(gone.unwrap().gone, "the Overview says it");
+        t.exec("DELETE FROM reaction_posts WHERE guild_id = $1")
+            .await;
         t.cleanup().await;
     }
 

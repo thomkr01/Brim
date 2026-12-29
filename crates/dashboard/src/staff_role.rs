@@ -74,6 +74,10 @@ async fn move_rows(st: &AppState, guild: i64, old: i64, new: i64) {
             "moving saved rows to a level role made again failed"
         );
     }
+    let r = brim_core::reaction_roles::redraw(&st.db, guild, &[new as u64]).await;
+    if let Err(e) = r {
+        tracing::warn!(?e, guild, "queueing the edit of reaction role posts failed");
+    }
     let r = brim_core::giveaways::relink_roles(&st.db, guild, old, new).await;
     if let Err(e) = r {
         tracing::warn!(

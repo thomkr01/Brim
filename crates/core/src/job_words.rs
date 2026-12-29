@@ -472,7 +472,7 @@ pub const WORDS: &[Words] = &[
     ),
     one(
         "rr_react",
-        "putting the reactions on a reaction role message",
+        "updating a reaction role message",
         Do("Save the reaction role message on the dashboard again."),
     ),
     one(

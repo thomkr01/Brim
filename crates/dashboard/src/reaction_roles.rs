@@ -54,15 +54,6 @@ fn now() -> i64 {
 // ---------------------------------------------------------------------------------------------
 // The page
 
-async fn look(st: &AppState, guild: i64) -> Result<Option<Value>, ApiError> {
-    Ok(sqlx::query_scalar(
-        "select message from bot_messages where guild_id = $1 and key = 'rr.post'",
-    )
-    .bind(guild)
-    .fetch_optional(&st.db)
-    .await?)
-}
-
 /// The post as Discord gets it.
 async fn body(
     st: &AppState,
@@ -70,8 +61,7 @@ async fn body(
     own: Option<&Value>,
     menus: &[Menu],
 ) -> Result<Value, ApiError> {
-    let saved = look(st, guild).await?;
-    Ok(store::post_message(own.or(saved.as_ref()), menus))
+    Ok(store::body(&st.db, guild, own, menus).await?)
 }
 
 async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
@@ -158,7 +148,7 @@ async fn queue_react(
     brim_core::jobs::enqueue(
         &st.db,
         guild,
-        "rr_react",
+        store::POST_JOB,
         json!({"post": p.id, "drop": drop}),
         now(),
     )

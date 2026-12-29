@@ -160,7 +160,12 @@ async fn hold(app: &App, job: &Job, secs: i32) -> Result<()> {
 }
 
 /// One raw call through the bot's client, so the one rate limiter sees it.
-async fn call(app: &App, method: Method, path: String, body: Option<&Value>) -> Result<Value> {
+pub(crate) async fn call(
+    app: &App,
+    method: Method,
+    path: String,
+    body: Option<&Value>,
+) -> Result<Value> {
     let mut b = RequestBuilder::raw(method, path);
     if let Some(body) = body {
         b = b.json(body);

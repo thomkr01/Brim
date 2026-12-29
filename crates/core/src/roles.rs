@@ -137,6 +137,9 @@ pub async fn move_in_rows(pool: &sqlx::PgPool, guild: i64, old: u64, new: u64) -
     for (table, column, ids) in [
         ("reaction_posts", "menus", &quoted),
         ("forms", "body", &quoted),
+        // The own texts of the reaction role posts and form panels.
+        ("reaction_posts", "message", &plain),
+        ("form_panels", "message", &plain),
         // The roles that may use a trigger, or not.
         ("message_rules", "spec", &quoted),
         // Mentions in texts (`<#id>`, `<@&id>`, a link to the channel).

@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 use twilight_http::request::channel::reaction::RequestReactionType;
+use twilight_http::request::Method;
 use twilight_model::{
     application::interaction::{Interaction, InteractionData},
     channel::message::{component::Component, Embed, EmojiReactionType, MessageFlags},
@@ -36,7 +37,7 @@ use crate::{
 
 /// Adds the reactions of a reaction menu and takes off those of emoji that left it. Payload
 /// `{"post": id, "drop": [emoji, ...]}`.
-pub const REACT_JOB: &str = "rr_react";
+pub const REACT_JOB: &str = brim_core::reaction_roles::POST_JOB;
 /// Takes a role from everyone who holds it. Payload `{"role": id}`.
 pub const STRIP_JOB: &str = "rr_strip";
 /// Compares the reactions of a server's reaction menus with the roles Brim gave, and fixes the
@@ -900,7 +901,7 @@ async fn reaction_item(
 }
 
 /// The job `rr_react`: puts the reactions on a posted reaction menu (the same emoji again changes
-/// nothing) and takes off those of roles that left it.
+/// nothing) and takes off those of roles that left it. With `edit` it writes the message first.
 pub async fn react_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
     let Some(id) = p["post"].as_i64() else {
         return Ok(());
@@ -911,6 +912,23 @@ pub async fn react_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()>
     let (Some(c), Some(m)) = (post.channel_id, post.message_id) else {
         return Ok(());
     };
+    if p["edit"] == true {
+        let own = post.message.as_ref().map(|m| &m.0);
+        let body = store::body(&app.pool, post.guild_id, own, &post.menus.0).await?;
+        let path = format!("channels/{c}/messages/{m}");
+        let sent = crate::channel_push::call(app, Method::Patch, path, Some(&body)).await;
+        match sent {
+            // Deleted, with its channel or alone: the Overview says so.
+            Err(e) if http_err::gone_any(&e) => {
+                return store::mark_gone(&app.pool, post.guild_id, &[m]).await;
+            }
+            Err(e) if http_err::refused(&e) => {
+                tracing::warn!(?e, %gid, post = id, "editing a reaction roles post failed");
+                return Ok(());
+            }
+            r => drop(r?),
+        }
+    }
     let (channel, message) = (Id::new(c as u64), Id::new(m as u64));
     for old in p["drop"]
         .as_array()

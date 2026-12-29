@@ -41,6 +41,10 @@ Nothing noticed a catch channel deleted in Discord: no Overview row and no fix, 
 
 The create channel's picked category can be deleted in Discord. Each new channel then named it, Discord refused each one, and only the temporary voice log said so: the general "gone" row leaves voice picks to the voice rows, and those looked only at a full category. *Avoid:* a row that takes a setting over from the "gone" row reports each id of that setting. Test: `rows_name_a_gone_create_channel_and_a_full_category`.
 
+### A drop-down role menu kept the id of a role made again.
+
+A restore moved the saved menu, but not the posted message: its options hold role ids, so a pick gave nothing. *Avoid:* an id that a posted message holds moves only with an edit of it: `reaction_roles::redraw` queues that for each post that names a new id. Test: `a_relink_edits_a_posted_drop_down_menu`.
+
 ### A new Ticket category setting left every open DM ticket without relay and commands.
 
 `ticket_here` took a DM row only when the channel sat in today's category, so a saved setting decided what an existing channel is. *Avoid:* the ticket's row decides; an in-memory set of open ticket channels keeps other messages free of a query (`may_be_ticket`). Test: `a_dm_ticket_stays_one_when_the_ticket_category_changes`.
