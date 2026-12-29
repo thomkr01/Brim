@@ -619,6 +619,17 @@ pub const KEPT_ON_RETURN: &[&str] = &[
     "raider_autolist",
 ];
 
+/// The kinds that stay when a server deletes its data while Brim is in it. They take back what Brim
+/// did: the end of a temp ban, the rest of a long timeout, the main roles a timeout took, a
+/// giveaway role that ends, and an automatic slowmode.
+pub const KEPT_ON_PURGE: &[&str] = &[
+    "unban",
+    "timeout_renew",
+    "restore_main_roles",
+    "giveaway_role_off",
+    "slowmode_off",
+];
+
 fn words(kind: &str) -> Option<&'static Words> {
     WORDS.iter().find(|w| w.kind == kind)
 }

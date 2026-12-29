@@ -12,6 +12,8 @@ Seen: Channel Setup and Auto Setup, dashboard server, joins and verification, pa
 
 `purge_guild` empties `lock_snapshots`, `quarantines.saved_roles`, the `panic_end` and revert jobs, and `guild_owners`, while the bot stays in the server. *Avoid:* `api::purge` refuses while any `lock_snapshots` row exists (also one that is unlocking), while `recovery::no_backup_now` is true, or while a staff or automatic quarantine (not `on_join`) exists. It writes the checked owner back into `guild_owners`, so the next transfer still runs the D47 reset.
 
+The delete also took the jobs that end a temp ban, a long timeout or a giveaway role, and the record of the AutoMod rule that Brim wrote. *Avoid:* the dashboard calls `db::purge_guild_in_use`, which keeps the jobs of `job_words::KEPT_ON_PURGE` and queues the job that turns the rule off. The delete waits while Edit in Discord is on. *Check:* `purge_waits_for_a_quarantine_and_keeps_the_owner_row`.
+
 ### A backup kept the slowmode of a flood
 
 A backup during an automatic slowmode saved that value. A restore set it with no job to end it.

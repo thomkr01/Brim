@@ -1773,7 +1773,25 @@ pub async fn purge(
             "a lock, panic mode, anti-nuke revert or quarantine is running, and the purge would delete what it gives back: end it, release the quarantined members, then try again".into(),
         ));
     }
-    brim_core::db::purge_guild(&st.db, guild).await?;
+    // The person holds Brim's Manage Channels role until the end job has run.
+    let editing: bool = sqlx::query_scalar(
+        "select exists(select 1 from discord_edit where guild_id = $1 and state = 'on')
+             or exists(select 1 from scheduled_jobs where guild_id = $1 and kind = $2)",
+    )
+    .bind(guild)
+    .bind(brim_core::discord_edit::END_JOB)
+    .fetch_one(&st.db)
+    .await?;
+    if editing {
+        return Err(ApiError::BadRequest(
+            "Edit in Discord is on, and the purge would delete the record of the role it gave: end it on the Channel Setup page, then try again".into(),
+        ));
+    }
+    // Discord did not answer: a bot has the id of its application (but a very old one).
+    let bot = st.discord.bot_id().await;
+    let bot = bot.unwrap_or(st.discord.client_id.clone());
+    let bot = bot.parse().unwrap_or_default();
+    brim_core::db::purge_guild_in_use(&st.db, guild, bot).await?;
     // The bot rewrites `guild_owners` only on GuildCreate/GuildUpdate; without it the next owner
     // transfer looks like a first sight and skips the handover reset. The owner was just checked.
     sqlx::query(
@@ -4522,9 +4540,10 @@ pub(crate) mod g3_handler_tests {
     /// D47 (S1): the 30 s owner memo still names user 7, but the bot already moved the server on.
     #[tokio::test]
     async fn purge_waits_for_a_quarantine_and_keeps_the_owner_row() {
-        let Some((st, s, g)) = setup(9_893_000_000).await else {
+        let Some((mut st, s, g)) = setup(9_893_000_000).await else {
             return;
         };
+        st.discord.client_id = "42".into();
         let run = |q: &'static str| {
             let db = st.db.clone();
             async move { sqlx::query(q).bind(g).execute(&db).await.unwrap() }
@@ -4564,7 +4583,42 @@ pub(crate) mod g3_handler_tests {
             "the snapshot is kept"
         );
         run("delete from lock_snapshots where guild_id = $1").await;
+        run("insert into scheduled_jobs (guild_id, kind, run_at) values ($1, 'discord_edit_end', now())").await;
+        let r = purge(st.clone(), s.clone(), g).await;
+        assert!(
+            matches!(r, Err(ApiError::BadRequest(_))),
+            "the role of Edit in Discord is taken back first"
+        );
+        run("delete from scheduled_jobs where guild_id = $1").await;
+        run("insert into scheduled_jobs (guild_id, kind, payload, run_at) values ($1, 'unban', '{\"user\": 5}', now() + interval '1 day'), ($1, 'case_log', '{}', now())").await;
+        run("insert into auto_slowmode (channel_id, guild_id, prior_secs, set_secs) values ($1 + 1, $1, 5, 30)").await;
+        run("insert into automod_rule_approved (guild_id, rule_id, fingerprint, approved_by) values ($1, 6, 'f', 7), ($1, 5, 'f', 42)").await;
         let _ = purge(st.clone(), s.clone(), g).await.unwrap();
+        // A temp ban still ends, and the bot turns its AutoMod rule off.
+        let jobs: Vec<String> =
+            sqlx::query_scalar("select kind from scheduled_jobs where guild_id = $1 order by kind")
+                .bind(g)
+                .fetch_all(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(jobs, ["keyword_rule_sync", "unban"]);
+        let rules: Vec<i64> =
+            sqlx::query_scalar("select rule_id from automod_rule_approved where guild_id = $1")
+                .bind(g)
+                .fetch_all(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(rules, [5]);
+        let before: i32 =
+            sqlx::query_scalar("select prior_secs from auto_slowmode where guild_id = $1")
+                .bind(g)
+                .fetch_one(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(before, 5);
+        run("delete from auto_slowmode where guild_id = $1").await;
+        run("delete from scheduled_jobs where guild_id = $1").await;
+        run("delete from automod_rule_approved where guild_id = $1").await;
         let owner: Option<i64> =
             sqlx::query_scalar("select owner_id from guild_owners where guild_id = $1")
                 .bind(g)

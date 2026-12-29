@@ -1191,6 +1191,9 @@ pub fn NukeCoverage(guild: String) -> impl IntoView {
     }
 }
 
+/// What a delete of the server's data leaves, said before and after it.
+const STAYS: &str = "Brim still ends temporary bans, long timeouts, giveaway roles and automatic slowmodes on time, and gives back the main roles a timeout took. Until then it keeps only the member, role and channel IDs and the times for this.";
+
 /// Owner-only "delete all stored data" for the server, confirmed by typing the server's name.
 #[component]
 pub fn PurgeData(guild: String) -> impl IntoView {
@@ -1204,9 +1207,17 @@ pub fn PurgeData(guild: String) -> impl IntoView {
             .map(|x| s(&x["name"]))
             .unwrap_or_default()
     });
-    let (open, typed) = (RwSignal::new(false), RwSignal::new(String::new()));
+    let (open, typed, gone) = (
+        RwSignal::new(false),
+        RwSignal::new(String::new()),
+        RwSignal::new(false),
+    );
     let (msg, need) = (Msg::default(), step_up());
     let busy = RwSignal::new(false);
+    // The page and the menu still hold the deleted settings, so closing the last window loads the app again.
+    let reload = move || {
+        let _ = web_sys::window().map(|w| w.location().reload());
+    };
     let matches = move || !typed.get().trim().is_empty() && typed.get().trim() == name.get().trim();
     let purge = move |_| {
         let (g, n) = (gid.get_value(), typed.get_untracked());
@@ -1228,30 +1239,29 @@ pub fn PurgeData(guild: String) -> impl IntoView {
             need,
             move |_| {
                 typed.set(String::new());
-                busy.set(true);
-                msg.ok("All stored data for this server was deleted. Brim now runs on default settings.");
-                // The page and the menu still hold the deleted settings.
-                // replay: none, it loads the app again after a delete
-                set_timeout(
-                    || {
-                        let _ = web_sys::window().map(|w| w.location().reload());
-                    },
-                    std::time::Duration::from_secs(5),
-                );
+                gone.set(true);
             },
         );
     };
     view! {
         <div class="card">
             <h3>"Delete server data"</h3>
-            <p class="muted">"Deletes everything Brim stores for this server: settings, cases, logs, backups, tickets and permits. This cannot be undone. It waits while a lock, panic mode or a quarantine runs, because their saved roles and overwrites are deleted too. Data is also deleted automatically 30 days after Brim is removed."</p>
+            <p class="muted">"Deletes everything Brim stores for this server: settings, cases, logs, backups, tickets and permits. This cannot be undone. It cannot run during a lock, panic mode, a quarantine or Edit in Discord, because it would also delete the roles and overwrites they give back: end these first. Data is also deleted automatically 30 days after Brim is removed."</p>
             <button class="danger" disabled=move || busy.get() on:click=move |_| open.set(true)>{busy_label(move || busy.get(), "Delete all data")}</button>
         </div>
         <Fade when=open>
             <crate::common::Modal label="Delete server data" close=Callback::new(move |_| { open.set(false) })><div class="card">
                 <p>"Type the server name "<b>{name}</b>" to delete all of its stored data."</p>
+                <p class="muted">{STAYS}</p>
                 <input aria-label="server name" autocomplete="off" prop:value=typed on:input=move |e| typed.set(event_target_value(&e)) />
                 <div class="row"><button class="ghost" on:click=move |_| open.set(false)>"Cancel"</button><button class="danger" disabled=move || !matches() || busy.get() on:click=purge>{busy_label(move || busy.get(), "Delete")}</button></div>
+            </div></crate::common::Modal>
+        </Fade>
+        <Fade when=gone>
+            <crate::common::Modal label="Server data deleted" close=Callback::new(move |_| reload())><div class="card">
+                <p>"The stored data of this server was deleted. Brim now runs on default settings."</p>
+                <p class="muted">{STAYS}</p>
+                <div class="row"><button on:click=move |_| reload()>"Close"</button></div>
             </div></crate::common::Modal>
         </Fade>
         <Toast msg />

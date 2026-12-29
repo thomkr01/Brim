@@ -2196,8 +2196,13 @@ pub(crate) async fn queue_rule_syncs(app: &App) -> Result<()> {
         "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
          SELECT c.guild_id, 'keyword_rule_sync', jsonb_build_object('quiet', true),
                 now() + make_interval(secs => ((c.guild_id >> 22) % $1)::float8)
-         FROM (SELECT DISTINCT ON (guild_id) guild_id, config FROM guild_config
-               ORDER BY guild_id, version DESC) c
+         FROM ((SELECT DISTINCT ON (guild_id) guild_id, config FROM guild_config
+                ORDER BY guild_id, version DESC)
+               -- A server that deleted its data has a rule to turn off and no settings.
+               UNION ALL
+               SELECT DISTINCT guild_id, '{}'::jsonb FROM automod_rule_approved a
+               WHERE approved_by = $2
+                 AND NOT EXISTS (SELECT 1 FROM guild_config g WHERE g.guild_id = a.guild_id)) c
          WHERE (c.config #>> '{automod,filters,words,use_discord_automod}' = 'true'
                 OR EXISTS (SELECT 1 FROM automod_rule_approved r
                            WHERE r.guild_id = c.guild_id AND r.approved_by = $2))

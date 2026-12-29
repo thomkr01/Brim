@@ -380,6 +380,65 @@ pub async fn purge_guild(pool: &PgPool, guild: i64) -> Result<()> {
     Ok(())
 }
 
+/// [`purge_guild`] while Brim (`bot`, its user id) stays in the server: the jobs of
+/// [`crate::job_words::KEPT_ON_PURGE`] stay, and one job turns off the keyword rule Brim wrote in Discord's AutoMod.
+pub async fn purge_guild_in_use(pool: &PgPool, guild: i64, bot: i64) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let jobs: Vec<(String, serde_json::Value, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        "SELECT kind, payload, run_at FROM scheduled_jobs WHERE guild_id = $1 AND kind = ANY($2)",
+    )
+    .bind(guild)
+    .bind(crate::job_words::KEPT_ON_PURGE)
+    .fetch_all(&mut *tx)
+    .await?;
+    // `slowmode_off` reads the value from before the flood here.
+    let slow: serde_json::Value = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(to_jsonb(s)), '[]') FROM auto_slowmode s WHERE guild_id = $1",
+    )
+    .bind(guild)
+    .fetch_one(&mut *tx)
+    .await?;
+    let rule: Option<(i64, String)> = sqlx::query_as(
+        "SELECT rule_id, fingerprint FROM automod_rule_approved
+         WHERE guild_id = $1 AND approved_by = $2 LIMIT 1",
+    )
+    .bind(guild)
+    .bind(bot)
+    .fetch_optional(&mut *tx)
+    .await?;
+    sqlx::query("SELECT purge_guild($1)")
+        .bind(guild)
+        .execute(&mut *tx)
+        .await?;
+    for (kind, payload, at) in jobs {
+        crate::jobs::enqueue(&mut *tx, guild, &kind, payload, at.timestamp()).await?;
+    }
+    sqlx::query(
+        "INSERT INTO auto_slowmode SELECT * FROM jsonb_populate_recordset(NULL::auto_slowmode, $1)",
+    )
+    .bind(slow)
+    .execute(&mut *tx)
+    .await?;
+    if let Some((id, fingerprint)) = rule {
+        // The bot's sync turns the rule off while this row is there, then deletes the row.
+        sqlx::query(
+            "INSERT INTO automod_rule_approved (guild_id, rule_id, fingerprint, approved_by)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(guild)
+        .bind(id)
+        .bind(fingerprint)
+        .bind(bot)
+        .execute(&mut *tx)
+        .await?;
+        let now = chrono::Utc::now().timestamp();
+        let quiet = serde_json::json!({"quiet": true});
+        crate::jobs::enqueue(&mut *tx, guild, "keyword_rule_sync", quiet, now).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Every guild marked as left, and whether it left more than `days` ago (due for [`purge_guild`]).
 pub async fn left_guilds(pool: &PgPool, days: i32) -> Result<Vec<(i64, bool)>> {
     Ok(sqlx::query_as(
