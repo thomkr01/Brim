@@ -16,6 +16,10 @@ An emoji picture in the text box is a non-editable part. A click on it (the Give
 
 The editor draws bold, italic and the rest in the next frame after an input (`request_animation_frame`), and that draw put back only the caret, not the whole selection. A format key (Ctrl+I, a toolbar button, the link key) that came between the text and the draw, or a draw that landed between a selection and the key, acted on a collapsed selection: `**bold**` with Italic gave `****bold**`. A person on a slow phone or a busy tab can do it; the e2e sweep did it twice on a slow runner. *Avoid:* a format action first draws the box up to date (`live_box`, which calls `draw_now`), and every draw keeps the whole selection with its direction; never wait in a test to hide it. The e2e sweep sends the key in the same moment as the text.
 
+### An empty answer of a chain step had no red mark
+
+The check before a send (`msgsend::missing_in`) refused a chain with an empty private answer step, and the editor marked only the answer of an answer button. *Avoid:* a new part of that check gets its mark on the same parts of the editor. Test: `an_empty_private_answer_is_marked_also_as_a_step`.
+
 ### Click-to-edit in the preview must not become a second editor
 
 A click on a part of the editor's own preview opens the editor's text box or button popup for that part; it holds no data. `discord::bot` marks parts only when the message carries `_edit` and each embed `_i` (its place in the editor's message, since colour-only embeds are left out of the preview). Other previews carry neither and stay plain. *Avoid:* the part's address (`data-p`, `data-b`) is the editor's own JSON pointer or row:place, checked to plain path characters before it goes into a selector. Links in the text, spoilers and menus keep their Discord behaviour. From 940 px card width the phone preview shows beside the desktop one (notice only once); `e2e` selectors on the preview use `.first()` where the editor is closed.

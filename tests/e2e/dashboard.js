@@ -462,6 +462,13 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     if (!(await until(() => page.locator('.pop button[aria-label="remove this step"]').first().isDisabled(), Boolean))) failed.push('embeds: a chain of two steps can lose a step');
     await page.click('.pop button:has-text("Add a step")');
     if ((await until(() => page.locator('.pop .opts .fo').count(), (n) => n === 3)) !== 3) failed.push('embeds: Add a step adds no step');
+    // A step with no answer is marked, and the message could not be sent.
+    for (const i of [0, 1, 2]) {
+      if (!(await shows(page.locator('.pop .opts .fo').nth(i).locator('input.need')))) failed.push(`embeds: step ${i + 1} with no answer is not marked red`);
+      await page.fill(`.pop .opts .fo >> nth=${i} >> input[aria-label="what this step says"]`, `Step ${i + 1}`);
+    }
+    await settle(page);
+    if (!(await gone(page.locator('.dbtn.need')))) failed.push('embeds: a chain with its answers is still marked red');
     await page.click('.pop button:has-text("Done")');
     await page.locator('.mside .mcard').screenshot({ path: `${out}/embed_builder.png` });
     await page.click('.tabs button:has-text("Send")');
