@@ -1670,6 +1670,21 @@ mod tests {
     }
 
     #[test]
+    fn panic_status_shows_both_triggers() {
+        for (executors, heat, status, trigger) in [
+            (0, false, "Disabled", "Off"),
+            (0, true, "Enabled", "Off"),
+            (3, false, "Enabled", "3 quarantined staff"),
+        ] {
+            let c = GuildCfg::parse(
+                &json!({"panic": {"executors": executors, "heat_algorithm": heat}}),
+            );
+            let shown = |code| (row(&PANIC, code).get)(&c);
+            assert_eq!((shown("1"), shown("8")), (status.into(), trigger.into()));
+        }
+    }
+
+    #[test]
     fn prefix_edits_the_first_warn_action() {
         let mut doc = json!({});
         apply(&mut doc, "misc.warn_actions.0.points", Edit::Put(json!(5)));
