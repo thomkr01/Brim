@@ -6886,6 +6886,7 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
             "Webhook Update",
             "Webhook Delete",
             "Message Builder Webhook Deleted",
+            "Message Builder Webhook Moved",
             "Feed Webhook Deleted",
             "Feed Webhook Moved",
             "Feed Broken",

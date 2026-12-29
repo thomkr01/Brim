@@ -129,9 +129,9 @@ pub async fn on_audit(app: &App, e: &AuditLogEntry) -> Result<()> {
     .await
 }
 
-/// Someone moved Brim's webhook to another channel: feeds would post in the wrong channel, so
-/// when feeds use it Brim deletes it (the delete then marks its Message Builder copies) and
-/// makes a new one in the feed's channel at the next post. Anti-nuke counts the edit on its own.
+/// Someone moved Brim's webhook to another channel: feeds, sends and stickies would post in the
+/// wrong channel, so Brim deletes it (the delete then marks its Message Builder copies) and makes
+/// a new one in its own channel at the next post. Anti-nuke counts the edit on its own.
 async fn on_moved(app: &App, e: &AuditLogEntry) -> Result<()> {
     let (Some(gid), Some(target)) = (e.guild_id, e.target_id) else {
         return Ok(());
@@ -146,33 +146,40 @@ async fn on_moved(app: &App, e: &AuditLogEntry) -> Result<()> {
         return Ok(());
     }
     let (guild, hook) = (gid.get() as i64, target.get() as i64);
-    let row: Option<i64> = sqlx::query_scalar(
-        "select w.channel_id from message_webhooks w where w.webhook_id = $1 and w.guild_id = $2
-         and exists (select 1 from feeds f where f.channel_id = w.channel_id
-                     or exists (select 1 from jsonb_each_text(f.routes) r where r.value = w.channel_id::text))",
+    let row: Option<(i64, bool)> = sqlx::query_as(
+        "delete from message_webhooks w where w.webhook_id = $1 and w.guild_id = $2
+         returning w.channel_id,
+           exists (select 1 from feeds f where f.channel_id = w.channel_id
+                   or exists (select 1 from jsonb_each_text(f.routes) r where r.value = w.channel_id::text))",
     )
     .bind(hook)
     .bind(guild)
     .fetch_optional(&app.pool)
     .await?;
-    let Some(channel) = row else { return Ok(()) };
-    sqlx::query("delete from message_webhooks where webhook_id = $1 and guild_id = $2")
-        .bind(hook)
-        .bind(guild)
-        .execute(&app.pool)
-        .await?;
+    let Some((channel, feeds)) = row else {
+        return Ok(());
+    };
+    let (title, place, next) = match feeds {
+        true => ("Feed Webhook Moved", "Feed channel", "feed post"),
+        false => ("Message Builder Webhook Moved", "Channel", "send"),
+    };
     let deleted = app.http.delete_webhook(Id::new(target.get())).await;
     let effect = match deleted {
-        Ok(_) => "Brim deleted that webhook and makes a new one in this channel at the next feed post.",
-        Err(ref e) if crate::http_err::gone(e) => "Brim makes a new webhook in this channel at the next feed post.",
-        Err(_) => "Brim could not delete that webhook (delete it by hand in the other channel). It makes a new one in this channel at the next feed post.",
+        Ok(_) => format!("Brim deleted that webhook and makes a new one in this channel at the next {next}."),
+        Err(ref e) if crate::http_err::gone(e) => format!("Brim makes a new webhook in this channel at the next {next}."),
+        Err(_) => format!("Brim could not delete that webhook (delete it by hand in the other channel). It makes a new one in this channel at the next {next}."),
     };
-    let mut log =
-        Log::new("Feed Webhook Moved", ORANGE).line("Feed channel", &format!("<#{channel}>"));
+    let mut log = Log::new(title, ORANGE).line(place, &format!("<#{channel}>"));
     if let Some(u) = e.user_id {
         log = log.user("Moved by", u.get());
     }
-    send_log(app, gid.get(), LogKind::Webhook, log.line("Effect", effect)).await
+    send_log(
+        app,
+        gid.get(),
+        LogKind::Webhook,
+        log.line("Effect", &effect),
+    )
+    .await
 }
 
 /// A deleted channel takes its webhook with it: forget the row (and its token).
@@ -227,6 +234,37 @@ mod tests {
     use crate::test_support::T;
     use brim_core::msgsend::msghook;
     use serde_json::json;
+
+    /// A webhook that someone moved is dropped, with or without a feed, so no send posts in the
+    /// other channel.
+    #[tokio::test]
+    async fn a_moved_webhook_is_not_used_again() {
+        let Some(t) = T::new(713).await else { return };
+        let gid = t.g(0);
+        t.server_config(0, t.owner(), json!({"logging": {"fallback": "88"}}))
+            .await;
+        t.app.log_public.lock().unwrap().insert(
+            (gid, twilight_model::id::Id::new(88)),
+            (false, std::time::Instant::now()),
+        );
+        sqlx::query("insert into message_webhooks (channel_id, guild_id, webhook_id, token) values ($1, $1, 5555, 'x')")
+            .bind(gid.get() as i64)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        let moved = serde_json::from_value(json!({
+            "action_type": 51, "id": "1", "guild_id": gid.to_string(), "target_id": "5555",
+            "user_id": "77",
+            "changes": [{"key": "channel_id", "old_value": "1", "new_value": "2"}],
+        }))
+        .unwrap();
+        super::on_audit(&t.app, &moved).await.unwrap();
+        let kept = "SELECT count(*) FROM message_webhooks WHERE guild_id = $1";
+        assert_eq!(t.count(kept).await, 0);
+        assert_eq!(t.calls("DELETE /webhooks/5555"), 1);
+        assert_eq!(t.calls("Custom message webhook moved"), 1);
+        t.cleanup().await;
+    }
 
     /// After a new bot token the stored webhook token is read from Discord again: an outage
     /// then does not mean the webhook was deleted.

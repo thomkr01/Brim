@@ -8,6 +8,10 @@ Seen: Message Builder.
 
 ## Cases
 
+### A moved webhook posted a channel's messages in another channel.
+
+Brim keeps one webhook per channel and posts through it without reading where it is now. Only the webhooks that a feed used were dropped when someone moved them, so sends, schedules and stickies of the other channels went to the new channel. *Avoid:* a moved webhook of Brim is deleted, whoever uses it (`on_moved`). Test: `a_moved_webhook_is_not_used_again`.
+
 ### Auto Mod deleted Brim's own message
 
 A custom message with a webhook name comes back as a message of a webhook, which has no author that Brim knows. Auto Mod judged it as any other and deleted one with an invite.
