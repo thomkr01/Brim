@@ -1496,6 +1496,29 @@ pub fn module_of(section: &str) -> Option<&'static str> {
     }
 }
 
+pub const SAME_CHANNEL: &str =
+    "The verification channel cannot be the quarantine channel too. Pick another channel.";
+
+/// The verification channel and the quarantine channel are two channels. A change of the config
+/// that makes them one is refused from both sides; a pair that is stored so already stays. The
+/// one rule of the dashboard's writes and the bot's settings commands.
+pub fn channels_apart(new: &Value, old: &Value) -> Result<(), &'static str> {
+    fn id(v: &Value) -> Option<&str> {
+        v.as_str().filter(|s| !s.is_empty())
+    }
+    let pair = |c: &'_ Value| {
+        (
+            id(&c["verification"]["channel"]).map(str::to_string),
+            id(&c["antinuke"]["quarantine_channel"]).map(str::to_string),
+        )
+    };
+    let (verification, quarantine) = pair(new);
+    if verification.is_some() && verification == quarantine && pair(new) != pair(old) {
+        return Err(SAME_CHANNEL);
+    }
+    Ok(())
+}
+
 /// Whether a part's own settings `v` have it on. Panic Mode has no switch: a trigger count above
 /// 0 or the heat trigger turns it on.
 pub fn part_on(section: &str, v: &Value) -> bool {

@@ -1725,23 +1725,9 @@ pub(crate) async fn run_locks(
     held.or_done(alone).await
 }
 
-const SAME_CHANNEL: &str =
-    "The verification channel cannot be the quarantine channel too. Pick another channel.";
-
-/// The verification channel and the quarantine channel are two channels. A change that makes them
-/// one is refused from both sides; a pair that is stored so already stays.
+/// [`brim_core::sections::channels_apart`], as a refused request.
 pub(crate) fn channels_apart(new: &Value, old: &Value) -> Result<(), ApiError> {
-    let pair = |c: &Value| {
-        (
-            own(&c["verification"]["channel"]),
-            own(&c["antinuke"]["quarantine_channel"]),
-        )
-    };
-    let (verification, quarantine) = pair(new);
-    if verification.is_some() && verification == quarantine && pair(new) != pair(old) {
-        return Err(ApiError::BadRequest(SAME_CHANNEL.into()));
-    }
-    Ok(())
+    brim_core::sections::channels_apart(new, old).map_err(|e| ApiError::BadRequest(e.into()))
 }
 
 /// The quarantine channel changed: the new one must be a text channel of this server and not the
@@ -1761,7 +1747,9 @@ async fn quarantine_moved(
     };
     if let Some(new) = qc(config) {
         if own(&config["verification"]["channel"]).as_deref() == Some(new.as_str()) {
-            return Err(ApiError::BadRequest(SAME_CHANNEL.into()));
+            return Err(ApiError::BadRequest(
+                brim_core::sections::SAME_CHANNEL.into(),
+            ));
         }
         let c = st
             .discord

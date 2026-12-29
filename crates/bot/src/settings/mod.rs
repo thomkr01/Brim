@@ -3,7 +3,7 @@
 //! `t!jg 3c`), so never renumber a row: add new ones after the last.
 use anyhow::Result;
 use brim_automod::join::RaidCfg;
-use brim_core::{duration, permits::Level};
+use brim_core::{duration, give_role::For, permits::Level};
 use brim_logging::embed::{self, ARROW};
 use brim_logging::emoji::{Emoji, CLOSE, OFF, ON, PAGE_FIRST, PAGE_LAST, PAGE_NEXT, PAGE_PREV};
 use serde_json::{json, Value};
@@ -876,6 +876,9 @@ async fn save_with<E: From<NotSaved>>(
     if let Some(e) = brim_automod::join::web_mode_error(&doc).filter(|_| touches) {
         return Ok(Err(NotSaved(e.to_string()).into()));
     }
+    if let Err(e) = brim_core::sections::channels_apart(&doc, &before) {
+        return Ok(Err(NotSaved(e.to_string()).into()));
+    }
     append(app, tx, gid, version, &mut doc, actor).await?;
     Ok(Ok(doc))
 }
@@ -1182,16 +1185,20 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
             return Ok(true);
         }
     }
-    // The dashboard's rule too: a main role is never @everyone, managed or above the bot.
-    if row.path == "lockdown.main_roles" && !matches!(op, Op::Remove(..)) {
-        let info = app.guild_info(gid).await?;
-        let bad = ids
-            .iter()
-            .find_map(|&id| Some((id, info.unfit(gid, Id::new_checked(id)?)?)));
-        if let Some((id, why)) = bad {
-            let vars = [("target", format!("<@&{id}>")), ("reason", why.to_string())];
-            let no = Refusal(MAIN_ROLE, vars.to_vec()).say(app, gid, true).await;
-            send_said(app, msg, no, true).await?;
+    // The dashboard's rule too: a main or verification role is one Brim may give to members.
+    let member_roles = ["lockdown.main_roles", "verification.roles"];
+    if member_roles.contains(&row.path) && !matches!(op, Op::Remove(..)) {
+        let typed: Vec<_> = ids.iter().filter_map(|&id| Id::new_checked(id)).collect();
+        let (_, no, _) = crate::give_role::allowed(app, gid, &typed, For::Verification).await?;
+        if let Some((role, why)) = no.first() {
+            let (target, why) = (format!("<@&{role}>"), why.text());
+            let no = if row.path == "lockdown.main_roles" {
+                Refusal(MAIN_ROLE, vec![("target", target), ("reason", why.into())])
+            } else {
+                let reason = format!("Brim cannot give members the role {target}: {why}.");
+                NotSaved(reason).into()
+            };
+            send_said(app, msg, no.say(app, gid, true).await, true).await?;
             return Ok(true);
         }
     }
@@ -1571,6 +1578,63 @@ mod tests {
             Err("`702` is not a channel of this server".into())
         );
         assert_eq!(r("702", true).await.unwrap(), Ok(vec![702]));
+        t.cleanup().await;
+    }
+
+    /// The command refuses what the dashboard's save refuses: a member role that Brim may not
+    /// give, and one channel for verification and quarantine.
+    #[tokio::test]
+    async fn refuses_what_a_dashboard_save_refuses() {
+        let Some(t) = crate::test_support::T::new(796).await else {
+            return;
+        };
+        let (g, gid, owner) = (t.g(0).get(), t.g(0), t.owner());
+        t.server_config(0, owner, json!({"antinuke": {"quarantine_channel": "701"}}))
+            .await;
+        t.set(|m| {
+            m.channels.insert(
+                g,
+                json!([{"id": "701", "type": 0, "guild_id": g.to_string(), "name": "q", "position": 0}]),
+            );
+            // 900 may ban members, 901 is a plain role.
+            m.roles.insert(g, vec![(g, false, 0, 0), (900, false, 4, 1), (901, false, 0, 2)]);
+        });
+        t.cache_channels(0, &[(701, 0)]);
+        {
+            let mut all = t.app.guilds.lock().unwrap();
+            let mut info = (**all.get(&gid).unwrap()).clone();
+            info.roles = [(Id::new(g), 0), (Id::new(900), 1), (Id::new(901), 2)].into();
+            info.role_perms = [(Id::new(g), 0), (Id::new(900), 4), (Id::new(901), 0)].into();
+            all.insert(gid, std::sync::Arc::new(info));
+        }
+        t.exec("INSERT INTO dash_session (id, user_id, username, access_token, csrf, step_up_until, expires_at, step_up_guild) VALUES ('fc-' || $1::text, $1 + 9, 'o', 'x', 'x', now() + interval '5 minutes', now() + interval '1 day', $1)")
+            .await;
+        let run = |rest: &'static str| {
+            let m: MessageCreate = serde_json::from_value(json!({
+                "id": "100", "channel_id": "7", "guild_id": g.to_string(), "type": 0, "content": "",
+                "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
+                "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
+                "embeds": [], "pinned": false,
+                "author": {"id": owner.to_string(), "username": "o", "discriminator": "0", "avatar": null},
+            }))
+            .unwrap();
+            let app = t.app.clone();
+            async move { assert!(try_run(&app, &m, rest).await.unwrap(), "{rest}") }
+        };
+        let saved = || async { locked(&t.app, gid).await.unwrap().2 };
+        for rest in [
+            "v <@&900> ?add 4",
+            "keyroles <@&900> ?add 5",
+            "keyroles <#701> ?set 12",
+        ] {
+            run(rest).await;
+            assert_eq!(saved().await["verification"], Value::Null, "{rest}");
+            assert_eq!(saved().await["lockdown"], Value::Null, "{rest}");
+        }
+        run("v <@&901> ?add 4").await;
+        assert_eq!(saved().await["verification"]["roles"], json!(["901"]));
+        t.exec("DELETE FROM dash_session WHERE step_up_guild = $1")
+            .await;
         t.cleanup().await;
     }
 
