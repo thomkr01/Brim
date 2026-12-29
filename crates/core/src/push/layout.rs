@@ -319,7 +319,14 @@ pub fn with_draft(
         .map(|n| Some((n.img.id, made.get(&n.id)?.parse().ok()?)))
         .collect::<Option<_>>()
         .ok_or("a channel the push made has no id")?;
-    let real = |id: u64| stand_in.get(&id).copied().unwrap_or(id);
+    // A deleted channel that was made again (`Item::was`) is the same layout channel: its saved
+    // entry goes, and what named it names the new id.
+    let remade: HashMap<u64, u64> = draft
+        .items
+        .iter()
+        .filter_map(|(k, it)| Some((m(it.was?), made.get(k).unwrap_or(k).parse().ok()?)))
+        .collect();
+    let real = |id: u64| stand_in.get(&id).or(remade.get(&id)).copied().unwrap_or(id);
     let roles = roles_with(saved, live, &map, draft, ctx, made)?;
     let gone: HashSet<u64> = saved
         .roles
@@ -330,7 +337,7 @@ pub fn with_draft(
     let mut channels = normalized(
         nodes
             .into_iter()
-            .filter(|n| !n.deleted)
+            .filter(|n| !n.deleted && !remade.contains_key(&n.img.id))
             .map(|n| ChannelImg {
                 id: real(n.img.id),
                 parent: n.img.parent.map(real),
@@ -344,7 +351,10 @@ pub fn with_draft(
             .retain(|o| !(o.is_role && gone.contains(&o.target)));
     }
     // A channel the draft deletes is no longer the AFK or system messages channel.
-    let kept = |id: Option<u64>| id.map(m).filter(|i| channels.iter().any(|c| c.id == *i));
+    let kept = |id: Option<u64>| {
+        id.map(|i| real(m(i)))
+            .filter(|i| channels.iter().any(|c| c.id == *i))
+    };
     let settings = saved.settings.clone().map(|mut s| {
         s.afk_channel = kept(s.afk_channel);
         s.system_channel = kept(s.system_channel);

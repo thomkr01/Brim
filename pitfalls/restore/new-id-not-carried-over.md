@@ -12,6 +12,10 @@ Seen: restore and undo.
 
 The delete of a channel switched its giveaway plans off. The restore gave each plan the new channel id, but the plan stayed off and no round started. *Avoid:* a move to a new id also ends what the delete switched off, and only that (`plans::relink_channel`), from the next time of the schedule. *Check:* `restores_deletes_and_lost_rights_reach_plans`.
 
+### A Discard saved a channel twice in the layout
+
+A Discard of Edit in Discord made a deleted channel again, and the layout save added it on top of the saved entry of the old id. The layout then showed a deleted channel for good, and putting it back made a second one. *Avoid:* a saved copy that takes a made channel reads `Item::was`: the old entry goes, and parents and server settings name the new id. Test: `a_channel_made_again_takes_the_place_of_the_old_one`.
+
 ### A layout load kept old ids and left channels open to quarantined members
 
 Only the other rewrites ran `after_rewrite` and the quarantine pass, so a layout load left settings on deleted ids and channels with no quarantine deny. *Avoid:* a server rewrite runs inside `as_rewrite` and ends with `after_rewrite`. *Test:* `a_layout_load_moves_settings_and_keeps_quarantine_out`.

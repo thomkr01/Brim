@@ -1345,6 +1345,37 @@ mod tests {
         assert!(with_draft(&saved, &live, &d, &ctx(&live), &HashMap::new()).is_err());
     }
 
+    /// A Discard makes deleted channels again with new ids: the layout holds each of them once,
+    /// and the settings and the channels of a remade category name the new ids.
+    #[test]
+    fn a_channel_made_again_takes_the_place_of_the_old_one() {
+        let saved = server();
+        let mut live = server();
+        live.channels.retain(|c| ![20, 24].contains(&c.id));
+        for c in &mut live.channels {
+            c.parent = None;
+        }
+        let d = draft(json!({
+            "new-0": {"kind": 4, "name": "Staff", "position": 0, "was": 20},
+            "new-1": {"kind": 0, "name": "general", "position": 0, "was": 24},
+            "22": {"parent": "new-0", "position": 1},
+        }));
+        let made = HashMap::from([
+            ("new-0".into(), "900".into()),
+            ("new-1".into(), "901".into()),
+        ]);
+        let img = with_draft(&saved, &live, &d, &ctx(&live), &made)
+            .unwrap()
+            .unwrap();
+        assert_eq!(img.channels.len(), saved.channels.len());
+        assert_eq!(chan(&img, "Staff").id, 900);
+        assert_eq!(chan(&img, "general").id, 901);
+        // 22 is in the draft, 21 keeps its saved category.
+        assert_eq!(chan(&img, "staff-chat").parent, Some(900));
+        assert_eq!(chan(&img, "admin-chat").parent, Some(900));
+        assert_eq!(img.settings.unwrap().system_channel, Some(901));
+    }
+
     #[test]
     fn discord_changes_on_other_channels_are_not_adopted() {
         let saved = server();
