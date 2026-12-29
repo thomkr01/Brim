@@ -284,7 +284,7 @@ fn title(what: &str) -> String {
         .join(" ")
 }
 
-/// Job `owner_notice` {by, alert, action}: a protection was turned off on the dashboard. The owner
+/// Job `owner_notice` {by, alert, action}: a protection was turned off on the dashboard or by a loaded layout. The owner
 /// gets a DM and the anti-nuke log a line (owner decision 2026-12-09).
 pub async fn owner_notice(app: &App, gid: Id<GuildMarker>, p: &serde_json::Value) -> Result<()> {
     let s = |k: &str| p[k].as_str().unwrap_or_default().to_string();

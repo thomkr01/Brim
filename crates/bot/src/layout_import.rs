@@ -477,7 +477,19 @@ async fn put_settings(
         return Ok(0);
     }
     let (mut tx, version, mut doc) = crate::settings::locked(app, gid).await?;
+    let before = doc.clone();
     layout_file::lay_over(&mut doc, &part);
+    let off = brim_core::bars::turned_off(&before, &doc);
+    if !off.is_empty() {
+        brim_core::protect::queue_owner_notice(
+            &mut *tx,
+            gid.get() as i64,
+            by as i64,
+            brim_core::protect::TURNED_OFF,
+            &format!("{} turned off by a loaded server layout", off.join(", ")),
+        )
+        .await?;
+    }
     sqlx::query(
         "insert into guild_setup_done (guild_id, done_by) values ($1, $2) on conflict do nothing",
     )
@@ -509,6 +521,34 @@ async fn check(
 mod tests {
     use super::*;
     use crate::test_support::T;
+
+    /// The owner hears of a protection that the file's settings turn off, and a text or button names
+    /// the ids of this server.
+    #[tokio::test]
+    async fn loaded_settings_tell_the_owner_and_name_the_new_ids() {
+        let Some(t) = T::new(111).await else { return };
+        let g = t.g(0);
+        let (old, new) = (t.base * 100 + 1, t.base * 100 + 2);
+        t.server_config(0, t.owner(), json!({"antinuke": {"enabled": true}}))
+            .await;
+        t.take(brim_core::protect::OWNER_NOTICE_JOB).await;
+        let part = json!({
+            "antinuke": {"enabled": false},
+            "giveaways": {"button_emoji": format!("<:gift:{old}>")},
+        });
+        let map = HashMap::from([(old, new)]);
+        put_settings(&t.app, g, &part, &map, t.owner())
+            .await
+            .unwrap();
+        let cfg = t.app.cfg(g.get()).await.unwrap();
+        assert_eq!(cfg.giveaways.button_emoji, format!("<:gift:{new}>"));
+        let told = t.take(brim_core::protect::OWNER_NOTICE_JOB).await;
+        assert_eq!(
+            told[0].1["action"],
+            "Anti-nuke turned off by a loaded server layout"
+        );
+        t.cleanup().await;
+    }
 
     #[tokio::test]
     async fn a_load_with_no_file_or_a_bad_file_changes_nothing() {
