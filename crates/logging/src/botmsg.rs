@@ -736,7 +736,13 @@ fn common(d: &Def) -> &'static [&'static str] {
     let all = match () {
         _ if post => return &[],
         // A job sends it: only the server is known then.
-        _ if key == "reply.confirm.timed_out" => &TO_USER[3..],
+        _ if matches!(
+            key,
+            "reply.confirm.timed_out" | "reply.ticket.close_unfinished"
+        ) =>
+        {
+            &TO_USER[3..]
+        }
         _ if to_member => TO_MEMBER,
         _ if to_user => TO_USER,
         _ => return &[],
@@ -9506,6 +9512,10 @@ mod tests {
             let mut m = json!({"content": own, "embeds": []});
             fill_common(key, &mut m, Some(5), "n", "S");
             assert_eq!(m["content"], left, "{key}");
+        }
+        // A job posts these: it knows the server and no person.
+        for key in ["reply.confirm.timed_out", "reply.ticket.close_unfinished"] {
+            assert_eq!(find(key).unwrap().common, ["guild.name"], "{key}");
         }
         for d in defs() {
             // Never two variables of one name, and none in a security text.
