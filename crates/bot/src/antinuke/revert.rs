@@ -474,15 +474,7 @@ async fn nuke_run(
             revert_actor(app, gid, actor, since, Some(&backups))
                 .await
                 .map(|s| {
-                    let n = s.done.len() as i64;
-                    brim_core::stats::spawn(
-                        &app.pool,
-                        gid.get() as i64,
-                        "revert",
-                        cause(why),
-                        n,
-                        None,
-                    );
+                    count_reverts(app, gid, why, &s);
                     tracing::info!(
                         ops = s.ops,
                         recreated = s.recreated,
@@ -495,6 +487,12 @@ async fn nuke_run(
         }
         first = false;
     }
+}
+
+/// Counts in the stats the changes that a run with no report undid (a report counts its own).
+fn count_reverts(app: &App, gid: Id<GuildMarker>, why: &str, sum: &RevertSummary) {
+    let n = sum.done.len() as i64;
+    brim_core::stats::spawn(&app.pool, gid.get() as i64, "revert", cause(why), n, None);
 }
 
 /// Deletes every webhook `actor` made, of any age, and counts each in `sum` (done or failed).
@@ -701,11 +699,16 @@ pub(crate) async fn revert_and_report(
                 }
                 // A failed revert still reports and counts towards panic; the error is returned
                 // at the end, so the guard job runs the revert again (M3).
-                sum = Some(r.unwrap_or_else(|e| {
+                let s = r.unwrap_or_else(|e| {
                     tracing::warn!(?e, "nuke revert failed");
                     failed = Some(e);
                     RevertSummary::default()
-                }));
+                });
+                // With no report in this run, nothing else counts what it undid.
+                if !report_it {
+                    count_reverts(app, gid, why, &s);
+                }
+                sum = Some(s);
             }
             NukeStep::Report => {
                 let sum = sum.as_ref().context("the revert runs before the report")?;

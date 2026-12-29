@@ -3954,6 +3954,40 @@ async fn a_nuke_run_with_an_unread_level_contains_nobody_until_the_retry() {
     t.cleanup().await;
 }
 
+/// A run that does not report (an earlier one did) still counts the changes it undoes.
+#[tokio::test]
+async fn a_later_revert_without_a_report_is_counted() {
+    let Some(t) = T::new(710).await else { return };
+    let an = json!({"enabled": true, "quarantine_role": Q.to_string()});
+    server(&t, 0, json!({ "antinuke": an })).await;
+    let actor = t.base * 10 + 1;
+    t.set(|m| {
+        m.members.insert((t.g(0).get(), actor), vec![ROLE]);
+        m.bans.insert((t.g(0).get(), 7), "x".into());
+    });
+    sqlx::query("INSERT INTO action_log (guild_id, actor_id, action, target_id, inverse, counted) VALUES ($1, $2, 'Ban', 7, $3, 1)")
+        .bind(t.g(0).get() as i64)
+        .bind(actor as i64)
+        .bind(json!({"op": "unban", "user": 7}))
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    let since = crate::app::now_secs() - 60;
+    crate::antinuke::resume_nuke(&t.app, t.g(0), Id::new(actor), "test", since, true)
+        .await
+        .unwrap();
+    let undone = "SELECT coalesce(sum(n), 0)::bigint FROM stat_daily WHERE guild_id = $1 AND kind = 'revert'";
+    for _ in 0..100 {
+        if t.count(undone).await > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(t.count(undone).await, 1);
+    t.exec("DELETE FROM stat_daily WHERE guild_id = $1").await;
+    t.cleanup().await;
+}
+
 /// Review 2: an actor whose level reads as immune (counted only because a whitelist lookup
 /// failed) is not reverted, gets no case, and is not reported.
 #[tokio::test]
