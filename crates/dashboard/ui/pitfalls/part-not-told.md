@@ -8,6 +8,11 @@ Seen: web app.
 
 ## Cases
 
+### "Make new secret" left the old refusal on the feed's row
+
+The page read the list again only when the press failed. A new secret clears the refusal on the server, so the row still asked for a new secret, and a second press breaks the one that was just pasted.
+*Avoid:* a press reads the list again after every answer, a good one too.
+
 ### A refused action left the page on the old state
 
 The server refuses an action when the thing changed meanwhile ("This response was decided already."). Only the good answer read again, so the row kept the same button and each press was refused.

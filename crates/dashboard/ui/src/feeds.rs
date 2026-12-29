@@ -423,11 +423,10 @@ pub fn Feeds(guild: String) -> impl IntoView {
                     }
                     match r {
                         Ok(v) => setup.set(Some(v)),
-                        Err(e) => {
-                            msg.refused(e);
-                            load()
-                        }
+                        Err(e) => msg.refused(e),
                     }
+                    // A new secret also clears the refusal on the feed's row.
+                    load()
                 })
             },
         )
