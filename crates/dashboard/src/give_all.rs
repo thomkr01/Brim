@@ -87,7 +87,7 @@ async fn start(
         Who::All => "every member".to_string(),
         Who::Humans => "every human member".into(),
         Who::Bots => "every bot".into(),
-        Who::Role => format!("every member with role {}", with_role.unwrap_or(0)),
+        Who::Role => format!("every member with role <@&{}>", with_role.unwrap_or(0)),
     };
     log_by(
         &st,
@@ -95,7 +95,7 @@ async fn start(
         guild,
         &config,
         None,
-        &format!("started to give role {role} to {who}"),
+        &format!("started to give role <@&{role}> to {who}"),
     )
     .await;
     Ok(Json(json!({"started": true})))
@@ -119,4 +119,58 @@ async fn stop(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
         .await;
     }
     Ok(Json(json!({"stopped": done})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The line staff read names both roles as mentions, not as numbers.
+    #[tokio::test]
+    async fn the_change_line_names_the_roles() {
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_716_000_000).await else {
+            return;
+        };
+        let (give, have) = (g + 1, g + 2);
+        let app = Router::new().fallback(move |uri: axum::http::Uri| async move {
+            let role = |id: i64, position: i64| {
+                json!({"id": id.to_string(), "name": "r", "permissions": "0", "position": position})
+            };
+            let body = match uri.path().rsplit('/').next() {
+                Some("roles") => json!([role(g, 0), role(give, 1), role(have, 2),
+                    {"id": (g + 3).to_string(), "name": "Brim", "permissions": "8",
+                     "position": 3, "managed": true}]),
+                Some("channels") => json!([]),
+                Some("@me") => json!({"id": "1"}),
+                Some("1") => json!({"roles": [(g + 3).to_string()]}),
+                _ => json!({"id": g.to_string(), "owner_id": "7", "name": "T", "roles": []}),
+            };
+            body.to_string()
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+        let body = Start {
+            role: give.to_string(),
+            who: Who::Role,
+            with_role: Some(have.to_string()),
+        };
+        let _ = start(State(st.clone()), s, Path(g), Json(body))
+            .await
+            .unwrap();
+        let text: String =
+            sqlx::query_scalar("select text from dashboard_audit where guild_id = $1")
+                .bind(g)
+                .fetch_one(&st.db)
+                .await
+                .unwrap();
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+        assert!(
+            text.contains(&format!(
+                "started to give role <@&{give}> to every member with role <@&{have}>"
+            )),
+            "{text}"
+        );
+    }
 }
