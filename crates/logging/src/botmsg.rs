@@ -472,7 +472,7 @@ fn build() -> Vec<Def> {
         ("dm.appeal_approved", "Appeal approved", GREEN),
         ("dm.appeal_denied", "Appeal denied", RED),
     ] {
-        let text = &format!("{APPEAL} Your {{kind}} appeal (#{{id}}) was {{verdict}}.\n{REPLY} Reply from the staff: {{reply}}");
+        let text = &format!("{APPEAL} Your {{kind}} appeal (#{{id}}) was {{verdict}}.\n{REPLY} **Reply from the staff:** {{reply}}");
         out.push(plain(
             key,
             name,
@@ -9557,6 +9557,13 @@ mod tests {
                 .count()
                 <= 4096
         );
+        // Staff may answer an appeal with no reply: its label goes too.
+        for key in ["dm.appeal_approved", "dm.appeal_denied"] {
+            let answer = |reply| render(key, None, &[("reply", reply)])["embeds"][0].clone();
+            let text = |v: Value| v["description"].as_str().unwrap().to_string();
+            assert!(text(answer("No.")).ends_with("Reply from the staff:** No."));
+            assert!(!text(answer("")).contains("Reply from the staff"), "{key}");
+        }
         let m = render("dm.automod_timeout", None, &[("why", ""), ("note", "")]);
         assert_eq!(
             m["embeds"][0]["description"],
