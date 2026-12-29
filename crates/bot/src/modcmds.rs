@@ -4,7 +4,7 @@ use anyhow::Result;
 use brim_antinuke::Inverse;
 use brim_core::{
     cases,
-    notes::{self, NoteAction, NoteLog},
+    notes::{self, NoteAction, NoteLog, NOTE_MAX, NOTE_MIN},
     permits,
 };
 use brim_logging::Log;
@@ -148,8 +148,6 @@ pub enum ModCmd {
 /// Numbers below this are case numbers / counts, not snowflakes.
 pub(crate) const SMALL: u64 = 1_000_000;
 pub(crate) const MAX_SLOWMODE: u64 = 21_600;
-const NOTE_MIN: usize = 5;
-const NOTE_MAX: usize = 500;
 
 impl ModCmd {
     /// `cases MEMBER` with no other filter pages through all of the member's cases.

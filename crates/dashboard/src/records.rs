@@ -9,7 +9,7 @@ use axum::{
 use brim_core::{
     cases::{self, CaseLog, CASE_TEXT_MAX},
     jobs,
-    notes::{self, NoteAction, NoteLog},
+    notes::{self, NoteAction, NoteLog, NOTE_MAX, NOTE_MIN},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,7 +30,6 @@ type CaseRow = (
     At,
 );
 
-const NOTE_MAX: usize = 500;
 fn ok() -> Res {
     Ok(Json(json!({"ok": true})))
 }
@@ -223,6 +222,17 @@ fn clip(text: &str, max: usize) -> Result<String, ApiError> {
             "longer than {max} characters"
         ))),
         _ => Ok(t.into()),
+    }
+}
+
+/// A note's text, with the limits of the note command.
+fn note_text(text: &str) -> Result<String, ApiError> {
+    let t = text.trim();
+    match (NOTE_MIN..=NOTE_MAX).contains(&t.chars().count()) {
+        true => Ok(t.into()),
+        false => Err(ApiError::BadRequest(format!(
+            "A note must be {NOTE_MIN} to {NOTE_MAX} characters long"
+        ))),
     }
 }
 
@@ -1193,7 +1203,7 @@ async fn note_add(
     Json(b): Json<NoteBody>,
 ) -> Res {
     let level = api::staff(&st, &s, guild, &["notes_manage"]).await?;
-    let (user, text) = (user_id(&b.user_id)?, clip(&b.text, NOTE_MAX)?);
+    let (user, text) = (user_id(&b.user_id)?, note_text(&b.text)?);
     subject_guard(&st, &s, level, guild, Some(user)).await?;
     unlocked(&st, &s, guild).await?;
     let (id,): (String,) = sqlx::query_as(
@@ -1234,7 +1244,7 @@ async fn note_edit(
             .fetch_optional(&st.db)
             .await?;
     subject_guard(&st, &s, level, guild, member).await?;
-    let text = clip(&b.text, NOTE_MAX)?;
+    let text = note_text(&b.text)?;
     unlocked(&st, &s, guild).await?;
     let (user, old) = notes::edit(&st.db, guild, &id, &text, s.user_id, Via::of(&via))
         .await?
@@ -1779,6 +1789,47 @@ mod tests {
         let r = edit(31, 1, true).await;
         assert!(matches!(r, Err(ApiError::Forbidden(_))), "reopen: {r:?}");
         assert!(matches!(edit(32, 3, true).await, Err(ApiError::NotFound)));
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+    }
+
+    /// The dashboard and MCP refuse the note texts that the note command refuses, also for an edit.
+    #[tokio::test]
+    async fn a_short_note_is_refused_as_in_discord() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_896_100_000).await else {
+            return;
+        };
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+        for sql in [
+            "insert into permit_members_migrated (guild_id) values ($1)",
+            "insert into permits (guild_id, name, perms) values ($1, 'Mods', '{dashboard_view,notes_manage}')",
+            "insert into permit_members (permit_id, guild_id, user_id) select id, $1, 32 from permits where guild_id = $1",
+            "insert into notes (guild_id, user_id, author_id, text) values ($1, 5, 32, 'old')",
+        ] {
+            sqlx::query(sql).bind(g).execute(&st.db).await.unwrap();
+        }
+        for u in [5, 32] {
+            st.discord.memo.lock().unwrap().insert(
+                format!("/guilds/{g}/members/{u}"),
+                (std::time::Instant::now(), Some(json!({"roles": []}))),
+            );
+        }
+        let s = Sess { user_id: 32, ..s };
+        let body = |text: &str| {
+            Json(serde_json::from_value(json!({"user_id": "5", "text": text})).unwrap())
+        };
+        let id: String = sqlx::query_scalar("select short_id from notes where guild_id = $1")
+            .bind(g)
+            .fetch_one(&st.db)
+            .await
+            .unwrap();
+        let add = note_add(State(st.clone()), s.clone(), None, Path(g), body(" ok ")).await;
+        let edit = note_edit(State(st.clone()), s, None, Path((g, id)), body("no")).await;
+        for r in [add, edit] {
+            assert!(
+                matches!(&r, Err(ApiError::BadRequest(why)) if why == "A note must be 5 to 500 characters long"),
+                "{r:?}"
+            );
+        }
         brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 
