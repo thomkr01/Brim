@@ -17,17 +17,31 @@ pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>, im
         .filter(|(o, n)| o != n)
         .map(|(o, n)| (*o, *n))
         .collect();
+    let channels = channels(&map, image);
+    move_ids(app, gid, &map, &channels).await;
+}
+
+/// Channels that a Discard of Edit in Discord made again: what [`relink`] moves, and their locks.
+pub async fn made_again(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) {
+    let channels: Vec<u64> = map.keys().copied().collect();
+    move_ids(app, gid, map, &channels).await;
+    crate::lockdown::relink_channels(app, gid, map).await;
+    // A log channel made again is closed to members again.
+    crate::protected::lock_guild(app, gid).await;
+}
+
+async fn move_ids(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>, channels: &[u64]) {
     if map.is_empty() {
         return;
     }
-    crate::msgrules::relink(app, gid, &map).await;
-    crate::giveaways::relink(app, gid, &map).await;
-    crate::tickets::relink(app, gid, &map).await;
-    if let Err(e) = crate::feeds::relink(app, gid, &map).await {
+    crate::msgrules::relink(app, gid, map).await;
+    crate::giveaways::relink(app, gid, map).await;
+    crate::tickets::relink(app, gid, map).await;
+    if let Err(e) = crate::feeds::relink(app, gid, map).await {
         tracing::warn!(?e, %gid, "moving feeds to recreated channels failed");
     }
-    given_roles(app, gid, &map).await;
-    match run(app, gid, &map, &channels(&map, image)).await {
+    given_roles(app, gid, map).await;
+    match run(app, gid, map, channels).await {
         Ok(0) => {}
         Ok(n) => tracing::info!(%gid, n, "config ids moved to recreated objects"),
         Err(e) => tracing::warn!(?e, %gid, "moving config ids to recreated objects failed"),

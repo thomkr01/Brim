@@ -707,6 +707,41 @@ mod tests {
         assert!(got.contains(&(talk, "chat", 0)), "{got:?}");
         assert!(got.contains(&(now, "log", 0)), "{got:?}");
         assert_eq!(got.len(), 2, "{got:?}");
+        for t in ["channel_drafts", "scheduled_jobs", "server_layouts"] {
+            let sql = format!("DELETE FROM {t} WHERE guild_id = $1");
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(g)
+                .execute(&st.db)
+                .await
+                .unwrap();
+        }
+        // A deleted channel that stays deleted: Discard makes it again in its place.
+        sqlx::query(
+            "INSERT INTO server_layouts (guild_id, version, image, source, created_by)
+             VALUES ($1, 1, $2, 'import', 7)",
+        )
+        .bind(g)
+        .bind(sqlx::types::Json(&layout))
+        .execute(&st.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE server_layouts SET image = jsonb_set(image, '{channels,1,name}', '\"old\"')
+             WHERE guild_id = $1",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        mode_again().await;
+        run(&st, &s, g, Level::Owner, None).await.unwrap();
+        let draft: Value =
+            sqlx::query_scalar("SELECT draft FROM channel_drafts WHERE guild_id = $1")
+                .bind(g)
+                .fetch_one(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(draft["items"]["new-0"]["was"], json!(was), "{draft}");
         clean().await;
     }
 }

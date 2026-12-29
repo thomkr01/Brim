@@ -649,6 +649,42 @@ pub async fn swap(db: &PgPool, guild: i64, key: &str, id: &str) -> sqlx::Result<
     .await
 }
 
+/// The channels made in place of a deleted one (`Item::was`) whose settings did not move yet: old id
+/// -> new id. Read from both copies: a push that stopped leaves them in the live draft.
+pub async fn made_again(db: &PgPool, guild: i64) -> sqlx::Result<HashMap<u64, u64>> {
+    let copies: Option<(Option<Value>, Value)> =
+        sqlx::query_as("SELECT pushing, draft FROM channel_drafts WHERE guild_id = $1")
+            .bind(guild)
+            .fetch_optional(db)
+            .await?;
+    let (sent, live) = copies.unwrap_or_default();
+    Ok([sent.unwrap_or_default(), live]
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<Draft>(v).ok())
+        .flat_map(|d| d.items)
+        .filter_map(|(key, it)| Some((it.was?, key.parse().ok()?)))
+        .collect())
+}
+
+/// The settings of the channels in `moved` name the new ids now.
+pub async fn settings_moved(
+    db: &PgPool,
+    guild: i64,
+    moved: &HashMap<u64, u64>,
+) -> sqlx::Result<bool> {
+    change(db, guild, true, |sent, live| {
+        for (old, new) in moved {
+            for d in [&mut *sent, &mut *live] {
+                if let Some(it) = d.items.get_mut(&new.to_string()) {
+                    it.was = it.was.filter(|w| w != old);
+                }
+            }
+        }
+        true
+    })
+    .await
+}
+
 /// The channel or role Discord made for `key` before a crash or a stop kept its id from being
 /// stored: one with the same name (and kind and category for a channel) made at `after_ms` or
 /// later (owner decision 2026-12-05). None when there is none, or more than one.

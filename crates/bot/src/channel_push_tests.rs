@@ -503,3 +503,54 @@ async fn the_backup_of_a_push_holds_a_locked_channel_as_it_was() {
         .await;
     t.cleanup().await;
 }
+
+/// A Discard of Edit in Discord: the settings of a channel made again name its new id, also of one
+/// that a push made before it stopped.
+#[tokio::test]
+async fn a_channel_that_discard_makes_again_takes_the_settings() {
+    let Some((t, guild)) = server(706).await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO guild_config (guild_id, version, config, changed_by) VALUES ($1, 2, $2, 1)",
+    )
+    .bind(guild)
+    .bind(json!({"catch": {"channel": "555"}, "welcome": {"channel": "556"}}))
+    .execute(&t.app.pool)
+    .await
+    .unwrap();
+    // "20" stands for the one an earlier push made.
+    sqlx::query(
+        "UPDATE channel_drafts SET draft = jsonb_set(jsonb_set(draft,
+           '{items,new-0,was}', '555'), '{items,20,was}', '556') WHERE guild_id = $1",
+    )
+    .bind(guild)
+    .execute(&t.app.pool)
+    .await
+    .unwrap();
+    let config = || async {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT config FROM guild_config WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
+        )
+        .bind(guild)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap()
+    };
+    // The first push stops before a step: the 2FA is too old. The channel not made yet keeps its
+    // mark for the next push.
+    let j = job_of(&t, guild, now_secs() - run::START_SECS - 60).await;
+    job(&t.app, t.g(0), &j).await.unwrap();
+    let c = config().await;
+    assert_eq!(c["welcome"]["channel"], json!("20"));
+    assert_eq!(c["catch"]["channel"], json!("555"));
+    let (draft, ..) = state(&t, guild).await;
+    assert_eq!(draft["items"]["new-0"]["was"], json!(555));
+    assert_eq!(draft["items"]["20"]["was"], Value::Null);
+    let j = job_of(&t, guild, now_secs()).await;
+    job(&t.app, t.g(0), &j).await.unwrap();
+    let made = json!((t.base + 700).to_string());
+    assert_eq!(config().await["catch"]["channel"], made);
+    let (draft, ..) = state(&t, guild).await;
+    assert_eq!(draft["items"], json!({}));
+}

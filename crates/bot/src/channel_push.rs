@@ -399,7 +399,28 @@ pub(crate) async fn after_load(
 /// The job: sends the changes left, from the last step done. A read that Discord holds for longer
 /// than [`WAIT_HERE`] gives the place back ([`read_failed`]).
 pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
-    pace::hand_back(Duration::from_secs_f64(WAIT_HERE), push(app, gid, job)).await
+    let run = push(app, gid, job);
+    let r = pace::hand_back(Duration::from_secs_f64(WAIT_HERE), run).await;
+    // Also after a held or stopped run: its channels are there.
+    move_settings(app, gid).await;
+    r
+}
+
+/// The settings that named a deleted channel name the one a Discard of Edit in Discord made in its
+/// place, as after a restore.
+async fn move_settings(app: &App, gid: Id<GuildMarker>) {
+    let guild = gid.get() as i64;
+    let r = async {
+        let made = run::made_again(&app.pool, guild).await?;
+        if !made.is_empty() {
+            crate::relink::made_again(app, gid, &made).await;
+            run::settings_moved(&app.pool, guild, &made).await?;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(e) = r.await {
+        tracing::warn!(?e, %gid, "moving settings to the channels of a push failed");
+    }
 }
 
 async fn push(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
@@ -672,6 +693,8 @@ async fn push(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
         let recorded = layout::after_push(&app.pool, at, &ready.reviewed, s.by, &summary).await;
         let state =
             json!({"phase": "done", "done": done, "total": total, "until": null, "why": null});
+        // Before the end takes the changes out of the draft.
+        move_settings(app, gid).await;
         run::end(&app.pool, guild, true, state).await?;
         let text = format!(
             "{} pushed the channel setup: {done} of {total} step(s) done{}",

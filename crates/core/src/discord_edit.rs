@@ -533,7 +533,8 @@ pub fn save_draft(
 /// The Channel Setup draft of a Discard: the saved layout back for the noted channels. A channel
 /// the starter made is deleted, a changed one gets its saved name and place (its access did not
 /// change), a deleted one is made again empty with its saved access (new keys from `next`). A
-/// saved category that is gone and not made again leaves its channel without a category.
+/// saved category that is gone and not made again leaves its channel without a category. A
+/// channel made again names the old one (`was`), so the settings move there.
 pub fn discard_draft(
     ids: &[u64],
     live: &[ChannelImg],
@@ -573,6 +574,7 @@ pub fn discard_draft(
                 parent: Some(parent_key(c.parent)),
                 position: Some(c.position),
                 access: Some(access_of(&c.overwrites, ctx)),
+                was: Some(c.id),
                 ..Default::default()
             },
         );
@@ -759,6 +761,7 @@ mod tests {
         let ids = ids(&[11, 12, NEW as i64], &live, &saved, &HashSet::new());
         assert_eq!(ids, vec![11, 12, 13, NEW]);
         let d = discard_draft(&ids, &live, &saved, &MADE, &ctx(), 4);
+        assert_eq!(d.items["new-4"].was, Some(12));
         assert!(d.items[&NEW.to_string()].delete);
         assert_eq!(d.items["11"].name.as_deref(), Some("c11"));
         // Its access is not the starter's work: Discard leaves it.
