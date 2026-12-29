@@ -128,10 +128,8 @@ async fn run(
     Ok(n)
 }
 
-/// The roles Brim gives or gives back name the new ids: reaction role menus, the roles of forms,
-/// quarantine's saved roles, the roles held for verification, sticky roles, the roles of a trigger and
-/// roles that wait in a job, and the texts that mention them. A job's payload holds numbers, so it
-/// is rebuilt.
+/// The rows that hold a role or channel id name the new ids (`roles::move_in_rows`, which the
+/// dashboard shares), and so do the channels of forms and the posted role menus.
 async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) {
     let g = gid.get() as i64;
     for (old, new) in map {
@@ -142,39 +140,6 @@ async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) {
         // After the forms' bodies above, so the job reads the new picked channel.
         if let Err(e) = brim_core::forms::moved(&app.pool, g, o, n).await {
             tracing::warn!(?e, %gid, "moving a form to its recreated channel failed");
-        }
-        // Each move alone: one failed move must not keep the others from running.
-        for q in [
-            "UPDATE quarantines SET saved_roles = array_replace(saved_roles, $2, $3) WHERE guild_id = $1",
-            "UPDATE rr_held_roles SET roles = array_replace(roles, $2, $3) WHERE guild_id = $1",
-            "UPDATE member_roles SET roles = array_replace(roles, $2, $3) WHERE guild_id = $1",
-            "UPDATE scheduled_jobs SET payload = jsonb_set(payload, '{roles}',
-                 to_jsonb(array_replace(ARRAY(SELECT jsonb_array_elements_text(payload->'roles')::bigint), $2, $3)))
-             WHERE guild_id = $1 AND kind IN ('restore_main_roles', 'sticky_restore')
-                 AND payload->'roles' @> to_jsonb($2::bigint)",
-            // A winner's role that ends later.
-            "UPDATE scheduled_jobs SET payload = jsonb_set(payload, '{role}', to_jsonb($3::bigint))
-             WHERE guild_id = $1 AND kind = 'giveaway_role_off' AND payload->'role' = to_jsonb($2::bigint)",
-            // Else the new id looks like another verification role, and the bot reads every member again.
-            "UPDATE verify_started SET roles = array_replace(roles, $2, $3),
-                 pass_roles = array_replace(pass_roles, $2, $3)
-             WHERE guild_id = $1 AND ($2 = ANY(roles) OR $2 = ANY(pass_roles))",
-            "UPDATE embeds SET channel_id = $3 WHERE guild_id = $1 AND channel_id = $2",
-            // The create channel of an open temporary channel: its buttons take the rights from it.
-            "UPDATE temp_voice_channels SET creator_id = $3 WHERE guild_id = $1 AND creator_id = $2",
-            "WITH o AS (DELETE FROM rr_picks WHERE guild_id = $1 AND role_id = $2 RETURNING *)
-             INSERT INTO rr_picks SELECT post_id, guild_id, user_id, $3 FROM o ON CONFLICT DO NOTHING",
-            "WITH o AS (DELETE FROM rr_given WHERE guild_id = $1 AND role_id = $2 RETURNING *)
-             INSERT INTO rr_given SELECT guild_id, $3, user_id FROM o ON CONFLICT DO NOTHING",
-            "WITH o AS (DELETE FROM rr_made_roles WHERE guild_id = $1 AND role_id = $2 RETURNING *)
-             INSERT INTO rr_made_roles SELECT guild_id, $3 FROM o ON CONFLICT DO NOTHING",
-            "WITH o AS (DELETE FROM rr_dropped_roles WHERE guild_id = $1 AND role_id = $2 RETURNING *)
-             INSERT INTO rr_dropped_roles SELECT guild_id, $3 FROM o ON CONFLICT DO NOTHING",
-        ] {
-            let r = sqlx::query(q).bind(g).bind(o).bind(n).execute(&app.pool).await;
-            if let Err(e) = r {
-                tracing::warn!(?e, %gid, "moving a given role to its recreated role failed");
-            }
         }
     }
     // After the rows above, so the job reads the new ids.

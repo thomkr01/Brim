@@ -1039,8 +1039,8 @@ pub(crate) async fn events_round(
     Ok(())
 }
 
-/// A channel or role that a restore made again (old id -> new id): the feeds post there and ping it
-/// as before, and a feed that stopped because its channel was deleted goes on.
+/// A channel that a restore made again (old id -> new id): the feeds post there as before (the ping
+/// role moves with `roles::move_in_rows`), and a feed that stopped because its channel was deleted goes on.
 pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -> Result<()> {
     let guild = gid.get() as i64;
     for (old, new) in map {
@@ -1048,13 +1048,12 @@ pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) ->
         sqlx::query(
             "update feeds set
                channel_id = case when channel_id = $2 then $3 else channel_id end,
-               ping_role = case when ping_role = $2 then $3 else ping_role end,
                routes = replace(routes::text, $4, $5)::jsonb,
                state = case when channel_id = $2 and state = 'broken'
                  and last_error like 'the channel was deleted%' then 'on' else state end,
                last_error = case when channel_id = $2
                  and last_error like 'the channel was deleted%' then null else last_error end
-             where guild_id = $1 and (channel_id = $2 or ping_role = $2 or strpos(routes::text, $4) > 0)",
+             where guild_id = $1 and (channel_id = $2 or strpos(routes::text, $4) > 0)",
         )
         .bind(guild)
         .bind(*old as i64)
