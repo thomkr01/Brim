@@ -69,7 +69,7 @@ pub fn Responses(
             }
             match r {
                 Ok(v) => {
-                    failed.set(None);
+                    crate::common::read_ok(failed);
                     // After a decision the last page can be gone: go to the new last one.
                     let last = (v["total"].as_i64().unwrap_or(0) - 1).max(0)
                         / v["per_page"].as_i64().unwrap_or(25).max(1);

@@ -176,7 +176,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
             reading.set(false);
             match r {
                 Ok((v, old, left)) => {
-                    failed.set(None);
+                    crate::common::read_ok(failed);
                     more.set(left);
                     want.set_value(old.len());
                     // The same answer again draws nothing again.

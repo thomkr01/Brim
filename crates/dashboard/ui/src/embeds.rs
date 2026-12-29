@@ -2092,7 +2092,7 @@ pub fn Embeds(
         spawn_local(async move {
             match api("GET", &base(), None).await {
                 Ok(v) => {
-                    failed.try_set(None);
+                    crate::common::read_ok(failed);
                     loaded.try_set_value(true);
                     rows.set(v.as_array().cloned().unwrap_or_default())
                 }

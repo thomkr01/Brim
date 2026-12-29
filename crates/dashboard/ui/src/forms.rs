@@ -51,7 +51,7 @@ pub fn Forms(guild: String) -> impl IntoView {
             }
             match r {
                 Ok(v) => {
-                    failed.set(None);
+                    crate::common::read_ok(failed);
                     data.set(Some(v))
                 }
                 Err(e) => read_failed(e, data, failed, msg),

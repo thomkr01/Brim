@@ -1898,6 +1898,14 @@ pub fn read_failed<T: Send + Sync + 'static>(
     }
 }
 
+/// Takes away the error of a failed read after a good one. Only a set one is written: a write of None
+/// over None still notifies, and the list that reads `failed` was then built again, with its open editor.
+pub fn read_ok(failed: RwSignal<Option<String>>) {
+    if failed.try_with_untracked(|f| f.is_some()) == Some(true) {
+        failed.set(None);
+    }
+}
+
 /// How long a short toast stays up before it closes itself; matches the `.life` strip in style.css.
 const TOAST_LIFE: Duration = Duration::from_secs(3);
 
@@ -3263,6 +3271,22 @@ mod tests {
         super::write_starts("PUT", "/api/guilds/1/categories");
         assert_eq!(msg.text.get_untracked(), "Added.");
         assert_eq!(other.text.get_untracked(), "The list could not be read.");
+    }
+
+    #[test]
+    fn a_good_read_after_a_good_read_draws_nothing_again() {
+        let failed = RwSignal::new(None::<String>);
+        let draws = Memo::new(move |n: Option<&u32>| {
+            failed.track();
+            n.map_or(1, |n| n + 1)
+        });
+        assert_eq!(draws.get_untracked(), 1);
+        super::read_ok(failed);
+        assert_eq!(draws.get_untracked(), 1);
+        failed.set(Some("lost".into()));
+        assert_eq!(draws.get_untracked(), 2);
+        super::read_ok(failed);
+        assert_eq!((draws.get_untracked(), failed.get_untracked()), (3, None));
     }
 
     #[test]
