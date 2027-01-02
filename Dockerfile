@@ -1,7 +1,7 @@
 # Build with `docker compose build`. Pick the image with --target: bot, dashboard, mcp or updater.
 # Base images are pinned by digest, so a re-pushed tag cannot change a build; Dependabot proposes new digests.
 
-FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS builder
+FROM rust:1.101.0-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS builder
 WORKDIR /src
 # The libraries first, in their own layer: it is built again only when a manifest, the lock file or
 # a vendored crate changes. Empty stand-ins take the place of Brim's own code for this step.
@@ -22,7 +22,7 @@ COPY . .
 # Every Brim crate is built from the real code: the stand-ins left nothing of theirs behind.
 RUN cargo build --release --locked -p brim -p brim-dashboard -p brim-mcp
 
-FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS ui
+FROM rust:1.101.0-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS ui
 RUN rustup target add wasm32-unknown-unknown \
  && cargo install trunk --version 0.21.14 --locked
 WORKDIR /src/crates/dashboard/ui
